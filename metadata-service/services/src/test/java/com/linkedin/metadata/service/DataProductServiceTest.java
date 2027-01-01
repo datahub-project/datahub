@@ -297,6 +297,28 @@ public class DataProductServiceTest {
   }
 
   @Test
+  public void testSetDomainWritesASynchronousProposal() throws Exception {
+    final SystemEntityClient mockClient = mock(SystemEntityClient.class);
+    final DataProductService service = new DataProductService(mockClient, mock(GraphClient.class));
+    final Urn domainUrn = UrnUtils.getUrn("urn:li:domain:marketing");
+
+    service.setDomain(opContext, TEST_DATA_PRODUCT_URN, domainUrn);
+
+    final ArgumentCaptor<MetadataChangeProposal> mcpCaptor =
+        ArgumentCaptor.forClass(MetadataChangeProposal.class);
+    verify(mockClient, times(1))
+        .ingestProposal(any(OperationContext.class), mcpCaptor.capture(), eq(false));
+    final MetadataChangeProposal mcp = mcpCaptor.getValue();
+    assertEquals(mcp.getAspectName(), Constants.DOMAINS_ASPECT_NAME);
+    final Domains written =
+        GenericRecordUtils.deserializeAspect(
+            mcp.getAspect().getValue(), mcp.getAspect().getContentType(), Domains.class);
+    assertEquals(written.getDomains(), new UrnArray(domainUrn));
+    // The UI source marks the write synchronous, which is what invalidates the graph cache.
+    assertEquals(mcp.getSystemMetadata().getProperties().get(APP_SOURCE), UI_SOURCE);
+  }
+
+  @Test
   public void testGetDataProductDomainsUsesNoCache() throws Exception {
     final SystemEntityClient mockClient = mock(SystemEntityClient.class);
     final GraphClient mockGraphClient = mock(GraphClient.class);

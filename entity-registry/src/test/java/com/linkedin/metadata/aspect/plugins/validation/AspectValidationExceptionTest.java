@@ -13,6 +13,7 @@ import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.util.Pair;
 import java.net.URISyntaxException;
 import lombok.Getter;
+import org.mockito.Mockito;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -223,7 +224,7 @@ public class AspectValidationExceptionTest {
 
     assertNotNull(str);
     assertTrue(str.contains("AspectValidationException"));
-    assertTrue(str.contains("item="));
+    assertFalse(str.contains("item="));
     assertTrue(str.contains("changeType="));
     assertTrue(str.contains("entityUrn="));
     assertTrue(str.contains("aspectName="));
@@ -288,5 +289,25 @@ public class AspectValidationExceptionTest {
 
     assertEquals(topException.getCause(), middleCause);
     assertEquals(topException.getCause().getCause(), rootCause);
+  }
+
+  @Test
+  public void testStringFormsIdentifyTheWriteWithoutPrintingTheItem() {
+    BatchItem item = Mockito.mock(BatchItem.class);
+    Mockito.when(item.getUrn()).thenReturn(testItem.getUrn());
+    Mockito.when(item.getAspectName()).thenReturn(testItem.getAspectName());
+    Mockito.when(item.getChangeType()).thenReturn(ChangeType.UPSERT);
+    Mockito.when(item.toString()).thenReturn("aspect-content");
+
+    AspectValidationException exception = AspectValidationException.forItem(item, "Not allowed");
+    ValidationExceptionCollection collection = ValidationExceptionCollection.newCollection();
+    collection.addException(exception);
+
+    for (String text : new String[] {exception.toString(), collection.toString()}) {
+      assertFalse(text.contains("aspect-content"), text);
+      assertTrue(text.contains(testItem.getUrn().toString()), text);
+      assertTrue(text.contains(testItem.getAspectName()), text);
+      assertTrue(text.contains("Not allowed"), text);
+    }
   }
 }

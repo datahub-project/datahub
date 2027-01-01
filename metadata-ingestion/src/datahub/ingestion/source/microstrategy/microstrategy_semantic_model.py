@@ -51,9 +51,6 @@ from datahub.ingestion.source.microstrategy.models import (
 from datahub.ingestion.source.microstrategy.parallel import ordered_parallel_map
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 from datahub.metadata.schema_classes import (
-    BrowsePathEntryClass,
-    BrowsePathsV2Class,
-    ContainerClass,
     DialectClass,
     ERModelRelationshipCardinalityClass,
     FineGrainedLineageClass,
@@ -63,7 +60,8 @@ from datahub.metadata.schema_classes import (
     SemanticFieldTypeClass,
     StatusClass,
 )
-from datahub.metadata.urns import DataPlatformInstanceUrn, MetricUrn, SemanticModelUrn
+from datahub.metadata.urns import MetricUrn, SemanticModelUrn
+from datahub.sdk._shared import UrnOrStr
 from datahub.sdk.dataset import UpstreamInputType
 from datahub.sdk.metric import DialectExpressionInput, Metric
 from datahub.sdk.semantic_model import (
@@ -129,6 +127,14 @@ class _AttributeRelationshipPair(BaseModel):
 
     parent_attribute_id: str
     child_attribute_id: str
+
+
+@dataclass(frozen=True)
+class _BuiltMetric:
+    metric: Metric
+    # Counted once the metric is emitted, so a failure in between leaves the
+    # report matching what was written.
+    unresolved_upstream_fields: int
 
 
 @dataclass
@@ -233,9 +239,6 @@ class MicroStrategySemanticModelMapper:
             self.metrics_complete = True
             return
 
-        datasets, alias_to_dataset = self._logical_datasets(
-            project_id, model_urn, tables, project_container_key
-        )
         relationships = self._relationships(project_id, tables, attribute_table_aliases)
 
         model = SemanticModel(
@@ -244,10 +247,18 @@ class MicroStrategySemanticModelMapper:
             id=_SEMANTIC_MODEL_ID,
             platform_instance=self.config.platform_instance,
             name=project_name,
-            datasets=datasets,
             relationships=relationships or None,
-            extra_aspects=self._browse_path_aspects(project_container_key),
+            # semanticModel does not register the container aspect, so GMS
+            # rejects any write carrying one; place it in the browse tree
+            # under the project container through browsePathsV2 instead.
+            browse_path=project_container_key,
         )
+        model_browse_path = model.browse_path
+        assert model_browse_path is not None
+        datasets, alias_to_dataset = self._logical_datasets(
+            project_id, model_urn, tables, model_browse_path
+        )
+        model.set_datasets(datasets)
 
         yield from model.as_workunits()
         for dataset in datasets:
@@ -265,56 +276,6 @@ class MicroStrategySemanticModelMapper:
         self.report.report_semantic_model_emitted()
         self.report.report_semantic_model_datasets_emitted(len(datasets))
         self.report.report_semantic_model_relationships_emitted(len(relationships))
-
-    def _container_aspects(
-        self, project_container_key: ContainerKey
-    ) -> List[ContainerClass]:
-        return [ContainerClass(container=project_container_key.as_urn())]
-
-    def _browse_path_aspects(
-        self, project_container_key: ContainerKey
-    ) -> List[BrowsePathsV2Class]:
-        # The semanticModel entity does not accept a container aspect (it is
-        # absent from the entity registry, so GMS rejects the whole write
-        # batch carrying the model with a 422), which also means the server
-        # cannot derive the model's browse path from a parent container the
-        # way it does for the logical datasets. Emit browsePathsV2 directly
-        # instead, in the shape the SDK builds for a ContainerKey parent: the
-        # platform instance first (when configured), then the container
-        # chain, each entry keyed by its urn.
-        path_reversed = [project_container_key.as_urn()]
-        parent_key = project_container_key.parent_key()
-        while parent_key is not None:
-            path_reversed.append(parent_key.as_urn())
-            parent_key = parent_key.parent_key()
-        if project_container_key.instance is not None:
-            path_reversed.append(
-                DataPlatformInstanceUrn(
-                    project_container_key.platform, project_container_key.instance
-                ).urn()
-            )
-        return [
-            BrowsePathsV2Class(
-                path=[
-                    BrowsePathEntryClass(id=entry, urn=entry)
-                    for entry in reversed(path_reversed)
-                ]
-            )
-        ]
-
-    def _logical_dataset_browse_path(
-        self, project_container_key: ContainerKey
-    ) -> BrowsePathsV2Class:
-        # Browsed in a folder of their own rather than straight in the project,
-        # where they would sit among the report folders. A plain id, not the
-        # semanticModel urn: the UI cannot name that entity in a breadcrumb.
-        (model_path,) = self._browse_path_aspects(project_container_key)
-        return BrowsePathsV2Class(
-            path=[
-                *model_path.path,
-                BrowsePathEntryClass(id=MSTR_SEMANTIC_MODEL_BROWSE_FOLDER),
-            ]
-        )
 
     # ------------------------------------------------------------------
     # Tables -> logical datasets
@@ -571,7 +532,7 @@ class MicroStrategySemanticModelMapper:
         project_id: str,
         model_urn: str,
         tables: List[_TableInfo],
-        project_container_key: ContainerKey,
+        model_browse_path: List[UrnOrStr],
     ) -> Tuple[List[SemanticModelDataset], Dict[str, SemanticModelDataset]]:
         datasets: List[SemanticModelDataset] = []
         alias_to_dataset: Dict[str, SemanticModelDataset] = {}
@@ -584,9 +545,15 @@ class MicroStrategySemanticModelMapper:
                 schema=list(table_info.fields.values()),
                 platform_instance=self.config.platform_instance,
                 env=self.config.env,
-                extra_aspects=[
-                    *self._container_aspects(project_container_key),
-                    self._logical_dataset_browse_path(project_container_key),
+                # The model's path plus a folder: the SDK takes the last
+                # container urn in it (the project) as the container aspect,
+                # and the datasets are browsed in a folder of their own rather
+                # than among the project's report folders. A plain id, not the
+                # semanticModel urn: the UI cannot name that entity in a
+                # breadcrumb.
+                parent_container=[
+                    *model_browse_path,
+                    MSTR_SEMANTIC_MODEL_BROWSE_FOLDER,
                 ],
             )
             # Without a display name the UI shows the urn's dotted name
@@ -963,7 +930,7 @@ class MicroStrategySemanticModelMapper:
                         continue
                     model = {}
 
-                metric = self._build_metric(
+                built = self._build_metric(
                     project_id=project_id,
                     model_urn=model_urn,
                     metric_object=metric_object,
@@ -974,11 +941,15 @@ class MicroStrategySemanticModelMapper:
                     object_field_urns=object_field_urns,
                     consolidation_cache=consolidation_cache,
                 )
-                yield from metric.as_workunits()
+                yield from built.metric.as_workunits()
                 self.metric_urns[normalize_object_id(metric_object.id)] = str(
-                    metric.urn
+                    built.metric.urn
                 )
                 self.report.report_semantic_model_metrics_emitted(1)
+                if built.unresolved_upstream_fields:
+                    self.report.report_semantic_model_metric_upstream_fields_unresolved(
+                        built.unresolved_upstream_fields
+                    )
                 built_from.extend(
                     normalize_object_id(metric_id)
                     for metric_id in metric_metric_ids_from_model(model)
@@ -1059,7 +1030,7 @@ class MicroStrategySemanticModelMapper:
         alias_to_dataset: Dict[str, SemanticModelDataset],
         object_field_urns: Dict[str, List[str]],
         consolidation_cache: Dict[str, List[str]],
-    ) -> Metric:
+    ) -> _BuiltMetric:
         fact_ids = metric_fact_ids_from_model(model)
         attribute_ids = [
             *metric_attribute_ids_from_model(model),
@@ -1106,17 +1077,27 @@ class MicroStrategySemanticModelMapper:
                 for referenced_metric_id in metric_metric_ids_from_model(model)
             ],
         )
+        upstream_ids = {*fact_ids, *attribute_ids}
         # Written even when empty so a re-ingest clears stale column edges.
         metric.set_upstream_fields(
             sorted(
                 {
                     field_urn
-                    for upstream_id in [*fact_ids, *attribute_ids]
+                    for upstream_id in upstream_ids
                     for field_urn in object_field_urns.get(upstream_id, [])
                 }
             )
         )
-        return metric
+        return _BuiltMetric(
+            metric=metric,
+            # A fact or attribute that no logical table exposes has no field to
+            # point at, and no dataset upstream either.
+            unresolved_upstream_fields=sum(
+                1
+                for upstream_id in upstream_ids
+                if upstream_id not in object_field_urns
+            ),
+        )
 
     def _cached_model(
         self, project_id: str, metric_id: str

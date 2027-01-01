@@ -8,6 +8,7 @@ Tests focus on:
 - Auto-discovery orchestration
 """
 
+import re
 from typing import Any, Dict, List, Optional
 from unittest import mock
 
@@ -16,6 +17,7 @@ import requests
 from pydantic import ValidationError
 
 from datahub.configuration.common import AllowDenyPattern
+from datahub.emitter.mce_builder import make_dataset_urn
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.dbt.dbt_cloud import (
     AutoDiscoveryConfig,
@@ -28,6 +30,10 @@ from datahub.ingestion.source.dbt.dbt_cloud_models import (
     DBTCloudJob,
 )
 from datahub.ingestion.source.dbt.dbt_common import DBTMetric, extract_dbt_metrics
+from tests.unit.dbt.test_helpers import (  # type: ignore[import-untyped]
+    run_stateful_dbt_source,
+    soft_deleted_urns,
+)
 
 
 class TestAutoDiscoveryConfig:
@@ -251,6 +257,135 @@ class TestGetJobsForProject:
         assert jobs[1].generate_docs is False
 
     @mock.patch("datahub.ingestion.source.dbt.dbt_cloud.requests.get")
+    def test_get_jobs_follows_pagination(self, mock_get: mock.Mock) -> None:
+        """The jobs endpoint pages at 100; every page must be fetched."""
+
+        def page(start: int, count: int, total: int) -> mock.Mock:
+            response = mock.Mock()
+            response.status_code = 200
+            response.json.return_value = {
+                "data": [
+                    {"id": start + i, "generate_docs": True, "job_type": "scheduled"}
+                    for i in range(count)
+                ],
+                "extra": {"pagination": {"count": count, "total_count": total}},
+            }
+            return response
+
+        mock_get.side_effect = [page(0, 100, 150), page(100, 50, 150)]
+
+        jobs = DBTCloudSource._get_jobs_for_project(
+            "https://test.getdbt.com", "token", 123, 456, 789
+        )
+
+        assert [job.id for job in jobs] == list(range(150))
+        assert mock_get.call_count == 2
+        assert mock_get.call_args_list[1].kwargs["params"]["offset"] == 100
+
+    @mock.patch("datahub.ingestion.source.dbt.dbt_cloud.requests.get")
+    def test_get_jobs_stops_when_the_total_is_reached(
+        self, mock_get: mock.Mock
+    ) -> None:
+        """A full last page must not trigger a further, empty request."""
+        response = mock.Mock()
+        response.status_code = 200
+        response.json.return_value = {
+            "data": [{"id": i, "generate_docs": True} for i in range(100)],
+            "extra": {"pagination": {"count": 100, "total_count": 100}},
+        }
+        mock_get.return_value = response
+
+        jobs = DBTCloudSource._get_jobs_for_project(
+            "https://test.getdbt.com", "token", 123, 456, 789
+        )
+
+        assert len(jobs) == 100
+        assert mock_get.call_count == 1
+
+    @mock.patch("datahub.ingestion.source.dbt.dbt_cloud.requests.get")
+    def test_get_jobs_keeps_paging_after_a_short_page(
+        self, mock_get: mock.Mock
+    ) -> None:
+        """A short page before the total is reached is not the end."""
+
+        def page(start: int, count: int) -> mock.Mock:
+            response = mock.Mock()
+            response.status_code = 200
+            response.json.return_value = {
+                "data": [
+                    {"id": start + i, "generate_docs": True} for i in range(count)
+                ],
+                "extra": {"pagination": {"count": count, "total_count": 100}},
+            }
+            return response
+
+        mock_get.side_effect = [page(0, 50), page(50, 50)]
+
+        jobs = DBTCloudSource._get_jobs_for_project(
+            "https://test.getdbt.com", "token", 123, 456, 789
+        )
+
+        assert [job.id for job in jobs] == list(range(100))
+
+    @mock.patch("datahub.ingestion.source.dbt.dbt_cloud.requests.get")
+    def test_get_jobs_empty_page_before_the_total_is_an_error(
+        self, mock_get: mock.Mock
+    ) -> None:
+        """A partial job list must fail the run rather than feed stale-entity
+        removal with the tests of the jobs that were never listed."""
+
+        def page(count: int) -> mock.Mock:
+            response = mock.Mock()
+            response.status_code = 200
+            response.json.return_value = {
+                "data": [{"id": i, "generate_docs": True} for i in range(count)],
+                "extra": {"pagination": {"count": count, "total_count": 150}},
+            }
+            return response
+
+        mock_get.side_effect = [page(100), page(0)]
+
+        with pytest.raises(ValueError, match="150"):
+            DBTCloudSource._get_jobs_for_project(
+                "https://test.getdbt.com", "token", 123, 456, 789
+            )
+
+    @mock.patch("datahub.ingestion.source.dbt.dbt_cloud.requests.get")
+    def test_get_jobs_tolerates_null_pagination(self, mock_get: mock.Mock) -> None:
+        response = mock.Mock()
+        response.status_code = 200
+        response.json.return_value = {
+            "data": [{"id": 100, "generate_docs": True}],
+            "extra": {"pagination": None},
+        }
+        mock_get.return_value = response
+
+        jobs = DBTCloudSource._get_jobs_for_project(
+            "https://test.getdbt.com", "token", 123, 456, 789
+        )
+
+        assert [job.id for job in jobs] == [100]
+
+    @mock.patch("datahub.ingestion.source.dbt.dbt_cloud.requests.get")
+    def test_get_jobs_reads_job_type(self, mock_get: mock.Mock) -> None:
+        mock_response = mock.Mock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {
+            "data": [
+                {"id": 100, "generate_docs": True, "job_type": "ci"},
+                {"id": 200, "generate_docs": True, "job_type": None},
+                {"id": 300, "generate_docs": True},
+            ]
+        }
+        mock_get.return_value = mock_response
+
+        jobs = DBTCloudSource._get_jobs_for_project(
+            "https://test.getdbt.com", "token", 123, 456, 789
+        )
+
+        assert [job.job_type for job in jobs] == ["ci", None, None]
+
+    @mock.patch("datahub.ingestion.source.dbt.dbt_cloud.requests.get")
     def test_get_jobs_http_error(self, mock_get: mock.Mock) -> None:
         """Should raise ValueError on HTTP error."""
         mock_response = mock.Mock()
@@ -290,6 +425,7 @@ class TestAutoDiscoverProjectsAndJobs:
         job_id_pattern: Optional[AllowDenyPattern] = None,
         require_generate_docs: bool = False,
         write_semantics: str = "PATCH",
+        job_type_pattern: Optional[AllowDenyPattern] = None,
     ) -> DBTCloudSource:
         """Helper to create a DBTCloudSource with auto-discovery enabled."""
         pattern = job_id_pattern or AllowDenyPattern.allow_all()
@@ -302,6 +438,7 @@ class TestAutoDiscoverProjectsAndJobs:
                 enabled=True,
                 job_id_pattern=pattern,
                 require_generate_docs=require_generate_docs,
+                job_type_pattern=job_type_pattern or AllowDenyPattern.allow_all(),
             ),
             target_platform="snowflake",
             write_semantics=write_semantics,
@@ -331,6 +468,33 @@ class TestAutoDiscoverProjectsAndJobs:
 
         assert len(job_ids) == 3
         assert set(job_ids) == {100, 200, 300}
+
+    @mock.patch.object(DBTCloudSource, "_get_jobs_for_project")
+    @mock.patch.object(DBTCloudSource, "_get_environments_for_project")
+    def test_auto_discover_filters_by_job_type_pattern(
+        self,
+        mock_get_envs: mock.Mock,
+        mock_get_jobs: mock.Mock,
+    ) -> None:
+        """Deny CI jobs by type; a job without a reported type passes."""
+        mock_get_envs.return_value = [
+            DBTCloudEnvironment(id=1, deployment_type=DBTCloudDeploymentType.PRODUCTION)
+        ]
+        mock_get_jobs.return_value = [
+            DBTCloudJob(id=100, generate_docs=True, job_type="scheduled"),
+            DBTCloudJob(id=200, generate_docs=True, job_type="ci"),
+            DBTCloudJob(id=300, generate_docs=True, job_type=None),
+        ]
+
+        source = self._create_source_with_autodiscovery(
+            job_type_pattern=AllowDenyPattern(deny=["ci"])
+        )
+        job_ids = source._auto_discover_projects_and_jobs()
+
+        assert job_ids == [100, 300]
+        assert source.report.total_jobs_processed_skipped == 1
+        (warning,) = source.report.warnings
+        assert "job_type_pattern" in (warning.context or [""])[0]
 
     @mock.patch.object(DBTCloudSource, "_get_jobs_for_project")
     @mock.patch.object(DBTCloudSource, "_get_environments_for_project")
@@ -914,6 +1078,23 @@ class TestDiscoveryMetrics:
         assert [m.name for m in metric.measures] == ["order_total"]
         assert metric.depends_on == ["semantic_model.proj.orders"]
 
+    def test_meta_reaches_the_parsed_metric(self) -> None:
+        # Discovery returns the resolved meta; meta_mapping reads it from here.
+        (metric,) = self._parse(
+            [
+                {
+                    "uniqueId": "metric.proj.revenue",
+                    "name": "revenue",
+                    "type": "SIMPLE",
+                    "typeParams": {"measure": {"name": "order_total"}},
+                    "meta": {"datahub": {"business_term": "sales.revenue"}},
+                    "parents": [{"name": "orders", "resourceType": "semantic_model"}],
+                }
+            ]
+        )
+
+        assert metric.meta == {"datahub": {"business_term": "sales.revenue"}}
+
     def test_a_ratio_keeps_its_numerator_and_denominator(self) -> None:
         (metric,) = self._parse(
             [
@@ -1042,6 +1223,106 @@ def _warning_titles(source: DBTCloudSource) -> List[Optional[str]]:
 
 def _failure_titles(source: DBTCloudSource) -> List[Optional[str]]:
     return [failure.title for failure in source.report.failures]
+
+
+def test_failed_node_type_fetch_does_not_remove_stale_entities(
+    mock_datahub_graph: mock.MagicMock,
+) -> None:
+    def node(name: str, resource_type: str) -> Dict[str, Any]:
+        return {
+            "uniqueId": f"{resource_type}.project.{name}",
+            "resourceType": resource_type,
+            "name": name,
+            "database": "db",
+            "schema": "schema",
+            "meta": {},
+            "tags": [],
+            "description": "",
+            "runId": 123,
+            "jobId": 456,
+            "accountId": 789,
+            "projectId": 111,
+            "environmentId": 222,
+            "dbtVersion": "1.8.0",
+            "materializedType": "table",
+            "maxLoadedAt": None,
+            "dependsOn": [],
+            "rawCode": "SELECT 1",
+            "compiledCode": "SELECT 1",
+            "status": "success",
+            "error": None,
+            "skip": False,
+            "columns": [],
+            "type": "BASE TABLE",
+        }
+
+    model_nodes = [node(name, "model") for name in ("orders", "customers")]
+    source_node = node("raw_orders", "source")
+    response_nodes = {"models": model_nodes, "sources": [source_node]}
+
+    def post(*args: Any, **kwargs: Any) -> mock.Mock:
+        match = re.search(r"DatahubMetadataQuery_(\w+)", kwargs["json"]["query"])
+        assert match is not None
+        node_type = match.group(1)
+        return mock.Mock(
+            json=mock.Mock(
+                return_value={
+                    "data": {"job": {node_type: response_nodes.get(node_type, [])}}
+                }
+            )
+        )
+
+    config = DBTCloudConfig(
+        access_url="https://test.getdbt.com",
+        token="dummy_token",
+        account_id=789,
+        project_id=111,
+        job_id=456,
+        run_id=123,
+        target_platform="snowflake",
+        enable_meta_mapping=False,
+        entities_enabled={"semantic_models": "NO"},
+        write_semantics="OVERRIDE",
+        stateful_ingestion={"enabled": True, "fail_safe_threshold": 100.0},
+    )
+
+    def new_source(run_id: str) -> DBTCloudSource:
+        return DBTCloudSource(
+            config,
+            PipelineContext(
+                run_id=run_id, pipeline_name="dbt-cloud", graph=mock_datahub_graph
+            ),
+        )
+
+    first_source = new_source("first")
+    with mock.patch(
+        "datahub.ingestion.source.dbt.dbt_cloud.requests.post", side_effect=post
+    ):
+        _, previous = run_stateful_dbt_source(first_source, None)
+    assert not first_source.report.failures
+    source_urn = make_dataset_urn("dbt", "db.schema.raw_orders", "PROD")
+    model_urn = make_dataset_urn("dbt", "db.schema.orders", "PROD")
+    assert {source_urn, model_urn} <= set(previous.state.urns)
+
+    def fail_sources(*args: Any, **kwargs: Any) -> mock.Mock:
+        if "DatahubMetadataQuery_sources" in kwargs["json"]["query"]:
+            return mock.Mock(
+                json=mock.Mock(return_value={"errors": [{"message": "Unavailable"}]})
+            )
+        return post(*args, **kwargs)
+
+    second_source = new_source("second")
+    with mock.patch(
+        "datahub.ingestion.source.dbt.dbt_cloud.requests.post", side_effect=fail_sources
+    ):
+        workunits, checkpoint = run_stateful_dbt_source(second_source, previous)
+
+    assert not soft_deleted_urns(workunits)
+    assert set(previous.state.urns) <= set(checkpoint.state.urns)
+    assert _failure_titles(second_source) == ["Failed to fetch dbt Cloud nodes"]
+    emitted_urns = {wu.get_urn() for wu in workunits}
+    assert model_urn in emitted_urns
+    assert source_urn not in emitted_urns
 
 
 class TestDiscoverySemanticModelFetch:
@@ -1182,16 +1463,16 @@ class TestSemanticModelEnvironmentId:
 class TestFetchSemanticModelNodes:
     """Semantic models from the chosen environment."""
 
-    def test_no_environment_warns_and_fetches_nothing(self) -> None:
+    def test_no_environment_reports_failure_and_fetches_nothing(self) -> None:
         source = _cloud_source()
 
         with mock.patch.object(
             DBTCloudSource, "_fetch_discovery_semantic_models"
         ) as mock_fetch:
-            assert source._fetch_semantic_model_nodes([{}]) == []
+            assert source._fetch_semantic_model_nodes([{}]) is None
 
         mock_fetch.assert_not_called()
-        assert _warning_titles(source) == ["dbt Cloud semantic models were not fetched"]
+        assert _failure_titles(source) == ["dbt Cloud semantic models were not fetched"]
 
     def test_only_the_chosen_environment_is_fetched(self) -> None:
         source = _cloud_source(environment_id=2)
@@ -1295,6 +1576,7 @@ class TestFetchMetricDefinitions:
 
         fetch.assert_not_called()
         assert parsed.metrics == []
+        assert _failure_titles(source) == ["dbt Cloud metrics were not fetched"]
 
     def test_metrics_are_linked_to_semantic_models_and_metrics(self) -> None:
         source = _cloud_source()
@@ -1536,3 +1818,140 @@ class TestSemanticLayerInNodeFetch:
 
         (raw_nodes,) = mock_metrics.call_args.args
         assert orders in raw_nodes
+
+
+class TestParseIntoDBTNodeName:
+    """Tests for physical-name resolution in _parse_into_dbt_node."""
+
+    def _create_source(self) -> DBTCloudSource:
+        config = DBTCloudConfig(
+            access_url="https://test.getdbt.com",
+            token="dummy_token",
+            account_id=123456,
+            project_id=1234567,
+            job_id=12345678,
+            target_platform="snowflake",
+        )
+        ctx = PipelineContext(run_id="test-run-id", pipeline_name="test-pipeline")
+        return DBTCloudSource(config, ctx)
+
+    def test_source_resolves_identifier(self) -> None:
+        """A dbt source's physical table name lives in `identifier` (sources have no
+        `alias`); it must resolve to it even with the default use_identifiers=False,
+        matching the dbt-core path. Regression for renamed sources."""
+        source = self._create_source()
+        node = {
+            "uniqueId": "source.my_project.my_source.orders",
+            "name": "orders",
+            "identifier": "orders_v2",
+            "resourceType": "source",
+            "database": "my_db",
+            "schema": "my_schema",
+            "meta": {},
+            "tags": [],
+            "description": "",
+            "maxLoadedAt": "",
+        }
+
+        dbt_node = source._parse_into_dbt_node(node)
+
+        assert dbt_node.name == "orders_v2"
+
+
+def test_missing_environment_does_not_remove_semantic_layer(
+    mock_datahub_graph: mock.MagicMock,
+) -> None:
+    mock_datahub_graph.server_config.is_datahub_cloud = False
+    config = DBTCloudConfig(
+        access_url="https://test.getdbt.com",
+        token="dummy_token",
+        account_id=789,
+        project_id=111,
+        job_id=456,
+        run_id=123,
+        target_platform="snowflake",
+        enable_meta_mapping=False,
+        emit_semantic_model_entities=True,
+        write_semantics="OVERRIDE",
+        stateful_ingestion={"enabled": True, "fail_safe_threshold": 100.0},
+    )
+    model: Dict[str, Any] = {
+        "uniqueId": "model.proj.fct_orders",
+        "resourceType": "model",
+        "name": "fct_orders",
+        "database": "db",
+        "schema": "schema",
+        "meta": {},
+        "tags": [],
+        "materializedType": "table",
+        "status": "success",
+        "rawCode": "SELECT 1 AS revenue",
+        "compiledCode": "SELECT 1 AS revenue",
+    }
+
+    def graphql(*, query: str, **kwargs: Any) -> Dict[str, Any]:
+        if "query DatahubDiscoverySemanticModels" in query:
+            assert kwargs["variables"]["environmentId"] == 222
+            return _definition_page(
+                "semanticModels",
+                [
+                    {
+                        "name": "orders",
+                        "packageName": "proj",
+                        "parents": [{"uniqueId": model["uniqueId"]}],
+                        "measures": [{"name": "revenue", "agg": "sum"}],
+                    }
+                ],
+            )
+        if "query DatahubDiscoveryMetrics" in query:
+            assert kwargs["variables"]["environmentId"] == 222
+            return _definition_page(
+                "metrics",
+                [
+                    {
+                        "name": "revenue",
+                        "uniqueId": "metric.proj.revenue",
+                        "type": "SIMPLE",
+                        "typeParams": {"measure": {"name": "revenue"}},
+                        "parents": [
+                            {"name": "orders", "resourceType": "semantic_model"}
+                        ],
+                    }
+                ],
+            )
+        match = re.search(r"DatahubMetadataQuery_(\w+)", query)
+        assert match is not None
+        node_type = match.group(1)
+        return {"job": {node_type: [model] if node_type == "models" else []}}
+
+    def new_source(run_id: str) -> DBTCloudSource:
+        return DBTCloudSource(
+            config,
+            PipelineContext(
+                run_id=run_id, pipeline_name="dbt-cloud", graph=mock_datahub_graph
+            ),
+        )
+
+    model["environmentId"] = 222
+    first_source = new_source("first")
+    with mock.patch.object(DBTCloudSource, "_send_graphql_query", side_effect=graphql):
+        first_workunits, previous = run_stateful_dbt_source(first_source, None)
+    assert not first_source.report.failures
+    semantic_layer_urns = {
+        "urn:li:semanticModel:(urn:li:dataPlatform:dbt,proj,semantic_layer)",
+        "urn:li:metric:(urn:li:dataPlatform:dbt,proj,revenue)",
+    }
+    assert semantic_layer_urns <= {wu.get_urn() for wu in first_workunits}
+    assert semantic_layer_urns <= set(previous.state.urns)
+
+    del model["environmentId"]
+    second_source = new_source("second")
+    with mock.patch.object(DBTCloudSource, "_send_graphql_query", side_effect=graphql):
+        workunits, checkpoint = run_stateful_dbt_source(second_source, previous)
+
+    assert _failure_titles(second_source) == [
+        "dbt Cloud semantic models were not fetched"
+    ]
+    assert not soft_deleted_urns(workunits)
+    assert semantic_layer_urns.isdisjoint(wu.get_urn() for wu in workunits)
+    assert semantic_layer_urns <= set(checkpoint.state.urns)

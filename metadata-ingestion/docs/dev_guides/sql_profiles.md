@@ -25,8 +25,29 @@ Extracts:
 - For each column, if applicable:
   - null counts and proportions
   - distinct counts and proportions
-  - minimum, maximum, mean, median, standard deviation, some quantile values
-  - histograms or frequencies of unique values
+  - minimum and maximum, for numeric and date or time columns
+  - mean, median, and standard deviation, for numeric columns
+  - sample values
+
+When profiling is enabled, most SQL sources collect these column statistics by default. On BigQuery and Snowflake, column statistics for tables with more than 10,000 rows (`sample_size`) come from a [sample](#sampling), while row counts still cover the whole table when the source's metadata provides them (see [below](#rowcount-and-the-column-statistics-are-measured-over-different-things)). For partitioned BigQuery tables, they come from the latest partition, which is sampled only if it has more than 10,000 rows. By default, tables over 5 GB or 5 million rows on those two sources get only table-level statistics. To collect column statistics for them, raise `profile_table_size_limit` and `profile_table_row_limit`, or set them to `null`.
+
+Sample values, minimums, and maximums are real values from your tables, and a median can be one too. If they shouldn't be stored in DataHub, set `include_field_sample_values`, `include_field_min_value`, `include_field_max_value`, and `include_field_median_value` to `false`. Also leave `include_field_quantiles`, `include_field_histogram`, and `include_field_distinct_value_frequencies` off, because they can store real values as well. Databricks profiling with `method: analyze` doesn't have these settings; set `profile_table_level_only: true` there instead.
+
+Three more statistics are off by default because they add queries for each column: quantiles (percentile values), histograms (counts of values in each range), and distinct value frequencies (each distinct value and how often it appears). Turn on the ones you need:
+
+```yaml
+source:
+  config:
+    profiling:
+      enabled: true
+      include_field_quantiles: true # numeric columns with 20 or more distinct values
+      include_field_histogram: true # numeric columns with 20 or more distinct values
+      include_field_distinct_value_frequencies: true # fewer than 20 distinct values (numeric) or 60 (other types)
+```
+
+With the SQLAlchemy profiler, these three need `include_field_distinct_count`, which is on by default, and they're usually skipped for columns where every non-null value is unique. Some sources, such as BigQuery, estimate distinct counts, so a unique column can still get them. Dremio's quantiles don't depend on distinct counts, so neither that setting nor the limits in the comments above apply to them.
+
+Not every source supports every statistic. For example, MySQL doesn't return quantiles; Dremio doesn't collect sample values and leaves the median off by default; Iceberg's only column statistics are null counts and proportions, plus minimums and maximums for numeric, date, and time columns; and Informix collects only row counts.
 
 ## Supported Sources
 
@@ -34,9 +55,11 @@ Extracts:
 
 ## Profiler Implementation
 
-DataHub uses a SQLAlchemy-based profiler for all SQL sources. It runs profiling queries directly against your SQL source's existing SQLAlchemy connection and emits the table- and column-level statistics listed under [Capabilities](#capabilities). No additional dependencies are required beyond the SQL connector itself.
+Most SQL sources use DataHub's SQLAlchemy-based profiler. It runs profiling queries directly against your SQL source's existing SQLAlchemy connection and emits the table- and column-level statistics listed under [Capabilities](#capabilities). No additional dependencies are required beyond the SQL connector itself.
 
-No configuration is required to use it — any SQL source with profiling enabled will use the SQLAlchemy profiler automatically:
+A few sources, such as Dremio and Iceberg, have their own profilers. Databricks Unity Catalog uses the SQLAlchemy profiler unless you set `method: analyze`.
+
+You don't need to choose a profiler. Turning on profiling is enough:
 
 ```yaml
 source:
@@ -47,7 +70,7 @@ source:
 
 :::note
 
-The legacy Great Expectations profiler (`profiling.method: ge`) has been removed. SQLAlchemy is now the only SQL profiler; the `profiling.method` option no longer has any effect and can be dropped from recipes.
+The legacy Great Expectations profiler (`profiling.method: ge`) has been removed. For sources that use the SQLAlchemy profiler, the `profiling.method` option no longer has any effect and can be dropped from recipes. The exception is Databricks Unity Catalog, which still uses it to choose between `sqlalchemy` and `analyze`.
 
 :::
 

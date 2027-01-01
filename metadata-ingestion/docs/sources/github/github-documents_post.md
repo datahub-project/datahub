@@ -46,7 +46,7 @@ Files are imported as **plain markdown or text** by default. Set `enable_okf: tr
 
 #### Open Knowledge Format bundles
 
-Opt in with `enable_okf: true` to import [Open Knowledge Format (OKF) 0.2](https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/main/SPEC.md) concepts alongside ordinary documentation. A concept must be a Markdown file inside an OKF bundle and have a `type` key in its YAML frontmatter. A `type` key alone does not enable OKF handling for a Hugo page or another document outside a bundle.
+Opt in with `enable_okf: true` to import [Open Knowledge Format (OKF) 0.2](https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/main/SPEC.md) concepts alongside ordinary documentation. A concept must be a Markdown file inside an [OKF bundle](../../../standards/okf.md#what-does-an-okf-bundle-look-like) and have a `type` key in its YAML frontmatter. A `type` key alone does not enable OKF handling for a Hugo page or another document outside a bundle.
 
 With OKF enabled, the source discovers bundle roots from `index.md` files whose frontmatter contains `okf_version`:
 
@@ -106,7 +106,7 @@ For each concept the source:
 - maps `title` to the document title, `type` to its subtype, and `owners`, `tags`, and `glossary_terms` to native associations;
 - stores `status`, `staleAfter`, `generated`, and `verified` as OKF metadata only. These fields do not change the document's native status, owners, or permissions.
 
-The file location is the bundle location followed by its root path and `conceptId` with `.md` appended, joining path components with slashes. The GitHub document source and existing `github_*` custom properties still retain the import location and revision details. `mappingVersion` is recorded in value attribution and source hashes, rather than in `okfProperties`. Bundle location and root path support exact search through `okfBundleLocation` and `okfBundleRootPath`. `okfConceptId` and `okfDeclaredId` also support case-insensitive and text search on Search V3; `okfType` and `okfStatus` provide type and lifecycle filters.
+The file location is the bundle location followed by its root path and `conceptId` with `.md` appended, joining path components with slashes. The GitHub document source and existing `github_*` custom properties still retain the import location and revision details. `mappingVersion` is recorded in value attribution and source hashes, rather than in `okfProperties`. Bundle location and root path support exact search through `okfBundleLocation` and `okfBundleRootPath`. `okfConceptId` and `okfDeclaredId` also support case-insensitive and text search on Search V3; `okfType` and `okfStatus` provide type and lifecycle filters. The frontmatter `description` is full-text searchable and part of the default search, like other assets' descriptions.
 
 GraphQL exposes a read-only, nullable `okfProperties.frontmatter` field containing the keys as a JSON object parsed from `raw` when read. It returns null if parsing fails. Dates remain strings. Ingestion validates JSON-compatible YAML values, rejecting duplicate keys, non-string keys, anchors, and aliases, but stores no JSON copy. Frontmatter blocks are limited to 64 KiB, including delimiters. Unsafe or oversized frontmatter is imported as plain text with a parse warning. Unknown keys remain in `raw`.
 

@@ -367,6 +367,7 @@
         "json": {
             "customProperties": {},
             "name": "segments",
+            "qualifiedName": "segments",
             "description": "",
             "tags": []
         }
@@ -744,6 +745,7 @@
         "json": {
             "customProperties": {},
             "name": "server_segments",
+            "qualifiedName": "server_segments",
             "description": "",
             "tags": []
         }
@@ -917,6 +919,7 @@
         "json": {
             "customProperties": {},
             "name": "servers",
+            "qualifiedName": "servers",
             "description": "",
             "tags": []
         }
@@ -1186,6 +1189,7 @@
         "json": {
             "customProperties": {},
             "name": "supervisors",
+            "qualifiedName": "supervisors",
             "description": "",
             "tags": []
         }
@@ -1431,6 +1435,7 @@
         "json": {
             "customProperties": {},
             "name": "tasks",
+            "qualifiedName": "tasks",
             "description": "",
             "tags": []
         }

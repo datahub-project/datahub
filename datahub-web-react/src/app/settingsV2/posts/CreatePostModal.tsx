@@ -6,7 +6,7 @@ import { PostEntry } from '@app/settingsV2/posts/PostsListColumns';
 import handleGraphQLError from '@app/sharedV2/handleGraphQLError';
 import { Modal, toast } from '@src/alchemy-components';
 
-import { useCreatePostMutation, useUpdatePostMutation } from '@graphql/mutations.generated';
+import { useCreatePostMutation, useUpdatePostMutation } from '@graphql/post.generated';
 import { MediaType, PostContentType, PostType, UpdatePostContentInput } from '@types';
 
 function getInitialFormData(editData?: PostEntry): PostFormData {

@@ -24,6 +24,7 @@ import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.maven.artifact.versioning.ComparableVersion;
@@ -99,10 +100,11 @@ public class PluginEntityRegistryLoader {
           try {
             Path rootPath = Paths.get(this.pluginDirectory);
             int rootDepth = rootPath.getNameCount();
-            List<Path> paths =
-                Files.walk(rootPath, 2)
-                    .filter(x -> x.getNameCount() - rootDepth == 2)
-                    .collect(Collectors.toList());
+            List<Path> paths;
+            try (Stream<Path> walk = Files.walk(rootPath, 2)) {
+              paths =
+                  walk.filter(x -> x.getNameCount() - rootDepth == 2).collect(Collectors.toList());
+            }
             log.debug("Size of list {}", paths.size());
             if (log.isDebugEnabled()) {
               log.debug(
@@ -233,7 +235,7 @@ public class PluginEntityRegistryLoader {
       log.info("Loaded registry {} successfully", entityRegistry);
     } catch (RelationshipEdgeUniquenessException e) {
       log.error(
-          "{}: Failed to load registry {} due to relationship edge uniqueness violation: {}",
+          "{}: Failed to load registry {} due to a relationship edge uniqueness conflict: {}",
           this,
           registryName,
           e.getMessage(),
@@ -242,7 +244,9 @@ public class PluginEntityRegistryLoader {
       PrintWriter pw = new PrintWriter(sw);
       e.printStackTrace(pw);
       loadResultBuilder.loadResult(LoadStatus.FAILURE).failureReason(sw.toString()).failureCount(1);
-      // Always rethrow — soft-ignore must not swallow edge ownership conflicts
+      // Record before rethrowing so a hot-loaded plugin counts toward the retry cap and shows as
+      // failed. Always rethrow — soft-ignore must not swallow edge ownership conflicts.
+      addLoadResult(registryName, registryVersion, loadResultBuilder.build(), entityRegistry);
       throw e;
     } catch (Exception | EntityRegistryException e) {
       log.error("{}: Failed to load registry {} with {}", this, registryName, e.getMessage(), e);
@@ -251,6 +255,7 @@ public class PluginEntityRegistryLoader {
       e.printStackTrace(pw);
       loadResultBuilder.loadResult(LoadStatus.FAILURE).failureReason(sw.toString()).failureCount(1);
       if (!ignoreFailureWhenLoadingRegistry) {
+        addLoadResult(registryName, registryVersion, loadResultBuilder.build(), entityRegistry);
         throw e;
       }
     }

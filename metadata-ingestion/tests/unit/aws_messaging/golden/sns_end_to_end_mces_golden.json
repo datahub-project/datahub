@@ -388,8 +388,8 @@
         "json": {
             "path": [
                 {
-                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:sns,123456789012)",
-                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:sns,123456789012)"
+                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:eventbridge,123456789012)",
+                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:eventbridge,123456789012)"
                 }
             ]
         }
@@ -627,27 +627,6 @@
     }
 },
 {
-    "entityType": "dataFlow",
-    "entityUrn": "urn:li:dataFlow:(eventbridge,123456789012.us-east-1.default/new-orders,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "browsePathsV2",
-    "aspect": {
-        "json": {
-            "path": [
-                {
-                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:sns,123456789012)",
-                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:sns,123456789012)"
-                }
-            ]
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1793188800000,
-        "runId": "sns-end-to-end",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
     "entityType": "dataJob",
     "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(eventbridge,123456789012.us-east-1.default/new-orders,PROD),route)",
     "changeType": "UPSERT",
@@ -779,27 +758,6 @@
     }
 },
 {
-    "entityType": "dataJob",
-    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(eventbridge,123456789012.us-east-1.default/new-orders,PROD),route)",
-    "changeType": "UPSERT",
-    "aspectName": "browsePathsV2",
-    "aspect": {
-        "json": {
-            "path": [
-                {
-                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:sns,123456789012)",
-                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:sns,123456789012)"
-                }
-            ]
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1793188800000,
-        "runId": "sns-end-to-end",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
     "entityType": "container",
     "entityUrn": "urn:li:container:664609deecffa93dc3df83e6f6729058",
     "changeType": "UPSERT",
@@ -875,18 +833,14 @@
     }
 },
 {
-    "entityType": "container",
-    "entityUrn": "urn:li:container:664609deecffa93dc3df83e6f6729058",
+    "entityType": "dataFlow",
+    "entityUrn": "urn:li:dataFlow:(eventbridge-pipes,123456789012.us-east-1.orders-to-topic,PROD)",
     "changeType": "UPSERT",
-    "aspectName": "browsePathsV2",
+    "aspectName": "dataPlatformInstance",
     "aspect": {
         "json": {
-            "path": [
-                {
-                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:sns,123456789012)",
-                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:sns,123456789012)"
-                }
-            ]
+            "platform": "urn:li:dataPlatform:eventbridge-pipes",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:eventbridge-pipes,123456789012)"
         }
     },
     "systemMetadata": {
@@ -896,14 +850,18 @@
     }
 },
 {
-    "entityType": "dataFlow",
-    "entityUrn": "urn:li:dataFlow:(eventbridge-pipes,123456789012.us-east-1.orders-to-topic,PROD)",
+    "entityType": "container",
+    "entityUrn": "urn:li:container:664609deecffa93dc3df83e6f6729058",
     "changeType": "UPSERT",
-    "aspectName": "dataPlatformInstance",
+    "aspectName": "browsePathsV2",
     "aspect": {
         "json": {
-            "platform": "urn:li:dataPlatform:eventbridge-pipes",
-            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:eventbridge-pipes,123456789012)"
+            "path": [
+                {
+                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:eventbridge-pipes,123456789012)",
+                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:eventbridge-pipes,123456789012)"
+                }
+            ]
         }
     },
     "systemMetadata": {
@@ -1002,27 +960,6 @@
     "aspect": {
         "json": {
             "removed": false
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1793188800000,
-        "runId": "sns-end-to-end",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "dataFlow",
-    "entityUrn": "urn:li:dataFlow:(eventbridge-pipes,123456789012.us-east-1.orders-to-topic,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "browsePathsV2",
-    "aspect": {
-        "json": {
-            "path": [
-                {
-                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:sns,123456789012)",
-                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:sns,123456789012)"
-                }
-            ]
         }
     },
     "systemMetadata": {
@@ -1156,27 +1093,6 @@
     }
 },
 {
-    "entityType": "dataJob",
-    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(eventbridge-pipes,123456789012.us-east-1.orders-to-topic,PROD),pipe)",
-    "changeType": "UPSERT",
-    "aspectName": "browsePathsV2",
-    "aspect": {
-        "json": {
-            "path": [
-                {
-                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:sns,123456789012)",
-                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:sns,123456789012)"
-                }
-            ]
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1793188800000,
-        "runId": "sns-end-to-end",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
     "entityType": "container",
     "entityUrn": "urn:li:container:5d28e722aef4b9d6507d4222e0788e76",
     "changeType": "UPSERT",
@@ -1252,18 +1168,14 @@
     }
 },
 {
-    "entityType": "container",
-    "entityUrn": "urn:li:container:5d28e722aef4b9d6507d4222e0788e76",
+    "entityType": "dataFlow",
+    "entityUrn": "urn:li:dataFlow:(lambda,123456789012.us-east-1.orders-worker,PROD)",
     "changeType": "UPSERT",
-    "aspectName": "browsePathsV2",
+    "aspectName": "dataPlatformInstance",
     "aspect": {
         "json": {
-            "path": [
-                {
-                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:sns,123456789012)",
-                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:sns,123456789012)"
-                }
-            ]
+            "platform": "urn:li:dataPlatform:lambda",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:lambda,123456789012)"
         }
     },
     "systemMetadata": {
@@ -1273,14 +1185,18 @@
     }
 },
 {
-    "entityType": "dataFlow",
-    "entityUrn": "urn:li:dataFlow:(lambda,123456789012.us-east-1.orders-worker,PROD)",
+    "entityType": "container",
+    "entityUrn": "urn:li:container:5d28e722aef4b9d6507d4222e0788e76",
     "changeType": "UPSERT",
-    "aspectName": "dataPlatformInstance",
+    "aspectName": "browsePathsV2",
     "aspect": {
         "json": {
-            "platform": "urn:li:dataPlatform:lambda",
-            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:lambda,123456789012)"
+            "path": [
+                {
+                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:lambda,123456789012)",
+                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:lambda,123456789012)"
+                }
+            ]
         }
     },
     "systemMetadata": {
@@ -1377,27 +1293,6 @@
     "aspect": {
         "json": {
             "removed": false
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1793188800000,
-        "runId": "sns-end-to-end",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "dataFlow",
-    "entityUrn": "urn:li:dataFlow:(lambda,123456789012.us-east-1.orders-worker,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "browsePathsV2",
-    "aspect": {
-        "json": {
-            "path": [
-                {
-                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:sns,123456789012)",
-                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:sns,123456789012)"
-                }
-            ]
         }
     },
     "systemMetadata": {
@@ -1524,27 +1419,6 @@
                 }
             }
         ]
-    },
-    "systemMetadata": {
-        "lastObserved": 1793188800000,
-        "runId": "sns-end-to-end",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "dataJob",
-    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(lambda,123456789012.us-east-1.orders-worker,PROD),invoke)",
-    "changeType": "UPSERT",
-    "aspectName": "browsePathsV2",
-    "aspect": {
-        "json": {
-            "path": [
-                {
-                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:sns,123456789012)",
-                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:sns,123456789012)"
-                }
-            ]
-        }
     },
     "systemMetadata": {
         "lastObserved": 1793188800000,

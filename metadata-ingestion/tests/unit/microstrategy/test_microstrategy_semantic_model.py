@@ -628,6 +628,64 @@ def test_base_metric_gets_upstream_datasets_and_no_derived_from() -> None:
     assert relationships.derivedFrom == []
 
 
+def test_metric_reads_the_fields_of_its_facts_and_attributes() -> None:
+    client = FakeSemanticModelClient(
+        metrics=[_metric_object("METRIC1", "Revenue by Region")],
+        metric_models={
+            "METRIC1": {
+                "expression": {
+                    "tokens": [
+                        {"objectId": "FACT1", "subType": "fact"},
+                        {"objectId": "FACT1", "subType": "fact"},
+                        {"objectId": "ATTR1", "subType": "attribute"},
+                        {"objectId": "FACT_GONE", "subType": "fact"},
+                        {"objectId": "FACT_GONE", "subType": "fact"},
+                    ],
+                }
+            }
+        },
+    )
+    mapper = _mapper(client)
+    model_tables = [
+        _table("SALES", attributes=[], facts=[_fact("FACT1", "Revenue")]),
+        _table("RETURNS", attributes=[], facts=[_fact("FACT1", "Revenue")]),
+        _table("DIM", attributes=[_attribute("ATTR1", "Region")], facts=[]),
+    ]
+
+    aspects = _aspects_by_urn(
+        list(
+            mapper.emit(
+                project_id="project-1",
+                project_name="Project One",
+                model_tables=model_tables,
+                table_context_resolver=lambda _: None,
+                project_container_key=_project_container_key(),
+            )
+        )
+    )
+
+    def dataset(alias: str) -> str:
+        return (
+            f"urn:li:dataset:(urn:li:dataPlatform:microstrategy,project-1.{alias},PROD)"
+        )
+
+    metric_urn = "urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,METRIC1)"
+    upstreams = aspects[metric_urn]["MetricUpstreamsClass"]
+    assert isinstance(upstreams, MetricUpstreamsClass)
+    # A fact on two tables is a field of each; the repeated token adds nothing.
+    assert [f.destinationUrn for f in upstreams.fieldUpstreams or []] == [
+        f"urn:li:schemaField:({dataset('DIM')},Region)",
+        f"urn:li:schemaField:({dataset('RETURNS')},Revenue)",
+        f"urn:li:schemaField:({dataset('SALES')},Revenue)",
+    ]
+    assert sorted(d.destinationUrn for d in upstreams.datasetUpstreams or []) == sorted(
+        [dataset("DIM"), dataset("RETURNS"), dataset("SALES")]
+    )
+    # A fact no table exposes has no field to point at, counted once however
+    # often its token repeats.
+    assert mapper.report.semantic_model_metric_upstream_fields_unresolved == 1
+
+
 def test_derived_metric_gets_derived_from_referenced_metric() -> None:
     client = FakeSemanticModelClient(
         metrics=[
@@ -736,6 +794,9 @@ def test_consolidated_metric_resolves_upstream_through_consolidation_attributes(
     )
     assert upstreams.datasetUpstreams
     assert upstreams.datasetUpstreams[0].destinationUrn == dataset_urn
+    assert [f.destinationUrn for f in upstreams.fieldUpstreams or []] == [
+        f"urn:li:schemaField:({dataset_urn},Region)"
+    ]
     # Two metrics share one consolidation; its definition is only fetched once.
     assert client.consolidation_calls == ["CONSOL1"]
 

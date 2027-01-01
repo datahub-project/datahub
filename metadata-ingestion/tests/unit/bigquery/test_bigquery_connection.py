@@ -661,7 +661,9 @@ class TestBigQueryRequestTimeout:
                 bigquery_destination_config={"dataset": "my_log_dataset"},
             )
             outcome = _run_with_deadline(
-                lambda: FivetranLogDbReader(config, FivetranSourceReport())
+                lambda: FivetranLogDbReader(
+                    config, FivetranSourceReport(), report_lock=threading.Lock()
+                )
             )
         assert "error" not in outcome
         assert api.calls.count("insert") == 2

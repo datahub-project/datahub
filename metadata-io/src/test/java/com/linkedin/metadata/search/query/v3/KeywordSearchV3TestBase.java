@@ -6,6 +6,8 @@ import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DATA_JOB_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DATA_TYPE_URN_PREFIX;
 import static com.linkedin.metadata.Constants.GLOSSARY_TERM_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.SYSTEM_ACTOR;
 import static com.linkedin.metadata.search.elasticsearch.query.request.SearchQueryBuilder.STRUCTURED_QUERY_PREFIX;
 import static io.datahubproject.test.search.SearchTestUtils.TEST_ES_SEARCH_CONFIG;
@@ -34,16 +36,22 @@ import com.linkedin.common.BrowsePathEntryArray;
 import com.linkedin.common.BrowsePaths;
 import com.linkedin.common.BrowsePathsV2;
 import com.linkedin.common.ChangeAuditStamps;
+import com.linkedin.common.Documentation;
+import com.linkedin.common.DocumentationAssociation;
+import com.linkedin.common.DocumentationAssociationArray;
 import com.linkedin.common.GlobalTags;
 import com.linkedin.common.Owner;
 import com.linkedin.common.OwnerArray;
 import com.linkedin.common.Ownership;
 import com.linkedin.common.OwnershipType;
+import com.linkedin.common.SemanticText;
 import com.linkedin.common.Status;
 import com.linkedin.common.SubTypes;
 import com.linkedin.common.TagAssociation;
 import com.linkedin.common.TagAssociationArray;
+import com.linkedin.common.TimeStamp;
 import com.linkedin.common.UrnArray;
+import com.linkedin.common.urn.DataPlatformUrn;
 import com.linkedin.common.urn.TagUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -55,6 +63,10 @@ import com.linkedin.dataset.DatasetProperties;
 import com.linkedin.dataset.EditableDatasetProperties;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
+import com.linkedin.knowledge.DocumentContents;
+import com.linkedin.knowledge.DocumentInfo;
+import com.linkedin.knowledge.DocumentState;
+import com.linkedin.knowledge.DocumentStatus;
 import com.linkedin.metadata.aspect.CachingAspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.SystemAspect;
@@ -116,12 +128,14 @@ import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateR
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateSurfaces;
 import com.linkedin.metadata.search.elasticsearch.update.ESBulkProcessor;
 import com.linkedin.metadata.search.elasticsearch.update.ESWriteDAO;
+import com.linkedin.metadata.search.features.UsageFeatures;
 import com.linkedin.metadata.search.transformer.SearchDocumentTransformer;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.search.utils.QueryUtils;
 import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.metadata.utils.CriterionUtils;
 import com.linkedin.metadata.utils.EntityKeyUtils;
+import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.PegasusUtils;
 import com.linkedin.metadata.utils.elasticsearch.ConfiguredIndexPrefixResolver;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
@@ -130,8 +144,26 @@ import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.metadata.utils.elasticsearch.SearchClusterAccess;
 import com.linkedin.metadata.version.GitVersion;
 import com.linkedin.mxe.MetadataChangeLog;
+import com.linkedin.mxe.SystemMetadata;
+import com.linkedin.schema.OtherSchema;
+import com.linkedin.schema.SchemaField;
+import com.linkedin.schema.SchemaFieldArray;
+import com.linkedin.schema.SchemaFieldDataType;
+import com.linkedin.schema.SchemaMetadata;
+import com.linkedin.schema.StringType;
 import com.linkedin.search.template.HighlightFieldOverrides;
+import com.linkedin.search.template.RankingNormalization;
+import com.linkedin.search.template.RankingNormalizationType;
+import com.linkedin.search.template.RankingSignal;
+import com.linkedin.search.template.RankingSignalArray;
+import com.linkedin.search.template.RankingSignalKind;
+import com.linkedin.search.template.SearchTemplateDialect;
+import com.linkedin.search.template.SearchTemplateNormalization;
 import com.linkedin.search.template.SearchTemplateProperties;
+import com.linkedin.search.template.SearchTemplateRanking;
+import com.linkedin.search.template.SearchTemplateRankingRescore;
+import com.linkedin.search.template.SearchTemplateWordList;
+import com.linkedin.search.template.SearchTemplateWordListMap;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
@@ -140,6 +172,7 @@ import com.linkedin.structured.StructuredPropertyValueAssignment;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import com.linkedin.test.metadata.aspect.MockAspectRetriever;
 import com.linkedin.test.metadata.aspect.batch.TestMCL;
+import com.linkedin.test.metadata.aspect.batch.TestSystemAspect;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
@@ -151,6 +184,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -161,13 +195,17 @@ import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import org.opensearch.action.admin.indices.delete.DeleteIndexRequest;
 import org.opensearch.action.explain.ExplainResponse;
 import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.get.GetResponse;
+import org.opensearch.action.search.SearchRequest;
 import org.opensearch.client.RequestOptions;
 import org.opensearch.client.indices.GetIndexRequest;
 import org.opensearch.client.indices.GetMappingsRequest;
+import org.opensearch.index.query.QueryBuilders;
+import org.opensearch.search.builder.SearchSourceBuilder;
 import org.springframework.test.context.testng.AbstractTestNGSpringContextTests;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeClass;
@@ -198,7 +236,7 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
   private static final Urn NIGHTLY_JOB =
       UrnUtils.getUrn("urn:li:dataJob:(urn:li:dataFlow:(airflow,nightly,PROD),refresh)");
   private static final List<String> EXTRA_ENTITY_TYPES =
-      List.of(DATA_JOB_ENTITY_NAME, "service", "agentSkill");
+      List.of(DATA_JOB_ENTITY_NAME, "service", "agentSkill", "document");
   private static final String BROWSE_DELIMITER = "␟";
   private static final String SEARCH_TEMPLATE = "urn:li:searchTemplate:search";
   private static final String LIST_BY_URN_TEMPLATE = "urn:li:searchTemplate:listUrn";
@@ -261,6 +299,29 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
       UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,vocabulary,PROD)");
   private static final Urn LONG_QUERY_DASHBOARD =
       UrnUtils.getUrn("urn:li:dashboard:(looker,vocabulary)");
+  // Two invented words that no synonym file pairs, each a dataset name
+  private static final String SYNONYM_WORD = "glimmerdusk";
+  private static final String SYNONYM_PARTNER = "thornwhistle";
+  private static final Urn SYNONYM_DATASET =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive," + SYNONYM_WORD + ",PROD)");
+  private static final Urn SYNONYM_PARTNER_DATASET =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive," + SYNONYM_PARTNER + ",PROD)");
+  // An invented word the continuous-signal datasets share
+  private static final String CURVE_WORD = "quillmoth";
+  private static final Urn BUSY_DATASET =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive," + CURVE_WORD + "_busy,PROD)");
+  private static final Urn QUIET_DATASET =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive," + CURVE_WORD + "_quiet,PROD)");
+  private static final Urn UNUSED_DATASET =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive," + CURVE_WORD + "_unused,PROD)");
+  // A number listed for datasets, so the dataset index maps it as a number
+  private static final Urn DATASET_RANK = UrnUtils.getUrn("urn:li:structuredProperty:datasetRank");
+  // An invented word the ranked-property datasets share
+  private static final String RANK_WORD = "brambleloft";
+  private static final Urn HIGH_RANK_DATASET =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive," + RANK_WORD + "_high,PROD)");
+  private static final Urn LOW_RANK_DATASET =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive," + RANK_WORD + "_low,PROD)");
 
   private final List<String> createdIndices = new ArrayList<>();
   // Kept to create every registry index in testEngineAcceptsEveryRegistryIndex
@@ -292,7 +353,8 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
     templates.setDefaults(
         Map.of(
             "fulltext", slot("urn:li:searchTemplate:search"),
-            "structured", slot("urn:li:searchTemplate:structured")));
+            "structured", slot("urn:li:searchTemplate:structured"),
+            "autocomplete", slot("urn:li:searchTemplate:autocomplete")));
     templates.setSurfaces(
         Map.of(
             SearchTemplateSurfaces.SEARCH_ENTITIES,
@@ -346,7 +408,7 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
     // Built as MappingsBuilderFactory builds it, with the engine's own mapping details
     engineV3MappingsBuilder =
         new MultiEntityMappingsBuilder(
-            entityIndex, getSearchClient(), ESUtils.KEYWORD_MAXLENGTH, List.of());
+            entityIndex, getSearchClient(), ESUtils.KEYWORD_MAXLENGTH, List.of(), false);
     // Both the document transformer and the filter resolver look the definition up
     DataHubSearchConfig searched = new DataHubSearchConfig().setQueryByDefault(true);
     StructuredPropertyDefinition retentionPolicy =
@@ -381,6 +443,7 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
                 new DataHubSearchConfig()
                     .setQueryByDefault(true)
                     .setExcludeFromFullTextSearch(true));
+    StructuredPropertyDefinition datasetRank = datasetRankDefinition();
     MockAspectRetriever aspectRetriever =
         new MockAspectRetriever(
             Map.of(
@@ -388,7 +451,8 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
                 STEWARD_NOTE, List.of(stewardNote, new Status().setRemoved(false)),
                 INTERNAL_CODE, List.of(internalCode, new Status().setRemoved(false)),
                 HIDDEN_LABEL, List.of(hiddenLabel, new Status().setRemoved(false)),
-                LEGACY_EXCLUDED, List.of(legacyExcluded, new Status().setRemoved(false))));
+                LEGACY_EXCLUDED, List.of(legacyExcluded, new Status().setRemoved(false)),
+                DATASET_RANK, List.of(datasetRank, new Status().setRemoved(false))));
     aspectRetriever.setEntityRegistry(entityRegistry);
     RetrieverContext retrieverContext =
         RetrieverContext.builder()
@@ -456,7 +520,8 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
                     Pair.of(STEWARD_NOTE, stewardNote),
                     Pair.of(INTERNAL_CODE, internalCode),
                     Pair.of(HIDDEN_LABEL, hiddenLabel),
-                    Pair.of(LEGACY_EXCLUDED, legacyExcluded)))
+                    Pair.of(LEGACY_EXCLUDED, legacyExcluded),
+                    Pair.of(DATASET_RANK, datasetRank)))
             .stream()
             .collect(
                 Collectors.toMap(
@@ -1145,6 +1210,706 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
     }
   }
 
+  /**
+   * The engine stage ({@code ranking.rescore}) runs as a native rescore on every engine and orders
+   * the window by its signals: the same two hits come back in either order depending only on the
+   * signal's weights. A raw template {@code rescore} also runs: the engines reject any sort beside
+   * a rescore except {@code _score} alone.
+   */
+  @Test
+  public void testEngineStageRescoreRunsAndOrdersTheWindow() {
+    Map<String, SearchTemplateProperties> catalog = new HashMap<>();
+    for (String urn : SearchTemplateBootstrap.urns()) {
+      catalog.put(urn, SearchTemplateBootstrap.get(urn));
+    }
+    String nameFirstUrn = "urn:li:searchTemplate:engineStageNameFirst";
+    String nameLastUrn = "urn:li:searchTemplate:engineStageNameLast";
+    String rawRescoreUrn = "urn:li:searchTemplate:rawRescore";
+    catalog.put(nameFirstUrn, engineStageFulltext(1000.0, 1.0));
+    catalog.put(nameLastUrn, engineStageFulltext(1.0, 1000.0));
+    SearchTemplateProperties raw = keywordOnlyFulltext();
+    raw.setRescore(
+        "{ \"window_size\": 10, \"query\": { \"rescore_query\": { \"match_all\": {} },"
+            + " \"query_weight\": 1.0, \"rescore_query_weight\": 1.0 } }");
+    catalog.put(rawRescoreUrn, raw);
+    OperationContext searching =
+        opContext.withSearchTemplateRuntime(
+            new SearchTemplateCoordinator(
+                config,
+                null,
+                new SearchTemplateLoader(0, SearchTemplateSource.CLASSPATH, catalog),
+                ForkJoinPool.commonPool(),
+                SearchTemplateComponentRegistry.empty(),
+                SearchTemplateGates.none()));
+    Map<String, List<Urn>> served = new HashMap<>();
+    for (String template : List.of(nameFirstUrn, nameLastUrn, rawRescoreUrn)) {
+      served.put(
+          template,
+          searchService
+              .search(
+                  searching.withSearchFlags(
+                      flags ->
+                          flags.setFulltext(true).setSearchTemplate(UrnUtils.getUrn(template))),
+                  ENTITY_TYPES,
+                  "orders",
+                  null,
+                  null,
+                  0,
+                  10)
+              .getEntities()
+              .stream()
+              .map(SearchEntity::getEntity)
+              .toList());
+    }
+    // The dataset is named exactly "orders"; the chart's title only contains it.
+    assertEquals(served.get(nameFirstUrn), List.of(ORDERS, ORDERS_CHART));
+    assertEquals(served.get(nameLastUrn), List.of(ORDERS_CHART, ORDERS));
+    assertEqualsNoOrder(served.get(rawRescoreUrn), List.of(ORDERS, ORDERS_CHART));
+  }
+
+  /** The shipped fulltext body without its vector rerank, so keyword order is all that ranks. */
+  private static SearchTemplateProperties keywordOnlyFulltext() {
+    SearchTemplateProperties keywordOnly = SearchTemplateBootstrap.get(FULLTEXT_TEMPLATE);
+    keywordOnly.removeRetrieval();
+    keywordOnly.removeKnn();
+    keywordOnly.setApiVersion(SearchTemplateCapabilities.API_VERSION);
+    return keywordOnly;
+  }
+
+  /** Keyword-only fulltext with one engine-stage NAME_MATCH signal and no SCORE signal. */
+  private static SearchTemplateProperties engineStageFulltext(double trueValue, double falseValue) {
+    return engineStage(
+        new RankingSignal()
+            .setName("nameMatch")
+            .setKind(RankingSignalKind.NAME_MATCH)
+            .setBoost(1.0)
+            .setNormalization(
+                new RankingNormalization()
+                    .setType(RankingNormalizationType.BOOLEAN)
+                    .setTrueValue(trueValue)
+                    .setFalseValue(falseValue)));
+  }
+
+  /** Keyword-only fulltext whose engine stage is {@code signal} alone, over a window of 10. */
+  private static SearchTemplateProperties engineStage(RankingSignal signal) {
+    SearchTemplateProperties template = keywordOnlyFulltext();
+    template.setCapabilities(new StringArray(List.of(SearchTemplateCapabilities.RANKING_RESCORE)));
+    template.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(
+                new SearchTemplateRankingRescore()
+                    .setWindow(10)
+                    .setSignals(new RankingSignalArray(List.of(signal)))));
+    return template;
+  }
+
+  /**
+   * An engine-stage formula runs as a sum of native function scores on every engine. The same two
+   * signals order the same two hits one way as a product and the other way as a sum: the dataset
+   * named "orders" earns {@code nameMatch} 4 (the chart 0.1), and the chart alone earns {@code
+   * chartOnly} 20. As a product the dataset scores 4 and the chart 2; as a sum 5 and 20.1.
+   */
+  @Test
+  public void testEngineStageFormulaSumOrdersDifferentlyFromTheProduct() {
+    Map<String, SearchTemplateProperties> catalog = new HashMap<>();
+    for (String urn : SearchTemplateBootstrap.urns()) {
+      catalog.put(urn, SearchTemplateBootstrap.get(urn));
+    }
+    String productUrn = "urn:li:searchTemplate:engineStageProduct";
+    String sumUrn = "urn:li:searchTemplate:engineStageSum";
+    catalog.put(productUrn, engineStageNameAndChart(null));
+    catalog.put(sumUrn, engineStageNameAndChart("nameMatch + chartOnly"));
+    OperationContext searching =
+        opContext.withSearchTemplateRuntime(
+            new SearchTemplateCoordinator(
+                config,
+                null,
+                new SearchTemplateLoader(0, SearchTemplateSource.CLASSPATH, catalog),
+                ForkJoinPool.commonPool(),
+                SearchTemplateComponentRegistry.empty(),
+                SearchTemplateGates.none()));
+    Map<String, List<Urn>> served = new HashMap<>();
+    for (String template : List.of(productUrn, sumUrn)) {
+      served.put(
+          template,
+          searchService
+              .search(
+                  searching.withSearchFlags(
+                      flags ->
+                          flags.setFulltext(true).setSearchTemplate(UrnUtils.getUrn(template))),
+                  ENTITY_TYPES,
+                  "orders",
+                  null,
+                  null,
+                  0,
+                  10)
+              .getEntities()
+              .stream()
+              .map(SearchEntity::getEntity)
+              .toList());
+    }
+    assertEquals(served.get(productUrn), List.of(ORDERS, ORDERS_CHART));
+    assertEquals(served.get(sumUrn), List.of(ORDERS_CHART, ORDERS));
+  }
+
+  /**
+   * Keyword-only fulltext whose engine stage is a {@code nameMatch} flag (4 or 0.1) and a {@code
+   * chartOnly} weight of 20 on charts, combined by {@code formula} (unset is the product).
+   */
+  private static SearchTemplateProperties engineStageNameAndChart(@Nullable String formula) {
+    RankingSignal nameMatch =
+        new RankingSignal()
+            .setName("nameMatch")
+            .setKind(RankingSignalKind.NAME_MATCH)
+            .setBoost(1.0)
+            .setNormalization(
+                new RankingNormalization()
+                    .setType(RankingNormalizationType.BOOLEAN)
+                    .setTrueValue(4.0)
+                    .setFalseValue(0.1));
+    // Both weights are 20, so every chart earns it and other types stay neutral.
+    RankingSignal chartOnly =
+        new RankingSignal()
+            .setName("chartOnly")
+            .setKind(RankingSignalKind.BACKUP_NAME)
+            .setEntityTypes(new StringArray(List.of(CHART_ENTITY_NAME)))
+            .setBoost(1.0)
+            .setNormalization(
+                new RankingNormalization()
+                    .setType(RankingNormalizationType.BOOLEAN)
+                    .setTrueValue(20.0)
+                    .setFalseValue(20.0));
+    SearchTemplateProperties template = engineStage(nameMatch);
+    SearchTemplateRankingRescore rescore = template.getRanking().getRescore();
+    rescore.setSignals(new RankingSignalArray(List.of(nameMatch, chartOnly)));
+    if (formula != null) {
+      rescore.setFormula(formula);
+    }
+    return template;
+  }
+
+  /**
+   * Continuous engine-stage signals run as range and decay functions on every engine. Three
+   * datasets match the query: a busy one modified long ago, a quiet one modified recently, and one
+   * with neither value. A rising usage curve, a falling one and a freshness curve each order them
+   * differently, and a missing number reads as 0 while a missing date is neutral.
+   */
+  @Test
+  public void testEngineStageContinuousSignalsOrderTheWindow() throws Exception {
+    long day = 24L * 60 * 60 * 1000;
+    long now = System.currentTimeMillis();
+    UpdateIndicesV3Strategy indexer = longQueryIndexer();
+    indexer.processBatch(
+        opContext,
+        Map.of(
+            BUSY_DATASET,
+            events(
+                BUSY_DATASET,
+                new DatasetProperties()
+                    .setName(CURVE_WORD + "_busy")
+                    .setLastModified(new TimeStamp().setTime(now - 150 * day)),
+                new UsageFeatures().setQueryCountPercentileLast30Days(90)),
+            QUIET_DATASET,
+            events(
+                QUIET_DATASET,
+                new DatasetProperties()
+                    .setName(CURVE_WORD + "_quiet")
+                    .setLastModified(new TimeStamp().setTime(now - 5 * day)),
+                new UsageFeatures().setQueryCountPercentileLast30Days(10)),
+            UNUSED_DATASET,
+            events(UNUSED_DATASET, new DatasetProperties().setName(CURVE_WORD + "_unused"))),
+        false);
+    syncAfterWrite(getBulkProcessor());
+    try {
+      Map<String, SearchTemplateProperties> catalog = new HashMap<>();
+      for (String urn : SearchTemplateBootstrap.urns()) {
+        catalog.put(urn, SearchTemplateBootstrap.get(urn));
+      }
+      String risingUrn = "urn:li:searchTemplate:engineStageUsageRising";
+      String fallingUrn = "urn:li:searchTemplate:engineStageUsageFalling";
+      String freshUrn = "urn:li:searchTemplate:engineStageFreshness";
+      catalog.put(
+          risingUrn,
+          engineStage(
+              curveSignal(
+                  RankingSignalKind.FIELD_NUMBER,
+                  "usagePercentile30d",
+                  new RankingNormalization()
+                      .setType(RankingNormalizationType.LINEAR)
+                      .setInputMin(0.0)
+                      .setInputMax(100.0)
+                      .setOutputMin(1.0)
+                      .setOutputMax(1000.0))));
+      catalog.put(
+          fallingUrn,
+          engineStage(
+              curveSignal(
+                  RankingSignalKind.FIELD_NUMBER,
+                  "usagePercentile30d",
+                  new RankingNormalization()
+                      .setType(RankingNormalizationType.LINEAR_DECAY)
+                      .setScale(100.0)
+                      .setOutputMin(1.0)
+                      .setOutputMax(1000.0))));
+      catalog.put(
+          freshUrn,
+          engineStage(
+              curveSignal(
+                  RankingSignalKind.FIELD_AGE_DAYS,
+                  "sourceLastModifiedAt",
+                  new RankingNormalization()
+                      .setType(RankingNormalizationType.LINEAR_DECAY)
+                      .setScale(180.0)
+                      .setOutputMin(1.0)
+                      .setOutputMax(1000.0))));
+      OperationContext searching =
+          opContext.withSearchTemplateRuntime(
+              new SearchTemplateCoordinator(
+                  config,
+                  null,
+                  new SearchTemplateLoader(0, SearchTemplateSource.CLASSPATH, catalog),
+                  ForkJoinPool.commonPool(),
+                  SearchTemplateComponentRegistry.empty(),
+                  SearchTemplateGates.none()));
+      Map<String, List<Urn>> served = new HashMap<>();
+      for (String template : List.of(risingUrn, fallingUrn, freshUrn)) {
+        served.put(
+            template,
+            searchService
+                .search(
+                    searching.withSearchFlags(
+                        flags ->
+                            flags.setFulltext(true).setSearchTemplate(UrnUtils.getUrn(template))),
+                    List.of(DATASET_ENTITY_NAME),
+                    CURVE_WORD,
+                    null,
+                    null,
+                    0,
+                    10)
+                .getEntities()
+                .stream()
+                .map(SearchEntity::getEntity)
+                .toList());
+      }
+      // Rising: 900.1, 100.9, and c(0) = 1 for the dataset without usage.
+      assertEquals(served.get(risingUrn), List.of(BUSY_DATASET, QUIET_DATASET, UNUSED_DATASET));
+      // Falling from 0: c(0) = 1000 for the missing value, then 900.1 and 100.9.
+      assertEquals(served.get(fallingUrn), List.of(UNUSED_DATASET, QUIET_DATASET, BUSY_DATASET));
+      // Freshness: 5 days old 972.3, 150 days old 167.5, no date neutral.
+      assertEquals(served.get(freshUrn), List.of(QUIET_DATASET, BUSY_DATASET, UNUSED_DATASET));
+    } finally {
+      // Other tests count the datasets.
+      indexer.processBatch(
+          opContext,
+          Map.of(
+              BUSY_DATASET,
+              keyDeletion(BUSY_DATASET),
+              QUIET_DATASET,
+              keyDeletion(QUIET_DATASET),
+              UNUSED_DATASET,
+              keyDeletion(UNUSED_DATASET)),
+          false);
+      syncAfterWrite(getBulkProcessor());
+    }
+  }
+
+  /** One continuous engine-stage signal with boost 1. */
+  private static RankingSignal curveSignal(
+      RankingSignalKind kind, String field, RankingNormalization normalization) {
+    return new RankingSignal()
+        .setName("curve")
+        .setKind(kind)
+        .setField(field)
+        .setBoost(1.0)
+        .setNormalization(normalization);
+  }
+
+  /**
+   * A numeric structured-property signal is neutral where a searched index does not map the
+   * property, instead of failing the search: V3 maps a property only on the entity types its
+   * definition lists, and a decay on a field an index does not map fails every shard. The property
+   * here is a number listed only for charts, and the search reads datasets, so the stored template
+   * ranks as the same template without its engine stage does. Both are stored, since a classpath
+   * template reads no definition.
+   */
+  @Test
+  public void testEngineStagePropertySignalIsNeutralWhereTheIndexDoesNotMapIt() {
+    Urn chartRank = UrnUtils.getUrn("urn:li:structuredProperty:chartRank");
+    StructuredPropertyDefinition chartRankDefinition =
+        new StructuredPropertyDefinition()
+            .setQualifiedName(chartRank.getId())
+            .setValueType(UrnUtils.getUrn(DATA_TYPE_URN_PREFIX + "number"))
+            .setEntityTypes(new UrnArray(UrnUtils.getUrn("urn:li:entityType:datahub.chart")));
+    Urn rankedUrn = UrnUtils.getUrn("urn:li:searchTemplate:engineStageUnmappedProperty");
+    Urn plainUrn = UrnUtils.getUrn("urn:li:searchTemplate:engineStageUnmappedPlain");
+    SearchTemplateProperties ranked =
+        engineStage(
+            new RankingSignal()
+                .setName("chartRank")
+                .setKind(RankingSignalKind.STRUCTURED_PROPERTY)
+                .setPropertyUrn(chartRank)
+                .setBoost(1.0)
+                .setNormalization(
+                    new RankingNormalization()
+                        .setType(RankingNormalizationType.LINEAR_DECAY)
+                        .setScale(100.0)
+                        .setOutputMin(1.0)
+                        .setOutputMax(1000.0)));
+    CachingAspectRetriever stored =
+        withStored(
+            opContext.getRetrieverContext().getCachingAspectRetriever(),
+            Map.of(rankedUrn, ranked, plainUrn, keywordOnlyFulltext()),
+            Map.of(chartRank, chartRankDefinition));
+    RetrieverContext retrieverContext =
+        RetrieverContext.builder()
+            .aspectRetriever(stored)
+            .cachingAspectRetriever(stored)
+            .graphRetriever(GraphRetriever.EMPTY)
+            .searchRetriever(opContext.getRetrieverContext().getSearchRetriever())
+            .build();
+    Map<String, SearchTemplateProperties> catalog = new HashMap<>();
+    for (String urn : SearchTemplateBootstrap.urns()) {
+      catalog.put(urn, SearchTemplateBootstrap.get(urn));
+    }
+    OperationContext searching =
+        TestOperationContexts.systemContextNoSearchAuthorization(
+                () -> retrieverContext, opContext.getSearchContext())
+            .withSearchTemplateRuntime(
+                new SearchTemplateCoordinator(
+                    config,
+                    null,
+                    new SearchTemplateLoader(0, SearchTemplateSource.STORAGE, catalog),
+                    ForkJoinPool.commonPool(),
+                    SearchTemplateComponentRegistry.empty(),
+                    SearchTemplateGates.none()));
+    Map<Urn, List<Urn>> served = new HashMap<>();
+    for (Urn template : List.of(rankedUrn, plainUrn)) {
+      served.put(
+          template,
+          searchService
+              .search(
+                  searching.withSearchFlags(
+                      flags -> flags.setFulltext(true).setSearchTemplate(template)),
+                  List.of(DATASET_ENTITY_NAME),
+                  "orders",
+                  null,
+                  null,
+                  0,
+                  10)
+              .getEntities()
+              .stream()
+              .map(SearchEntity::getEntity)
+              .toList());
+    }
+    assertTrue(served.get(rankedUrn).contains(ORDERS));
+    assertEquals(served.get(rankedUrn), served.get(plainUrn));
+  }
+
+  /**
+   * A numeric structured-property signal ranks where every searched index maps the property as a
+   * number. Two datasets hold the property, one at 90 and one at 10: a rising curve puts the higher
+   * value first (900.1 against 100.9) and a falling one the lower. The templates are stored, since
+   * a classpath template reads no definition.
+   */
+  @Test
+  public void testEngineStagePropertySignalOrdersWhereTheIndexMapsIt() throws Exception {
+    UpdateIndicesV3Strategy indexer = longQueryIndexer();
+    indexer.processBatch(
+        opContext,
+        Map.of(
+            HIGH_RANK_DATASET,
+            events(
+                HIGH_RANK_DATASET,
+                new DatasetProperties().setName(RANK_WORD + "_high"),
+                datasetRank(90.0)),
+            LOW_RANK_DATASET,
+            events(
+                LOW_RANK_DATASET,
+                new DatasetProperties().setName(RANK_WORD + "_low"),
+                datasetRank(10.0))),
+        false);
+    syncAfterWrite(getBulkProcessor());
+    try {
+      Urn risingUrn = UrnUtils.getUrn("urn:li:searchTemplate:engineStagePropertyRising");
+      Urn fallingUrn = UrnUtils.getUrn("urn:li:searchTemplate:engineStagePropertyFalling");
+      SearchTemplateProperties rising =
+          engineStage(
+              datasetRankSignal(
+                  new RankingNormalization()
+                      .setType(RankingNormalizationType.LINEAR)
+                      .setInputMin(0.0)
+                      .setInputMax(100.0)
+                      .setOutputMin(1.0)
+                      .setOutputMax(1000.0)));
+      SearchTemplateProperties falling =
+          engineStage(
+              datasetRankSignal(
+                  new RankingNormalization()
+                      .setType(RankingNormalizationType.LINEAR_DECAY)
+                      .setScale(100.0)
+                      .setOutputMin(1.0)
+                      .setOutputMax(1000.0)));
+      CachingAspectRetriever stored =
+          withStored(
+              opContext.getRetrieverContext().getCachingAspectRetriever(),
+              Map.of(risingUrn, rising, fallingUrn, falling),
+              Map.of(DATASET_RANK, datasetRankDefinition()));
+      RetrieverContext retrieverContext =
+          RetrieverContext.builder()
+              .aspectRetriever(stored)
+              .cachingAspectRetriever(stored)
+              .graphRetriever(GraphRetriever.EMPTY)
+              .searchRetriever(opContext.getRetrieverContext().getSearchRetriever())
+              .build();
+      Map<String, SearchTemplateProperties> catalog = new HashMap<>();
+      for (String urn : SearchTemplateBootstrap.urns()) {
+        catalog.put(urn, SearchTemplateBootstrap.get(urn));
+      }
+      OperationContext searching =
+          TestOperationContexts.systemContextNoSearchAuthorization(
+                  () -> retrieverContext, opContext.getSearchContext())
+              .withSearchTemplateRuntime(
+                  new SearchTemplateCoordinator(
+                      config,
+                      null,
+                      new SearchTemplateLoader(0, SearchTemplateSource.STORAGE, catalog),
+                      ForkJoinPool.commonPool(),
+                      SearchTemplateComponentRegistry.empty(),
+                      SearchTemplateGates.none()));
+      Map<Urn, List<Urn>> served = new HashMap<>();
+      for (Urn template : List.of(risingUrn, fallingUrn)) {
+        served.put(
+            template,
+            searchService
+                .search(
+                    searching.withSearchFlags(
+                        flags -> flags.setFulltext(true).setSearchTemplate(template)),
+                    List.of(DATASET_ENTITY_NAME),
+                    RANK_WORD,
+                    null,
+                    null,
+                    0,
+                    10)
+                .getEntities()
+                .stream()
+                .map(SearchEntity::getEntity)
+                .toList());
+      }
+      assertEquals(served.get(risingUrn), List.of(HIGH_RANK_DATASET, LOW_RANK_DATASET));
+      assertEquals(served.get(fallingUrn), List.of(LOW_RANK_DATASET, HIGH_RANK_DATASET));
+    } finally {
+      // Other tests count the datasets.
+      indexer.processBatch(
+          opContext,
+          Map.of(
+              HIGH_RANK_DATASET,
+              keyDeletion(HIGH_RANK_DATASET),
+              LOW_RANK_DATASET,
+              keyDeletion(LOW_RANK_DATASET)),
+          false);
+      syncAfterWrite(getBulkProcessor());
+    }
+  }
+
+  /** A number listed for datasets; {@code setUp} maps it on the dataset index. */
+  private static StructuredPropertyDefinition datasetRankDefinition() {
+    return new StructuredPropertyDefinition()
+        .setQualifiedName(DATASET_RANK.getId())
+        .setValueType(UrnUtils.getUrn(DATA_TYPE_URN_PREFIX + "number"))
+        .setEntityTypes(new UrnArray(UrnUtils.getUrn("urn:li:entityType:datahub.dataset")));
+  }
+
+  private static StructuredProperties datasetRank(double value) {
+    return new StructuredProperties()
+        .setProperties(
+            new StructuredPropertyValueAssignmentArray(
+                new StructuredPropertyValueAssignment()
+                    .setPropertyUrn(DATASET_RANK)
+                    .setValues(
+                        new PrimitivePropertyValueArray(PrimitivePropertyValue.create(value)))));
+  }
+
+  /** An engine-stage signal on {@link #DATASET_RANK} with boost 1. */
+  private static RankingSignal datasetRankSignal(RankingNormalization normalization) {
+    return new RankingSignal()
+        .setName("rank")
+        .setKind(RankingSignalKind.STRUCTURED_PROPERTY)
+        .setPropertyUrn(DATASET_RANK)
+        .setBoost(1.0)
+        .setNormalization(normalization);
+  }
+
+  /**
+   * {@code base} with {@code templates} and {@code definitions} stored, so a template loads from
+   * storage, not the classpath, and its signals read their definitions.
+   */
+  private static CachingAspectRetriever withStored(
+      CachingAspectRetriever base,
+      Map<Urn, SearchTemplateProperties> templates,
+      Map<Urn, StructuredPropertyDefinition> definitions) {
+    return new CachingAspectRetriever() {
+      @Nonnull
+      @Override
+      public Map<Urn, Map<String, Aspect>> getLatestAspectObjects(
+          @Nonnull OperationFingerprint context, Set<Urn> urns, Set<String> aspectNames) {
+        Map<Urn, Map<String, Aspect>> found = new HashMap<>();
+        Set<Urn> rest = new HashSet<>();
+        for (Urn urn : urns) {
+          Map<String, Aspect> aspects = new HashMap<>();
+          if (templates.containsKey(urn)
+              && aspectNames.contains(SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME)) {
+            aspects.put(
+                SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME,
+                new Aspect(
+                    GenericRecordUtils.copy(templates.get(urn), SearchTemplateProperties.class)
+                        .data()));
+          }
+          if (definitions.containsKey(urn)
+              && aspectNames.contains(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME)) {
+            aspects.put(
+                STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
+                new Aspect(
+                    GenericRecordUtils.copy(
+                            definitions.get(urn), StructuredPropertyDefinition.class)
+                        .data()));
+          }
+          if (aspects.isEmpty()) {
+            rest.add(urn);
+          } else {
+            found.put(urn, aspects);
+          }
+        }
+        if (!rest.isEmpty()) {
+          found.putAll(base.getLatestAspectObjects(context, rest, aspectNames));
+        }
+        return found;
+      }
+
+      @Nonnull
+      @Override
+      public Map<Urn, Map<String, SystemAspect>> getLatestSystemAspects(
+          @Nonnull OperationFingerprint context, Map<Urn, Set<String>> urnAspectNames) {
+        Map<Urn, Map<String, SystemAspect>> found =
+            new HashMap<>(base.getLatestSystemAspects(context, urnAspectNames));
+        urnAspectNames.forEach(
+            (urn, aspectNames) -> {
+              if (templates.containsKey(urn)
+                  && aspectNames.contains(SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME)) {
+                AuditStamp stamp =
+                    new AuditStamp().setTime(1L).setActor(UrnUtils.getUrn(SYSTEM_ACTOR));
+                found.put(
+                    urn,
+                    Map.of(
+                        SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME,
+                        TestSystemAspect.builder()
+                            .urn(urn)
+                            .recordTemplate(templates.get(urn))
+                            .systemMetadata(new SystemMetadata().setAspectModified(stamp))
+                            .auditStamp(stamp)
+                            .build()));
+              }
+            });
+        return found;
+      }
+
+      @Nonnull
+      @Override
+      public Map<Urn, Boolean> entityExists(@Nonnull OperationFingerprint context, Set<Urn> urns) {
+        return base.entityExists(context, urns);
+      }
+
+      @Nonnull
+      @Override
+      public EntityRegistry getEntityRegistry() {
+        return base.getEntityRegistry();
+      }
+    };
+  }
+
+  /**
+   * A child of the shipped fulltext that names a synonym list finds a dataset by a synonym the
+   * synonym files and the analyzers do not know: the clauses the template writes search it.
+   */
+  @Test
+  public void testATemplateSynonymListFindsTheOtherWord() throws Exception {
+    Map<String, SearchTemplateProperties> catalog = new HashMap<>();
+    for (String urn : SearchTemplateBootstrap.urns()) {
+      catalog.put(urn, SearchTemplateBootstrap.get(urn));
+    }
+    String synonymsUrn = "urn:li:searchTemplate:fulltextSynonymList";
+    catalog.put(
+        synonymsUrn,
+        new SearchTemplateProperties()
+            .setName("Fulltext with a synonym list")
+            .setDialect(SearchTemplateDialect.ELASTICSEARCH)
+            .setParent(UrnUtils.getUrn(FULLTEXT_TEMPLATE))
+            .setLists(
+                new SearchTemplateWordListMap(
+                    Map.of(
+                        "invented",
+                        new SearchTemplateWordList()
+                            .setValues(
+                                new StringArray(List.of(SYNONYM_WORD + ", " + SYNONYM_PARTNER))))))
+            .setNormalization(
+                new SearchTemplateNormalization()
+                    .setSynonymLists(new StringArray(List.of("invented")))));
+    OperationContext searching =
+        opContext.withSearchTemplateRuntime(
+            new SearchTemplateCoordinator(
+                config,
+                null,
+                new SearchTemplateLoader(0, SearchTemplateSource.CLASSPATH, catalog),
+                ForkJoinPool.commonPool(),
+                SearchTemplateComponentRegistry.empty(),
+                SearchTemplateGates.none()));
+    UpdateIndicesV3Strategy indexer = longQueryIndexer();
+    try {
+      indexer.processBatch(
+          opContext,
+          Map.of(
+              SYNONYM_DATASET,
+              events(SYNONYM_DATASET, new DatasetProperties().setName(SYNONYM_WORD)),
+              SYNONYM_PARTNER_DATASET,
+              events(SYNONYM_PARTNER_DATASET, new DatasetProperties().setName(SYNONYM_PARTNER))),
+          false);
+      syncAfterWrite(getBulkProcessor());
+      Map<String, List<Urn>> served = new HashMap<>();
+      for (String template : List.of(FULLTEXT_TEMPLATE, synonymsUrn)) {
+        served.put(
+            template,
+            searchService
+                .search(
+                    searching.withSearchFlags(
+                        flags ->
+                            flags.setFulltext(true).setSearchTemplate(UrnUtils.getUrn(template))),
+                    List.of(DATASET_ENTITY_NAME),
+                    SYNONYM_WORD,
+                    null,
+                    null,
+                    0,
+                    10)
+                .getEntities()
+                .stream()
+                .map(SearchEntity::getEntity)
+                .toList());
+      }
+      assertEquals(served.get(FULLTEXT_TEMPLATE), List.of(SYNONYM_DATASET));
+      assertEqualsNoOrder(
+          served.get(synonymsUrn), List.of(SYNONYM_DATASET, SYNONYM_PARTNER_DATASET));
+    } finally {
+      // Other tests count the datasets.
+      indexer.processBatch(
+          opContext,
+          Map.of(
+              SYNONYM_DATASET,
+              keyDeletion(SYNONYM_DATASET),
+              SYNONYM_PARTNER_DATASET,
+              keyDeletion(SYNONYM_PARTNER_DATASET)),
+          false);
+      syncAfterWrite(getBulkProcessor());
+    }
+  }
+
   @Test
   public void testSearch() {
     OperationContext fulltext = opContext.withSearchFlags(flags -> flags.setFulltext(true));
@@ -1730,6 +2495,282 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
             .getEntities());
   }
 
+  /**
+   * The path of a dataset is its ID and not one of its names. Typing the path or the start of it
+   * finds the dataset on every surface, below a dataset that has the typed text as its name.
+   */
+  @Test
+  public void testDatasetPathIsAnIdNotAName() throws Exception {
+    Urn renamed = hiveTable("otter_db.reef_area.ledger");
+    Urn unnamed = hiveTable("otter_db.reef_area.stock");
+    Urn namesake = hiveTable("misc_db.public.t1");
+    Map<Urn, List<MCLItem>> datasets = new LinkedHashMap<>();
+    datasets.put(renamed, events(renamed, new DatasetProperties().setName("Quarter Close")));
+    datasets.put(unnamed, events(unnamed));
+    datasets.put(namesake, events(namesake, new DatasetProperties().setName("otter_db")));
+    UpdateIndicesV3Strategy indexer = longQueryIndexer();
+    try {
+      indexer.processBatch(opContext, datasets, false);
+      syncAfterWrite(getBulkProcessor());
+
+      for (boolean scroll : List.of(false, true)) {
+        for (String path : List.of("otter_db.reef_area.ledger", "OTTER_DB.reef_area.ledger")) {
+          assertEquals(datasetsFor(path, scroll).get(0), renamed, path);
+          assertEquals(datasetsFor("\"" + path + "\"", scroll), List.of(renamed), path);
+        }
+        assertTrue(
+            datasetsFor("otter_db.reef_area", scroll).containsAll(List.of(renamed, unnamed)));
+        for (String start :
+            List.of(
+                "\"otter_db.reef_area\"",
+                STRUCTURED_QUERY_PREFIX + "\"otter_db.reef_area\"",
+                STRUCTURED_QUERY_PREFIX + "otter_db.reef_ar")) {
+          assertEquals(Set.copyOf(datasetsFor(start, scroll)), Set.of(renamed, unnamed), start);
+        }
+        assertEquals(datasetsFor("otter_db", scroll).get(0), namesake);
+        // The start of one word of a path is enough, as in the filter box of the lineage graph
+        assertTrue(datasetsFor("led", scroll).contains(renamed));
+        assertTrue(datasetsFor("sto", scroll).contains(unnamed));
+        assertEquals(
+            datasetsFor(STRUCTURED_QUERY_PREFIX + "id:\"otter_db.reef_area.ledger\"", scroll),
+            List.of(renamed));
+        assertEquals(
+            datasetsFor(STRUCTURED_QUERY_PREFIX + "name:\"otter_db.reef_area.ledger\"", scroll),
+            List.of());
+      }
+
+      List<Urn> typed = suggestedDatasets("otter_");
+      assertEquals(typed.get(0), namesake);
+      assertEquals(Set.copyOf(typed), datasets.keySet());
+      assertEquals(suggestedDatasets("otter_db.reef_area.le"), List.of(renamed));
+      assertEquals(Set.copyOf(suggestedDatasets("otter_db reef_area")), Set.of(renamed, unnamed));
+      // A plain word is not the start of an ID to most people, so it suggests by name when it can
+      assertEquals(suggestedDatasets("otter"), List.of(namesake, unnamed));
+    } finally {
+      datasets.replaceAll((urn, events) -> keyDeletion(urn));
+      indexer.processBatch(opContext, datasets, false);
+      syncAfterWrite(getBulkProcessor());
+    }
+  }
+
+  /**
+   * A typed path, or a part of one, finds its dataset ahead of names that have only some of its
+   * words, though a match on a name weighs more than one on a path. So a name with all the words
+   * comes before paths that have them in order.
+   */
+  @Test
+  public void testTypedPathRanksAboveNamesWithSomeOfItsWords() throws Exception {
+    Urn table = hiveTable("hr_core2.staffing.wages");
+    Urn file = hiveTable("lake/landing/events/chunkah");
+    Urn upperCase = hiveTable("LAKE/Raw/Gannet.parquet");
+    Urn wordsInPath = hiveTable("otter_db.reef_area.stock");
+    Urn wordsInName = hiveTable("misc.named");
+    Map<Urn, List<MCLItem>> datasets = new LinkedHashMap<>();
+    datasets.put(table, events(table));
+    datasets.put(file, events(file));
+    datasets.put(upperCase, events(upperCase));
+    datasets.put(wordsInPath, events(wordsInPath));
+    datasets.put(wordsInName, events(wordsInName, new DatasetProperties().setName("otter_reef")));
+    // A phrase prefix scores higher the more words there are that start with its last one
+    for (int i = 0; i < 20; i++) {
+      Urn urn = hiveTable("misc.reef_" + i);
+      datasets.put(urn, events(urn, new DatasetProperties().setName("coral")));
+    }
+    for (String name :
+        List.of(
+            "core2", "staffing", "wages", "staffing_wages", "lake", "events_chunkah", "parquet")) {
+      Urn urn = hiveTable("misc." + datasets.size());
+      datasets.put(urn, events(urn, new DatasetProperties().setName(name)));
+    }
+    UpdateIndicesV3Strategy indexer = longQueryIndexer();
+    try {
+      indexer.processBatch(opContext, datasets, false);
+      syncAfterWrite(getBulkProcessor());
+
+      for (boolean scroll : List.of(false, true)) {
+        for (String query :
+            List.of(
+                "hr_core2.staffing",
+                "hr_core2.staff",
+                "staffing.wages",
+                "staffing.wag",
+                "hr_core2.staffing.wages")) {
+          assertEquals(datasetsFor(query, scroll).get(0), table, query);
+        }
+        for (String query :
+            List.of("lake/landing", "landing/events/chunkah", "lake/landing/events/chunkah")) {
+          assertEquals(datasetsFor(query, scroll).get(0), file, query);
+        }
+        for (String query : List.of("raw/gannet.parquet", "raw/gannet.parq")) {
+          assertEquals(datasetsFor(query, scroll).get(0), upperCase, query);
+        }
+      }
+      assertEquals(datasetsFor("otter.reef", false).get(0), wordsInName);
+    } finally {
+      datasets.replaceAll((urn, events) -> keyDeletion(urn));
+      indexer.processBatch(opContext, datasets, false);
+      syncAfterWrite(getBulkProcessor());
+    }
+  }
+
+  /**
+   * A typed path that is the whole name of a dataset, or whole parts of its ID, ranks above longer
+   * paths with the same words, though those match on a qualified name as well. A whole name comes
+   * before a whole ID.
+   */
+  @Test
+  public void testWholePathRanksAboveLongerOnes() throws Exception {
+    Urn table = hiveTable("crab_db.tide_info.tables");
+    Urn named = hiveTable("misc.upload");
+    Urn inFolder = hiveTable("lake.gull.csv");
+    Urn namedInWords = hiveTable("misc.notes");
+    Urn twoPartPath = hiveTable("heron.count");
+    Urn upperCase = hiveTable("SQUID.INK_LOG.T1");
+    Urn longerPath = hiveTable("giant_squid.ink_log.t2");
+    Map<Urn, List<MCLItem>> datasets = new LinkedHashMap<>();
+    for (int i = 0; i < 12; i++) {
+      String path = "king_crab_db.tide_info.tables_" + i;
+      Urn urn = hiveTable(path);
+      datasets.put(
+          urn, events(urn, new DatasetProperties().setName("tables_" + i).setQualifiedName(path)));
+    }
+    datasets.put(
+        longerPath,
+        events(
+            longerPath,
+            new DatasetProperties().setName("ink").setQualifiedName("giant_squid.ink_log.t2")));
+    datasets.put(upperCase, events(upperCase, new DatasetProperties().setName("import")));
+    datasets.put(table, events(table, new DatasetProperties().setName("TABLES")));
+    datasets.put(inFolder, events(inFolder, new DatasetProperties().setName("import")));
+    datasets.put(named, events(named, new DatasetProperties().setName("gull.csv")));
+    datasets.put(twoPartPath, events(twoPartPath, new DatasetProperties().setName("import")));
+    datasets.put(
+        namedInWords, events(namedInWords, new DatasetProperties().setName("Heron Count")));
+    UpdateIndicesV3Strategy indexer = longQueryIndexer();
+    try {
+      indexer.processBatch(opContext, datasets, false);
+      syncAfterWrite(getBulkProcessor());
+
+      for (boolean scroll : List.of(false, true)) {
+        for (String path :
+            List.of(
+                "crab_db.tide_info.tables",
+                "tide_info.tables",
+                "crab_db tide_info tables",
+                "crab_db-tide_info-tables")) {
+          assertEquals(datasetsFor(path, scroll).get(0), table, path);
+        }
+        assertEquals(datasetsFor("squid.ink_log", scroll).get(0), upperCase);
+        assertEquals(datasetsFor("gull.csv", scroll).subList(0, 2), List.of(named, inFolder));
+        assertEquals(
+            datasetsFor("heron count", scroll).subList(0, 2), List.of(namedInWords, twoPartPath));
+      }
+    } finally {
+      datasets.replaceAll((urn, events) -> keyDeletion(urn));
+      indexer.processBatch(opContext, datasets, false);
+      syncAfterWrite(getBulkProcessor());
+    }
+  }
+
+  /** The asset whose whole name or ID is the typed text comes before those that start with it. */
+  @Test
+  public void testAutocompleteSuggestsAnExactNameOrIdFirst() throws Exception {
+    Urn exactName = hiveTable("misc.t_9");
+    // The typed text is compared without accents
+    Urn exactId = hiveTable("squíd.96");
+    Map<Urn, List<MCLItem>> datasets = new LinkedHashMap<>();
+    for (String name : List.of("kelp_market", "kelp_forest", "kelp_price")) {
+      Urn urn = hiveTable("misc." + name);
+      datasets.put(urn, events(urn, new DatasetProperties().setName(name)));
+    }
+    datasets.put(exactName, events(exactName, new DatasetProperties().setName("KELP")));
+    for (Urn urn : List.of(hiveTable("squid.961"), hiveTable("squid.962"), exactId)) {
+      datasets.put(urn, events(urn, new DatasetProperties().setName("Ink")));
+    }
+    UpdateIndicesV3Strategy indexer = longQueryIndexer();
+    try {
+      indexer.processBatch(opContext, datasets, false);
+      syncAfterWrite(getBulkProcessor());
+
+      assertEquals(suggestedDatasets("kelp").get(0), exactName);
+      assertEquals(suggestedDatasets("squíd.96").get(0), exactId);
+    } finally {
+      datasets.replaceAll((urn, events) -> keyDeletion(urn));
+      indexer.processBatch(opContext, datasets, false);
+      syncAfterWrite(getBulkProcessor());
+    }
+  }
+
+  /**
+   * A query can join a word of a dataset's path, such as its schema, with a word of its name. The
+   * dataset ranks below a name that holds both words and above a name that is one of them.
+   */
+  @Test
+  public void testWordsOfAPathAndANameCountTogether() throws Exception {
+    Urn bothInName = hiveTable("misc.whole");
+    Urn pathAndName = hiveTable("finmart.billing.t_081");
+    Map<Urn, List<MCLItem>> datasets = new LinkedHashMap<>();
+    datasets.put(bothInName, events(bothInName, new DatasetProperties().setName("billing_total")));
+    datasets.put(pathAndName, events(pathAndName, new DatasetProperties().setName("daily_total")));
+    // One part of kelp_market is enough for a match, but every part has to count
+    Urn wholeWord = hiveTable("kelp_market.core.t_1");
+    Urn partOfWord = hiveTable("market.t_2");
+    for (Urn urn : List.of(wholeWord, partOfWord)) {
+      datasets.put(urn, events(urn, new DatasetProperties().setName("stock")));
+    }
+    Urn letterAndDigit = hiveTable("otter_db.reef_area.t7");
+    for (String name : List.of("reef_log", "reef_stock", "t7")) {
+      Urn urn = hiveTable("otter_db.reef_area." + name);
+      datasets.put(urn, events(urn, new DatasetProperties().setName(name)));
+    }
+    for (String name : List.of("billing", "total", "otter_ledger")) {
+      Urn urn = hiveTable("misc." + name);
+      datasets.put(urn, events(urn, new DatasetProperties().setName(name)));
+    }
+    UpdateIndicesV3Strategy indexer = longQueryIndexer();
+    try {
+      indexer.processBatch(opContext, datasets, false);
+      syncAfterWrite(getBulkProcessor());
+
+      for (boolean scroll : List.of(false, true)) {
+        for (String query : List.of("billing total", "total billing")) {
+          assertEquals(
+              datasetsFor(query, scroll).subList(0, 2), List.of(bothInName, pathAndName), query);
+        }
+        assertEquals(
+            datasetsFor("kelp_market stock", scroll).subList(0, 2), List.of(wholeWord, partOfWord));
+        // The query text is split between the letter and the digit, and the index drops both
+        assertEquals(datasetsFor("reef_area t7", scroll).get(0), letterAndDigit);
+      }
+    } finally {
+      datasets.replaceAll((urn, events) -> keyDeletion(urn));
+      indexer.processBatch(opContext, datasets, false);
+      syncAfterWrite(getBulkProcessor());
+    }
+  }
+
+  private List<Urn> suggestedDatasets(String typed) {
+    return urns(searchService.autoComplete(opContext, DATASET_ENTITY_NAME, typed, null, null, 10));
+  }
+
+  private List<Urn> datasetsFor(String query, boolean scroll) {
+    OperationContext context =
+        (scroll ? scrollOperation() : pagedSearch())
+            .withSearchFlags(flags -> flags.setFulltext(true));
+    List<String> datasets = List.of(DATASET_ENTITY_NAME);
+    SearchEntityArray found =
+        scroll
+            ? searchService
+                .fullTextScroll(context, datasets, query, null, null, null, null, 10, List.of())
+                .getEntities()
+            : searchService.search(context, datasets, query, null, null, 0, 10).getEntities();
+    return found.stream().map(SearchEntity::getEntity).toList();
+  }
+
+  private static Urn hiveTable(String path) {
+    return UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive," + path + ",PROD)");
+  }
+
   /** A queryByDefault: false field is filterable but a plain full-text query skips it. */
   @Test
   public void testSearchSkipsFieldsNotQueriedByDefault() {
@@ -2187,6 +3228,208 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
       indexer.processBatch(opContext, Map.of(skill, keyDeletion(skill)), false);
       syncAfterWrite(getBulkProcessor());
     }
+  }
+
+  /**
+   * Text keeps two-character words, so {@code Q4} finds a document, and a phrase tells apart names
+   * that differ only in a short part, a synonym or one side of an underscore. The curated text
+   * shares the label. Stop words such as {@code IT} and single characters are dropped.
+   */
+  @Test
+  public void testDocumentBodiesKeepShortWords() throws Exception {
+    Urn sales = UrnUtils.getUrn("urn:li:document:short_words_sales");
+    Urn otherPrefix = UrnUtils.getUrn("urn:li:document:short_words_prefix");
+    Urn synonym = UrnUtils.getUrn("urn:li:document:short_words_synonym");
+    Urn hourly = UrnUtils.getUrn("urn:li:document:short_words_hourly");
+    Urn curated = UrnUtils.getUrn("urn:li:document:short_words_curated");
+    Map<Urn, List<MCLItem>> documents =
+        Map.of(
+            sales,
+            events(sales, body("plan", "The Q4 IT plan reads db.sales.orders_daily each night")),
+            otherPrefix,
+            events(
+                otherPrefix, body("Z9", "Reads xx.sales.orders_daily and standalone q each night")),
+            synonym,
+            events(synonym, body("synonym", "Reads database.sales.orders_daily each night")),
+            hourly,
+            events(hourly, body("hourly", "Reads db.sales.orders_hourly and db.salesData.raw_x")),
+            curated,
+            events(
+                curated, body("curated", "nothing here"), new SemanticText().setText("about K7")));
+    UpdateIndicesV3Strategy indexer = longQueryIndexer();
+    try {
+      indexer.processBatch(opContext, documents, false);
+      syncAfterWrite(getBulkProcessor());
+
+      assertEquals(searchDocuments("Q4"), List.of(sales));
+      assertEquals(searchDocuments("IT"), List.of());
+      assertEquals(searchDocuments("q"), List.of());
+      assertEquals(searchDocuments("K7"), List.of(curated));
+
+      assertEquals(
+          searchDocuments(STRUCTURED_QUERY_PREFIX + "\"db.sales.orders_daily\""), List.of(sales));
+      assertEquals(
+          searchDocuments(STRUCTURED_QUERY_PREFIX + "plan \"db.sales.orders_daily\""),
+          List.of(sales));
+      assertEquals(
+          searchDocuments(STRUCTURED_QUERY_PREFIX + "\"database.sales.orders_daily\""),
+          List.of(synonym));
+      assertEquals(
+          searchDocuments(STRUCTURED_QUERY_PREFIX + "\"db.sales.orders_hourly\""), List.of(hourly));
+
+      for (String field : List.of("text.text", "text.stemmed")) {
+        assertEquals(phraseMatches(field, "db.sales.orders_daily"), Set.of(sales), field);
+        assertEquals(phraseMatches(field, "xx.sales.orders_daily"), Set.of(otherPrefix), field);
+        assertEquals(phraseMatches(field, "database.sales.orders_daily"), Set.of(synonym), field);
+        assertEquals(phraseMatches(field, "db.sales.orders_hourly"), Set.of(hourly), field);
+        assertEquals(phraseMatches(field, "db.salesData.raw_x"), Set.of(hourly), field);
+      }
+      assertEquals(phraseMatches("name.text", "Z9"), Set.of(otherPrefix));
+    } finally {
+      indexer.processBatch(
+          opContext,
+          documents.keySet().stream().collect(Collectors.toMap(urn -> urn, this::keyDeletion)),
+          false);
+      syncAfterWrite(getBulkProcessor());
+    }
+  }
+
+  /**
+   * Every field drops the same words, so a {@code /q} query that requires or excludes a short word
+   * reads names and bodies alike, also when each word matches in a different field.
+   */
+  @Test
+  public void testStructuredShortWordsMatchNamesAndExcludeBodies() throws Exception {
+    Urn revenue = shortWordTable("zzrevenue_q4");
+    Urn customer = shortWordTable("zzcustomer_id_map");
+    Urn cost = shortWordTable("zzcost_of_zzincome");
+    Urn split = shortWordTable("zzsplit_q4");
+    Urn withShortWord = UrnUtils.getUrn("urn:li:document:short_words_excluded");
+    Urn withoutShortWord = UrnUtils.getUrn("urn:li:document:short_words_kept");
+    Map<Urn, List<MCLItem>> entities =
+        Map.of(
+            split,
+            events(
+                split,
+                new DatasetProperties().setName("zzsplit_q4"),
+                documentation("The zzmargin report")),
+            revenue,
+            events(revenue, new DatasetProperties().setName("zzrevenue_q4")),
+            customer,
+            events(customer, new DatasetProperties().setName("zzcustomer_id_map")),
+            cost,
+            events(cost, new DatasetProperties().setName("zzcost_of_zzincome")),
+            withShortWord,
+            events(withShortWord, body("first", "The zzforecast Q4 numbers")),
+            withoutShortWord,
+            events(withoutShortWord, body("second", "The zzforecast yearly numbers")));
+    UpdateIndicesV3Strategy indexer = longQueryIndexer();
+    try {
+      indexer.processBatch(opContext, entities, false);
+      syncAfterWrite(getBulkProcessor());
+
+      assertEquals(searchStructured("(zzsales OR zzrevenue)+q4"), Set.of(revenue));
+      assertEquals(searchStructured("(zzsales OR zzrevenue)+q4 AND NOT zzdraft"), Set.of(revenue));
+      assertEquals(searchStructured("(zzcustomer OR zzaccount)+id"), Set.of(customer));
+      assertEquals(searchStructured("zzcost AND of AND zzincome"), Set.of(cost));
+      assertEquals(searchStructured("zzmargin AND q4"), Set.of(split));
+      assertEquals(searchStructured("zzmargins AND q4"), Set.of(split));
+      assertEquals(searchStructured("zzmarg* AND q4"), Set.of(split));
+      assertEquals(searchStructured("zzmargin AND \"zzsplit_q4\""), Set.of(split));
+      assertEquals(searchStructured("zzsplit AND q9"), Set.of());
+      assertEquals(searchStructured("\"zzrevenue_q4\""), Set.of(revenue));
+      assertEquals(searchStructured("zzmargin AND q4 AND NOT zzdraft"), Set.of(split));
+      assertEquals(searchStructured("zzmargin AND NOT q4"), Set.of());
+      assertEquals(searchStructured("q4 AND NOT zzdraft"), Set.of(withShortWord, revenue, split));
+
+      assertEquals(searchStructured("zzforecast"), Set.of(withShortWord, withoutShortWord));
+      for (String query :
+          List.of(
+              "zzforecast AND NOT q4",
+              "zzforecast AND NOT\"q4\"",
+              "(zzforecast OR zzsales) AND NOT q4")) {
+        assertEquals(searchStructured(query), Set.of(withoutShortWord), query);
+      }
+    } finally {
+      indexer.processBatch(
+          opContext,
+          entities.keySet().stream().collect(Collectors.toMap(urn -> urn, this::keyDeletion)),
+          false);
+      syncAfterWrite(getBulkProcessor());
+    }
+  }
+
+  private static Documentation documentation(String text) {
+    return new Documentation()
+        .setDocumentations(
+            new DocumentationAssociationArray(
+                new DocumentationAssociation().setDocumentation(text)));
+  }
+
+  private static Urn shortWordTable(String name) {
+    return UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive," + name + ",PROD)");
+  }
+
+  private Set<Urn> searchStructured(String query) {
+    return searchService
+        .search(
+            opContext.withSearchFlags(flags -> flags.setFulltext(true)),
+            List.of(DATASET_ENTITY_NAME, "document"),
+            STRUCTURED_QUERY_PREFIX + query,
+            null,
+            null,
+            0,
+            10)
+        .getEntities()
+        .stream()
+        .map(SearchEntity::getEntity)
+        .collect(Collectors.toSet());
+  }
+
+  private static DocumentInfo body(String title, String text) {
+    AuditStamp stamp = new AuditStamp().setActor(UrnUtils.getUrn(SYSTEM_ACTOR)).setTime(1L);
+    return new DocumentInfo()
+        .setTitle(title)
+        .setStatus(new DocumentStatus().setState(DocumentState.PUBLISHED))
+        .setContents(new DocumentContents().setText(text))
+        .setCreated(stamp)
+        .setLastModified(stamp);
+  }
+
+  private List<Urn> searchDocuments(String query) {
+    return searchService
+        .search(
+            opContext.withSearchFlags(flags -> flags.setFulltext(true)),
+            List.of("document"),
+            query,
+            null,
+            null,
+            0,
+            10)
+        .getEntities()
+        .stream()
+        .map(SearchEntity::getEntity)
+        .collect(Collectors.toList());
+  }
+
+  private Set<Urn> phraseMatches(String field, String phrase) throws IOException {
+    String index =
+        opContext
+            .getSearchContext()
+            .getIndexConvention()
+            .getEntityIndexNameV3(
+                opContext,
+                V3IndexKeys.resolve(opContext.getEntityRegistry().getEntitySpec("document")));
+    SearchRequest request =
+        new SearchRequest(index)
+            .source(new SearchSourceBuilder().query(QueryBuilders.matchPhraseQuery(field, phrase)));
+    return Arrays.stream(
+            getSearchClient()
+                .search(opContext, request, RequestOptions.DEFAULT)
+                .getHits()
+                .getHits())
+        .map(hit -> UrnUtils.getUrn(String.valueOf(hit.getSourceAsMap().get("urn"))))
+        .collect(Collectors.toSet());
   }
 
   private List<Urn> searchSkills(String query) {
@@ -2783,8 +4026,9 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
 
   /**
    * The route walk starts on a shipped classpath template. {@code expectedChain} is the seed and
-   * each route it follows. Light's ladder continues to fulltext only when that first query does not
-   * stop, which the walk decides per request. Scroll binding uses the scroll request path.
+   * each route it follows. Light's ladder continues to fulltext-plain, and then to fulltext, only
+   * when that first query does not stop, which the walk decides per request. Scroll binding uses
+   * the scroll request path.
    */
   private static void assertShippedClasspathTemplate(
       OperationContext context, String query, String... expectedChain) {
@@ -2803,7 +4047,455 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
     assertTrue(template.isClasspathBridge(), template.getUrn());
     if ("urn:li:searchTemplate:light".equals(resolved.getUrn())) {
       assertNotNull(template.getLadder());
-      assertEquals(template.getLadder().getNext().toString(), "urn:li:searchTemplate:fulltext");
+      assertEquals(
+          template.getLadder().getNext().toString(), "urn:li:searchTemplate:fulltext-plain");
     }
+  }
+
+  /**
+   * Opt-in column search ({@code urn:li:searchTemplate:searchColumns}) finds plain, nested, v2 and
+   * {@code [key=True]} columns quoted and unquoted, keeps exact table names above exact columns,
+   * does not match v2 path markers, requires all words for multi-word column queries, preserves
+   * merged {@code exact} table-name clauses, and leaves default {@code searchLight} unchanged.
+   */
+  @Test
+  public void testColumnSearchWithSearchColumnsTemplate() throws Exception {
+    Urn plain = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_plain,PROD)");
+    Urn nested = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_nested,PROD)");
+    Urn v2 = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_annotated,PROD)");
+    Urn keyAnnotated =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_pk,PROD)");
+    Urn hyphen = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_hyphen,PROD)");
+    Urn ordersOld =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_archive_a,PROD)");
+    Urn ordersExact =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_archive_b,PROD)");
+    Urn partialWords =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_partial,PROD)");
+    Urn allWords = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_all,PROD)");
+    Urn tableNamedLoanId =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_exact_name,PROD)");
+
+    List<Urn> seeded =
+        List.of(
+            plain,
+            nested,
+            v2,
+            keyAnnotated,
+            hyphen,
+            ordersOld,
+            ordersExact,
+            partialWords,
+            allWords,
+            tableNamedLoanId);
+
+    UpdateIndicesV3Strategy indexer = longQueryIndexer();
+    try {
+      Map<Urn, List<MCLItem>> batch = new java.util.LinkedHashMap<>();
+      batch.put(
+          plain,
+          events(
+              plain,
+              new DatasetProperties().setName("colsearch_plain"),
+              schemaWithFields(
+                  schemaField("loan_id", "Primary loan identifier"),
+                  schemaField("email", "Contact email"))));
+      batch.put(
+          nested,
+          events(
+              nested,
+              new DatasetProperties().setName("colsearch_nested"),
+              schemaWithFields(schemaField("customer.loan_id", "Nested loan identifier"))));
+      batch.put(
+          v2,
+          events(
+              v2,
+              new DatasetProperties().setName("colsearch_annotated"),
+              schemaWithFields(
+                  schemaField("[version=2.0].[type=string].v2_account_token", "Account token"),
+                  schemaField("[version=2.0].[type=com.acme.Addr].billing_zip", "Postal code"))));
+      batch.put(
+          keyAnnotated,
+          events(
+              keyAnnotated,
+              new DatasetProperties().setName("colsearch_pk"),
+              schemaWithFields(
+                  schemaField(
+                      "[version=2.0].[key=True].[type=int].ledger_ref_id", "Ledger identifier"))));
+      batch.put(
+          hyphen,
+          events(
+              hyphen,
+              new DatasetProperties().setName("colsearch_hyphen"),
+              schemaWithFields(schemaField("loan-id", "Hyphenated loan identifier"))));
+      batch.put(
+          ordersOld,
+          events(
+              ordersOld,
+              new DatasetProperties().setName("colsearch_archive_a"),
+              schemaWithFields(schemaField("orders2017_old", "Legacy archive column"))));
+      batch.put(
+          ordersExact,
+          events(
+              ordersExact,
+              new DatasetProperties().setName("colsearch_archive_b"),
+              schemaWithFields(schemaField("orders2017", "Current archive column"))));
+      batch.put(
+          partialWords,
+          events(
+              partialWords,
+              new DatasetProperties().setName("colsearch_partial"),
+              schemaWithFields(schemaField("customer_email", "customer email only"))));
+      batch.put(
+          allWords,
+          events(
+              allWords,
+              new DatasetProperties().setName("colsearch_all"),
+              schemaWithFields(
+                  schemaField("customer_email", "primary address for customer email"))));
+      batch.put(
+          tableNamedLoanId,
+          events(
+              tableNamedLoanId,
+              new DatasetProperties().setName("loan_id"),
+              schemaWithFields(schemaField("unrelated_col", "Unrelated field"))));
+
+      indexer.processBatch(opContext, batch, false);
+      syncAfterWrite(getBulkProcessor());
+
+      OperationContext columnsCtx =
+          pagedSearch()
+              .withSearchFlags(
+                  flags ->
+                      flags
+                          .setFulltext(true)
+                          .setSearchTemplate(
+                              UrnUtils.getUrn("urn:li:searchTemplate:searchColumns")));
+      OperationContext defaultLightCtx =
+          pagedSearch().withSearchFlags(flags -> flags.setFulltext(true));
+
+      // Plain, nested (clean full path and leaf), v2, [key=True], and hyphenated columns found
+      // quoted and unquoted
+      for (String query : List.of("loan_id", "\"loan_id\"")) {
+        List<Urn> hits = datasetSearchUrns(columnsCtx, query);
+        assertTrue(hits.contains(plain), query + " -> " + hits);
+        assertTrue(hits.contains(nested), query + " -> " + hits);
+      }
+      for (String query : List.of("customer.loan_id", "\"customer.loan_id\"")) {
+        assertTrue(datasetSearchUrns(columnsCtx, query).contains(nested), query);
+      }
+      for (String query : List.of("v2_account_token", "\"v2_account_token\"")) {
+        assertTrue(datasetSearchUrns(columnsCtx, query).contains(v2), query);
+      }
+      for (String query : List.of("ledger_ref_id", "\"ledger_ref_id\"")) {
+        assertTrue(datasetSearchUrns(columnsCtx, query).contains(keyAnnotated), query);
+      }
+      for (String query : List.of("loan-id", "\"loan-id\"")) {
+        assertTrue(datasetSearchUrns(columnsCtx, query).contains(hyphen), query);
+      }
+      for (String query : List.of("email", "\"email\"")) {
+        assertTrue(datasetSearchUrns(columnsCtx, query).contains(plain), query);
+      }
+
+      // Exact table name ranks above exact column
+      List<Urn> loanIdRanked = datasetSearchUrns(columnsCtx, "loan_id");
+      assertTrue(loanIdRanked.contains(tableNamedLoanId), loanIdRanked.toString());
+      assertTrue(loanIdRanked.contains(plain), loanIdRanked.toString());
+      assertTrue(
+          loanIdRanked.indexOf(tableNamedLoanId) < loanIdRanked.indexOf(plain),
+          "Expected exact table name above exact column: " + loanIdRanked);
+      assertTrue(
+          loanIdRanked.indexOf(tableNamedLoanId) < loanIdRanked.indexOf(nested),
+          "Expected exact table name above nested exact column: " + loanIdRanked);
+
+      // orders2017 does not match orders2017_old as an exact column
+      List<Urn> quotedOrders = datasetSearchUrns(columnsCtx, "\"orders2017\"");
+      assertTrue(quotedOrders.contains(ordersExact), quotedOrders.toString());
+      assertFalse(quotedOrders.contains(ordersOld), quotedOrders.toString());
+
+      ExplainResponse exactExplain =
+          searchService.explain(
+              columnsCtx,
+              "orders2017",
+              ordersExact.toString(),
+              DATASET_ENTITY_NAME,
+              null,
+              null,
+              null,
+              null,
+              10,
+              List.of());
+      assertTrue(exactExplain.isMatch(), "Expected ordersExact to match orders2017");
+      String exactExplainText = exactExplain.getExplanation().toString();
+      assertTrue(
+          exactExplainText.contains("CaseInsensitiveTermQuery{:orders2017}^50.0")
+              || (exactExplainText.contains("name_1:AutomatonQuery")
+                  && exactExplainText.contains("^50.0")),
+          exactExplainText);
+
+      ExplainResponse oldExplain =
+          searchService.explain(
+              columnsCtx,
+              "orders2017",
+              ordersOld.toString(),
+              DATASET_ENTITY_NAME,
+              null,
+              null,
+              null,
+              null,
+              10,
+              List.of());
+      String oldExplainText =
+          oldExplain.getExplanation() != null ? oldExplain.getExplanation().toString() : "";
+      assertFalse(
+          oldExplainText.contains("CaseInsensitiveTermQuery{:orders2017}")
+              || oldExplainText.contains("name_1:AutomatonQuery")
+              || oldExplainText.contains("^50.0"),
+          oldExplainText);
+
+      // v2 path markers do not match
+      assertFalse(datasetSearchUrns(columnsCtx, "string").contains(v2));
+      assertFalse(datasetSearchUrns(columnsCtx, "type").contains(v2));
+
+      // Multi-word column query requires every word
+      List<Urn> multiWord = datasetSearchUrns(columnsCtx, "customer email address");
+      assertTrue(multiWord.contains(allWords), multiWord.toString());
+      assertFalse(multiWord.contains(partialWords), multiWord.toString());
+
+      // Default searchLight does not return column-only matches
+      assertFalse(datasetSearchUrns(defaultLightCtx, "v2_account_token").contains(v2));
+      assertFalse(datasetSearchUrns(defaultLightCtx, "ledger_ref_id").contains(keyAnnotated));
+      assertFalse(datasetSearchUrns(defaultLightCtx, "loan-id").contains(hyphen));
+
+      // exact-columns still finds a table by its own name (proves merged exact clauses)
+      assertTrue(datasetSearchUrns(columnsCtx, "\"colsearch_archive_a\"").contains(ordersOld));
+
+      // Structured /q under searchColumns routes to structured-columns / structuredExact-columns
+      String q = STRUCTURED_QUERY_PREFIX;
+      for (String query : List.of(q + "loan_id", q + "\"loan_id\"")) {
+        List<Urn> hits = datasetSearchUrns(columnsCtx, query);
+        assertTrue(hits.contains(plain), query + " -> " + hits);
+        assertTrue(hits.contains(nested), query + " -> " + hits);
+      }
+      for (String query : List.of(q + "customer.loan_id", q + "\"customer.loan_id\"")) {
+        assertTrue(datasetSearchUrns(columnsCtx, query).contains(nested), query);
+      }
+
+      // Exact table name still ranks above exact column under /q
+      List<Urn> qLoanIdRanked = datasetSearchUrns(columnsCtx, q + "loan_id");
+      assertTrue(qLoanIdRanked.contains(tableNamedLoanId), qLoanIdRanked.toString());
+      assertTrue(
+          qLoanIdRanked.indexOf(tableNamedLoanId) < qLoanIdRanked.indexOf(plain),
+          "Expected exact table name above exact column under /q: " + qLoanIdRanked);
+      assertTrue(
+          qLoanIdRanked.indexOf(tableNamedLoanId) < qLoanIdRanked.indexOf(nested),
+          "Expected exact table name above nested exact column under /q: " + qLoanIdRanked);
+
+      // Multi-word /q requires every word in one field
+      List<Urn> qMultiWord = datasetSearchUrns(columnsCtx, q + "customer email address");
+      assertTrue(qMultiWord.contains(allWords), qMultiWord.toString());
+      assertFalse(qMultiWord.contains(partialWords), qMultiWord.toString());
+
+      // Negation under /q excludes tables with a matching column
+      List<Urn> qNegated = datasetSearchUrns(columnsCtx, q + "loan_id AND NOT email");
+      assertTrue(qNegated.contains(nested), qNegated.toString());
+      assertFalse(qNegated.contains(plain), qNegated.toString());
+
+      // Default searchLight /q still does not match column-only terms
+      assertFalse(datasetSearchUrns(defaultLightCtx, q + "v2_account_token").contains(v2));
+    } finally {
+      Map<Urn, List<MCLItem>> deletions = new java.util.LinkedHashMap<>();
+      for (Urn urn : seeded) {
+        deletions.put(urn, keyDeletion(urn));
+      }
+      indexer.processBatch(opContext, deletions, false);
+      syncAfterWrite(getBulkProcessor());
+    }
+  }
+
+  /**
+   * Verifies the V3 column split ({@code qualifiedName_1} vs {@code name_1}) end-to-end against the
+   * search engine: filtering and faceting on {@code fieldPaths} see only clean full paths (plus raw
+   * v2 filter expansion), leaf matching uses {@code name_1}, column search finds both leaf and full
+   * paths via the single {@code exactColumn} {@code dis_max}, and removing a column clears its
+   * stale leaf value.
+   */
+  @Test
+  public void testColumnQualifiedNameAndLeafSplitFilterFacetSearchAndRemoval() throws Exception {
+    Urn splitUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsplit_orders,PROD)");
+    String rawV2City = "[version=2.0].[type=string].address.city";
+    UpdateIndicesV3Strategy indexer = longQueryIndexer();
+    try {
+      indexer.processBatch(
+          opContext,
+          Map.of(
+              splitUrn,
+              events(
+                  splitUrn,
+                  new DatasetProperties().setName("colsplit_orders"),
+                  schemaWithFields(
+                      schemaField(rawV2City, "Shipping city"),
+                      schemaField("loan_id", "Top-level loan id"),
+                      schemaField("billing.zip", "Billing postal code")))),
+          false);
+      syncAfterWrite(getBulkProcessor());
+
+      // fieldPaths filter resolves to qualifiedName_1: leaf "city" must NOT match address.city,
+      // while clean "address.city" and raw v2 form DO match.
+      assertFalse(
+          searchService
+              .filter(
+                  opContext,
+                  DATASET_ENTITY_NAME,
+                  QueryUtils.newFilter("fieldPaths", "city"),
+                  null,
+                  0,
+                  50)
+              .getEntities()
+              .stream()
+              .map(SearchEntity::getEntity)
+              .toList()
+              .contains(splitUrn),
+          "fieldPaths=city must not match nested address.city");
+      assertTrue(
+          searchService
+              .filter(
+                  opContext,
+                  DATASET_ENTITY_NAME,
+                  QueryUtils.newFilter("fieldPaths", "address.city"),
+                  null,
+                  0,
+                  50)
+              .getEntities()
+              .stream()
+              .map(SearchEntity::getEntity)
+              .toList()
+              .contains(splitUrn),
+          "fieldPaths=address.city must match");
+      assertTrue(
+          searchService
+              .filter(
+                  opContext,
+                  DATASET_ENTITY_NAME,
+                  QueryUtils.newFilter("fieldPaths", rawV2City),
+                  null,
+                  0,
+                  50)
+              .getEntities()
+              .stream()
+              .map(SearchEntity::getEntity)
+              .toList()
+              .contains(splitUrn),
+          "fieldPaths=<raw v2> must match");
+      assertTrue(
+          searchService
+              .filter(
+                  opContext,
+                  DATASET_ENTITY_NAME,
+                  QueryUtils.newFilter("name_1", "city"),
+                  null,
+                  0,
+                  50)
+              .getEntities()
+              .stream()
+              .map(SearchEntity::getEntity)
+              .toList()
+              .contains(splitUrn),
+          "name_1=city must match leaf");
+
+      // Faceting on fieldPaths returns full clean paths only (not leaves); name_1 returns leaves.
+      Filter thisUrn = QueryUtils.newFilter("urn", splitUrn.toString());
+      Map<String, Long> fieldPathsFacet =
+          searchService.aggregateByValue(
+              aggregateOperation(), List.of(DATASET_ENTITY_NAME), "fieldPaths", thisUrn, 50);
+      assertEquals(
+          fieldPathsFacet.keySet(),
+          Set.of("address.city", "loan_id", "billing.zip"),
+          "fieldPaths facet must contain clean full paths only: " + fieldPathsFacet);
+
+      Map<String, Long> name1Facet =
+          searchService.aggregateByValue(
+              aggregateOperation(), List.of(DATASET_ENTITY_NAME), "name_1", thisUrn, 50);
+      assertEquals(
+          name1Facet.keySet(),
+          Set.of("city", "loan_id", "zip"),
+          "name_1 facet must contain leaves only: " + name1Facet);
+
+      // Search matches both leaf and full path (unquoted and quoted) with searchColumns template.
+      OperationContext columnsCtx =
+          pagedSearch()
+              .withSearchFlags(
+                  flags ->
+                      flags
+                          .setFulltext(true)
+                          .setSearchTemplate(
+                              UrnUtils.getUrn("urn:li:searchTemplate:searchColumns")));
+      for (String q : List.of("city", "\"city\"", "address.city", "\"address.city\"")) {
+        assertTrue(datasetSearchUrns(columnsCtx, q).contains(splitUrn), q);
+      }
+
+      // Removing address.city clears the stale leaf from name_1 as well as qualifiedName_1.
+      indexer.processBatch(
+          opContext,
+          Map.of(
+              splitUrn,
+              events(
+                  splitUrn,
+                  new DatasetProperties().setName("colsplit_orders"),
+                  schemaWithFields(schemaField("loan_id", "Top-level loan id")))),
+          false);
+      syncAfterWrite(getBulkProcessor());
+
+      assertFalse(
+          searchService
+              .filter(
+                  opContext,
+                  DATASET_ENTITY_NAME,
+                  QueryUtils.newFilter("name_1", "city"),
+                  null,
+                  0,
+                  50)
+              .getEntities()
+              .stream()
+              .map(SearchEntity::getEntity)
+              .toList()
+              .contains(splitUrn),
+          "Removed column leaf must be cleared from name_1");
+      assertFalse(datasetSearchUrns(columnsCtx, "\"city\"").contains(splitUrn));
+      assertFalse(datasetSearchUrns(columnsCtx, "\"address.city\"").contains(splitUrn));
+      assertTrue(datasetSearchUrns(columnsCtx, "\"loan_id\"").contains(splitUrn));
+    } finally {
+      indexer.processBatch(opContext, Map.of(splitUrn, keyDeletion(splitUrn)), false);
+      syncAfterWrite(getBulkProcessor());
+    }
+  }
+
+  private List<Urn> datasetSearchUrns(OperationContext context, String query) {
+    return searchService
+        .search(context, List.of(DATASET_ENTITY_NAME), query, null, null, 0, 50)
+        .getEntities()
+        .stream()
+        .map(SearchEntity::getEntity)
+        .toList();
+  }
+
+  private static SchemaMetadata schemaWithFields(SchemaField... fields) {
+    return new SchemaMetadata()
+        .setSchemaName("colsearch_schema")
+        .setPlatform(new DataPlatformUrn("hive"))
+        .setVersion(0L)
+        .setHash("")
+        .setPlatformSchema(SchemaMetadata.PlatformSchema.create(new OtherSchema().setRawSchema("")))
+        .setFields(new SchemaFieldArray(Arrays.asList(fields)));
+  }
+
+  private static SchemaField schemaField(String fieldPath, String description) {
+    return new SchemaField()
+        .setFieldPath(fieldPath)
+        .setDescription(description)
+        .setType(
+            new SchemaFieldDataType().setType(SchemaFieldDataType.Type.create(new StringType())))
+        .setNativeDataType("string");
   }
 }

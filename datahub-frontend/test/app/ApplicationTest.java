@@ -129,6 +129,9 @@ public class ApplicationTest extends WithBrowser {
 
   @Override
   protected Application provideApplication() {
+    // Another test in this JVM may have cached the environment before the variables above were
+    // set. Clear the Typesafe Config cache so that they are read.
+    com.typesafe.config.ConfigFactory.invalidateCaches();
     return new GuiceApplicationBuilder()
         .configure("metadataService.port", String.valueOf(actualGmsServerPort))
         .configure("metadataService.host", "localhost")

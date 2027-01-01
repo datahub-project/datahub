@@ -80,7 +80,7 @@ public class SemanticModelMapper {
     if (envelopedInfo != null) {
       final com.linkedin.semanticmodel.SemanticModelInfo pdlInfo =
           new com.linkedin.semanticmodel.SemanticModelInfo(envelopedInfo.getValue().data());
-      result.setInfo(mapSemanticModelInfo(pdlInfo));
+      result.setInfo(mapSemanticModelInfo(context, pdlInfo));
     }
 
     final EnvelopedAspect envelopedUpstreamLineage =
@@ -193,7 +193,7 @@ public class SemanticModelMapper {
     if (envelopedAiContext != null) {
       result.setAiContext(
           AiContextMapper.map(
-              new com.linkedin.common.AiContext(envelopedAiContext.getValue().data())));
+              context, new com.linkedin.common.AiContext(envelopedAiContext.getValue().data())));
     }
 
     final EnvelopedAspect envelopedBrowsePathsV2 =
@@ -212,6 +212,7 @@ public class SemanticModelMapper {
   }
 
   private static SemanticModelInfo mapSemanticModelInfo(
+      @Nullable final QueryContext context,
       final com.linkedin.semanticmodel.SemanticModelInfo pdl) {
     final SemanticModelInfo result = new SemanticModelInfo();
     result.setName(pdl.getName());
@@ -237,7 +238,7 @@ public class SemanticModelMapper {
     if (pdl.hasRelationships() && pdl.getRelationships() != null) {
       result.setRelationships(
           pdl.getRelationships().stream()
-              .map(SemanticModelMapper::mapSemanticModelRelationship)
+              .map(relationship -> mapSemanticModelRelationship(context, relationship))
               .collect(Collectors.toList()));
     }
 
@@ -245,6 +246,7 @@ public class SemanticModelMapper {
   }
 
   private static SemanticModelRelationship mapSemanticModelRelationship(
+      @Nullable final QueryContext context,
       final com.linkedin.semanticmodel.SemanticModelRelationship pdl) {
     final SemanticModelRelationship result = new SemanticModelRelationship();
 
@@ -262,7 +264,7 @@ public class SemanticModelMapper {
     }
 
     if (pdl.hasAiContext() && pdl.getAiContext() != null) {
-      result.setAiContext(AiContextMapper.map(pdl.getAiContext()));
+      result.setAiContext(AiContextMapper.map(context, pdl.getAiContext()));
     }
 
     return result;

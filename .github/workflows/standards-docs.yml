@@ -1,0 +1,43 @@
+name: Standards docs
+
+on:
+  pull_request:
+    paths:
+      - "docs/standards/**"
+      - "docs-website/standards/**"
+      - "docs-website/standards/requirements.txt"
+      - "docs-website/sidebars.js"
+      - ".github/actions/setup-toolchain/**"
+      - ".github/workflows/standards-docs.yml"
+  push:
+    branches:
+      - master
+    paths:
+      - "docs/standards/**"
+      - "docs-website/standards/**"
+      - "docs-website/standards/requirements.txt"
+      - "docs-website/sidebars.js"
+      - ".github/actions/setup-toolchain/**"
+      - ".github/workflows/standards-docs.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-slim
+    steps:
+      - uses: acryldata/sane-checkout-action@186e92cc5948a9c3e1cc7a96eaff9f776f3fc8e3 # v7
+      - name: Set up Python
+        uses: ./.github/actions/setup-toolchain
+        with:
+          java: false
+          gradle: false
+      - name: Test generator
+        run: uv run --with-requirements docs-website/standards/requirements.txt python -m unittest discover -s docs-website/standards -p 'test_*.py'
+      - name: Validate examples and generated content
+        run: uv run --with-requirements docs-website/standards/requirements.txt docs-website/standards/generate.py --check

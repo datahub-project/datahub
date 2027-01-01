@@ -1,27 +1,24 @@
 import { BookmarkSimple } from '@phosphor-icons/react/dist/csr/BookmarkSimple';
 import { FileMagnifyingGlass } from '@phosphor-icons/react/dist/csr/FileMagnifyingGlass';
-import { Layout } from '@phosphor-icons/react/dist/csr/Layout';
 import { Tag } from '@phosphor-icons/react/dist/csr/Tag';
 import { UserCircle } from '@phosphor-icons/react/dist/csr/UserCircle';
 import React, { useContext } from 'react';
 import styled from 'styled-components';
 
 import { EntityCapabilityType } from '@app/entityV2/Entity';
-import { LineageTabContext } from '@app/entityV2/shared/tabs/Lineage/LineageTabContext';
+import ColumnPathsPill from '@app/previewV2/ColumnPathsPill';
 import SearchPill, {
-    PILL_DOWNSTREAM_COLUMN_COUNT,
     PILL_MATCH_COUNT,
     PILL_OWNER_COUNT,
     PILL_TAG_COUNT,
     PILL_TERM_COUNT,
-    PILL_UPSTREAM_COLUMN_COUNT,
 } from '@app/previewV2/SearchPill';
 import { entityHasCapability, getHighlightedTag } from '@app/previewV2/utils';
 import { useMatchedFieldsForList } from '@app/search/context/SearchResultContext';
 import MatchesContext, { PreviewSection } from '@app/sharedV2/MatchesContext';
 import { isRemovedAssociation } from '@app/sharedV2/tags/tags.utils';
 
-import { EntityPath, EntityType, GlobalTags, GlossaryTerms, LineageDirection, Owner } from '@types';
+import { EntityPath, EntityType, GlobalTags, GlossaryTerms, Owner } from '@types';
 
 const PillsContainer = styled.div`
     gap: 5px;
@@ -41,7 +38,6 @@ interface Props {
 }
 
 const Pills = ({ glossaryTerms, tags, owners, entityCapabilities, paths, entityType }: Props) => {
-    const { lineageDirection, isColumnLevelLineage, selectedColumn } = useContext(LineageTabContext);
     const { setExpandedSection, expandedSection } = useContext(MatchesContext);
     const groupedMatches = useMatchedFieldsForList('fieldLabels');
     const showGlossaryTermsBadge = entityHasCapability(entityCapabilities, EntityCapabilityType.GLOSSARY_TERMS);
@@ -107,27 +103,7 @@ const Pills = ({ glossaryTerms, tags, owners, entityCapabilities, paths, entityT
                     onClick={handlePillClick(PreviewSection.MATCHES, groupedMatches)}
                 />
             )}
-            {/* only show the column paths pill on datasets who actually have columns to show */}
-            {paths &&
-                paths.length > 0 &&
-                entityType === EntityType.Dataset &&
-                isColumnLevelLineage &&
-                selectedColumn && (
-                    <SearchPill
-                        data-testid="show-column-path-button"
-                        icon={<Layout />}
-                        count={paths.length || 0}
-                        enabled={!!paths.length}
-                        active={expandedSection === PreviewSection.COLUMN_PATHS}
-                        label=""
-                        countLabelKey={
-                            lineageDirection === LineageDirection.Downstream
-                                ? PILL_DOWNSTREAM_COLUMN_COUNT
-                                : PILL_UPSTREAM_COLUMN_COUNT
-                        }
-                        onClick={handlePillClick(PreviewSection.COLUMN_PATHS, paths)}
-                    />
-                )}
+            <ColumnPathsPill paths={paths} entityType={entityType} />
         </PillsContainer>
     );
 };

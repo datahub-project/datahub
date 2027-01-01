@@ -36,6 +36,15 @@ public class SystemMetadataUtilsTest {
   }
 
   @Test
+  public void testRunIdOfIgnoresTheDefaultRunId() {
+    assertEquals(
+        SystemMetadataUtils.runIdOf(new SystemMetadata().setRunId("load-run")), "load-run");
+    assertNull(SystemMetadataUtils.runIdOf(new SystemMetadata().setRunId(DEFAULT_RUN_ID)));
+    assertNull(SystemMetadataUtils.runIdOf(new SystemMetadata()));
+    assertNull(SystemMetadataUtils.runIdOf(null));
+  }
+
+  @Test
   public void testGenerateSystemMetadataIfEmpty() {
     // Test with null input
     SystemMetadata nullMetadata = SystemMetadataUtils.generateSystemMetadataIfEmpty(null);

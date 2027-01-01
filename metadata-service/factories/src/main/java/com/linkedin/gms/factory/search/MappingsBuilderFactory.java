@@ -81,9 +81,12 @@ public class MappingsBuilderFactory {
     List<V3MappingContributor> contributors =
         new ArrayList<>(mappingContributors == null ? List.of() : mappingContributors);
     contributors.add(new DocumentV3EmbeddingMappingContributor(semanticConfig, v3Client));
+    boolean businessAttributeExpansionEnabled =
+        isV3BusinessAttributeExpansionEnabled(configProvider);
     log.info(
-        "Creating MultiEntityMappingsBuilder bean (engineType={}; document V3 embeddings when semanticSearch is on)",
-        v3Client.getEngineType());
+        "Creating MultiEntityMappingsBuilder bean (engineType={}; businessAttributeExpansionEnabled={}; document V3 embeddings when semanticSearch is on)",
+        v3Client.getEngineType(),
+        businessAttributeExpansionEnabled);
     try {
       // V3 documents carry hashed ids. Recording the running scheme on every V3 index at creation
       // lets the incremental upgrade detect a later hasher change and rebuild the index.
@@ -92,7 +95,11 @@ public class MappingsBuilderFactory {
       // mapping diff and a reindex on every system update.
       return new DocumentIdSchemeStampingMappingsBuilder(
           new MultiEntityMappingsBuilder(
-              entityIndexConfig, v3Client, keywordMaxLength, contributors),
+              entityIndexConfig,
+              v3Client,
+              keywordMaxLength,
+              contributors,
+              businessAttributeExpansionEnabled),
           v3DocumentIdScheme);
     } catch (IOException e) {
       log.error("Failed to initialize MultiEntityMappingsBuilder", e);
@@ -173,5 +180,18 @@ public class MappingsBuilderFactory {
 
   private static int resolveKeywordMaxLength(@Nonnull ConfigurationProvider configProvider) {
     return configProvider.getStructuredProperties().getKeywordMaxLength();
+  }
+
+  private static boolean isV3BusinessAttributeExpansionEnabled(
+      @Nullable ConfigurationProvider configProvider) {
+    return configProvider != null
+        && configProvider.getElasticSearch() != null
+        && configProvider.getElasticSearch().getSearch() != null
+        && configProvider.getElasticSearch().getSearch().getV3() != null
+        && configProvider
+            .getElasticSearch()
+            .getSearch()
+            .getV3()
+            .isBusinessAttributeExpansionEnabled();
   }
 }

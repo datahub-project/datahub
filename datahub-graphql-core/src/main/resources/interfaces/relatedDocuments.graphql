@@ -24,4 +24,6 @@ extend type MLFeatureTable implements HasRelatedDocuments
 extend type MLModel implements HasRelatedDocuments
 extend type MLModelGroup implements HasRelatedDocuments
 extend type MLPrimaryKey implements HasRelatedDocuments
+extend type Metric implements HasRelatedDocuments
 extend type SchemaFieldEntity implements HasRelatedDocuments
+extend type SemanticModel implements HasRelatedDocuments

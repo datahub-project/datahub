@@ -1,6 +1,7 @@
 package com.linkedin.metadata.models.annotation;
 
 import com.linkedin.metadata.models.ModelValidationException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -32,5 +33,19 @@ public class UrnValidationAnnotation {
     final List<String> entityTypes = AnnotationUtils.getFieldList(map, "entityTypes", String.class);
 
     return new UrnValidationAnnotation(exist.orElse(true), strict.orElse(true), entityTypes);
+  }
+
+  /**
+   * Returns a copy that also accepts {@code entityType}. An empty list already accepts every type
+   * and is kept, as is a list that already names {@code entityType}; both return this annotation.
+   */
+  @Nonnull
+  public UrnValidationAnnotation withAdditionalEntityType(@Nonnull final String entityType) {
+    if (entityTypes == null || entityTypes.isEmpty() || entityTypes.contains(entityType)) {
+      return this;
+    }
+    List<String> updated = new ArrayList<>(entityTypes);
+    updated.add(entityType);
+    return new UrnValidationAnnotation(exist, strict, List.copyOf(updated));
   }
 }

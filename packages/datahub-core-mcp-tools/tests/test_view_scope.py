@@ -190,6 +190,15 @@ def test_failed_check_fails_the_call() -> None:
             get_entities([TABLE], fields=["relatedDocuments"])
 
 
+def test_a_malformed_check_response_fails_the_call() -> None:
+    # Read as "no matches", it would silently drop every document.
+    backend = ViewBackend(inside=[IN_VIEW])
+    backend.search_entities = lambda variables: {"total": 0}  # type: ignore[method-assign]
+    with _scoped(backend, CustomView(VIEW)):
+        with pytest.raises(ToolError, match="no result list"):
+            documents_outside_view([IN_VIEW])
+
+
 def test_get_entities_keeps_a_tables_documents_outside_the_view_out() -> None:
     backend = _table_backend([IN_VIEW], [_related(IN_VIEW), _related(OUT_OF_VIEW)])
     with _scoped(backend, CustomView(VIEW)):

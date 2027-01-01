@@ -30,6 +30,7 @@
             },
             "externalUrl": "https://console.cloud.google.com/storage/browser/_details/my-test-bucket/folder_a/folder_aa/folder_aaa/no_extension/small",
             "name": "small",
+            "qualifiedName": "my-test-bucket/folder_a/folder_aa/folder_aaa/no_extension/small",
             "description": "",
             "tags": []
         }

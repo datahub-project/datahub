@@ -16,6 +16,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertThrows;
@@ -85,6 +86,11 @@ import com.linkedin.policy.DataHubActorFilter;
 import com.linkedin.policy.DataHubPolicyInfo;
 import com.linkedin.policy.PolicyMatchCondition;
 import com.linkedin.search.template.HighlightFieldOverrides;
+import com.linkedin.search.template.RankingNormalization;
+import com.linkedin.search.template.RankingNormalizationType;
+import com.linkedin.search.template.RankingSignal;
+import com.linkedin.search.template.RankingSignalArray;
+import com.linkedin.search.template.RankingSignalKind;
 import com.linkedin.search.template.SearchFieldBoost;
 import com.linkedin.search.template.SearchFieldBoostArray;
 import com.linkedin.search.template.SearchFieldOverrides;
@@ -93,6 +99,7 @@ import com.linkedin.search.template.SearchTemplateBoostArray;
 import com.linkedin.search.template.SearchTemplateComponentMode;
 import com.linkedin.search.template.SearchTemplateProperties;
 import com.linkedin.search.template.SearchTemplateRanking;
+import com.linkedin.search.template.SearchTemplateRankingRescore;
 import com.linkedin.search.template.SearchTemplateSearchType;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
@@ -109,6 +116,8 @@ import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import org.mockito.ArgumentCaptor;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
@@ -120,6 +129,7 @@ import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.search.SearchHit;
 import org.opensearch.search.aggregations.bucket.terms.TermsAggregationBuilder;
 import org.opensearch.search.builder.SearchSourceBuilder;
+import org.opensearch.search.rescore.QueryRescorerBuilder;
 import org.opensearch.search.sort.FieldSortBuilder;
 import org.opensearch.search.sort.ScoreSortBuilder;
 import org.testng.annotations.Test;
@@ -199,6 +209,328 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             .query()
             .toString();
     assertEquals(occurrences(visible, "\"removed\""), 1);
+  }
+
+  /**
+   * A child of a ranked parent inherits its engine stage, and its own sort replaces it, as a caller
+   * sort does: the engines reject any sort but the score beside a rescore. A sort by the score
+   * alone keeps relevance order, so it keeps the engine stage, as a caller's does. Without a sort
+   * the child's request carries the rescorer.
+   */
+  @Test
+  public void testOwnSortReplacesAnInheritedEngineStage() {
+    SearchTemplateFixtures.readShipped().forEach(this::store);
+    SearchTemplateProperties ranked =
+        SearchTemplateFixtures.readShipped().get(SEARCH_TEMPLATE_FULLTEXT_URN);
+    ranked.setCapabilities(new StringArray(SearchTemplateCapabilities.RANKING_RESCORE));
+    ranked.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(
+                new SearchTemplateRankingRescore()
+                    .setSignals(
+                        new RankingSignalArray(
+                            List.of(
+                                new RankingSignal()
+                                    .setName("nameMatch")
+                                    .setKind(RankingSignalKind.NAME_MATCH)
+                                    .setBoost(1.0)
+                                    .setNormalization(
+                                        new RankingNormalization()
+                                            .setType(RankingNormalizationType.BOOLEAN)
+                                            .setTrueValue(2.0)
+                                            .setFalseValue(1.0)))))));
+    store(SEARCH_TEMPLATE_FULLTEXT_URN, ranked);
+    String sortedUrn = "urn:li:searchTemplate:sortedChild";
+    String rankedUrn = "urn:li:searchTemplate:rankedChild";
+    SearchTemplateProperties sorted = parentOf("Sorted", SEARCH_TEMPLATE_FULLTEXT_URN);
+    sorted.setSort("[{ \"urn\": { \"order\": \"asc\" } }]");
+    store(sortedUrn, sorted);
+    store(rankedUrn, parentOf("Ranked", SEARCH_TEMPLATE_FULLTEXT_URN));
+    String scoreSortedUrn = "urn:li:searchTemplate:scoreSortedChild";
+    SearchTemplateProperties scoreSorted = parentOf("Score sorted", SEARCH_TEMPLATE_FULLTEXT_URN);
+    scoreSorted.setSort("[{ \"_score\": \"desc\" }]");
+    store(scoreSortedUrn, scoreSorted);
+    ElasticSearchConfiguration elastic = v3Config();
+    useRuntime(
+        new SearchTemplateCoordinator(
+            elastic,
+            null,
+            loader,
+            ForkJoinPool.commonPool(),
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none()));
+    Map<String, SearchRequest> requests = new HashMap<>();
+    for (String urn : List.of(sortedUrn, rankedUrn, scoreSortedUrn)) {
+      OperationContext searching =
+          opContext.withSearchFlags(
+              flags -> flags.setFulltext(true).setSearchTemplate(UrnUtils.getUrn(urn)));
+      requests.put(
+          urn,
+          SearchRequestHandler.getBuilder(
+                  searching,
+                  TestEntitySpecBuilder.getSpec(),
+                  elastic,
+                  null,
+                  QueryFilterRewriteChain.EMPTY,
+                  TEST_SEARCH_SERVICE_CONFIG)
+              .getSearchRequest(searching, "customer orders", null, null, 0, 10, List.of()));
+    }
+    SearchRequest sortedRequest = requests.get(sortedUrn);
+    assertTrue(
+        sortedRequest.source().rescores() == null || sortedRequest.source().rescores().isEmpty());
+    assertTrue(
+        sortedRequest.source().sorts().stream()
+            .anyMatch(
+                sort ->
+                    sort instanceof FieldSortBuilder field && "urn".equals(field.getFieldName())));
+    SearchRequest rankedRequest = requests.get(rankedUrn);
+    assertEquals(rankedRequest.source().rescores().size(), 1);
+    assertEquals(rankedRequest.source().sorts().size(), 1);
+    assertTrue(rankedRequest.source().sorts().get(0) instanceof ScoreSortBuilder);
+    SearchRequest scoreSortedRequest = requests.get(scoreSortedUrn);
+    assertEquals(scoreSortedRequest.source().rescores().size(), 1);
+    assertEquals(scoreSortedRequest.source().sorts().size(), 1);
+    assertTrue(scoreSortedRequest.source().sorts().get(0) instanceof ScoreSortBuilder);
+  }
+
+  /**
+   * The engine stage counts toward the leaf limit only on a request that attaches it. Under a limit
+   * the query alone fits and the query with the engine stage does not, a caller-sorted search and a
+   * count run, and a search in relevance order fails.
+   */
+  @Test
+  public void testEngineStageCountsTowardTheLeafLimitOnlyWhereItIsAttached() {
+    SearchTemplateProperties ranked = body("Fulltext", "{ \"match_all\": {} }", null);
+    ranked.setCapabilities(new StringArray(SearchTemplateCapabilities.RANKING_RESCORE));
+    ranked.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(
+                new SearchTemplateRankingRescore()
+                    .setSignals(
+                        new RankingSignalArray(
+                            List.of(flag("hasOwners"), flag("hasDomain"), flag("deprecated"))))));
+    store(SEARCH_TEMPLATE_FULLTEXT_URN, ranked);
+    ElasticSearchConfiguration elastic = v3Config();
+    useRuntime(coordinator(elastic));
+    SearchRequest unlimited = pageRequest(elastic, "orders", null, 0, 10, List.of());
+    int engineStageLeaves =
+        SearchTemplateJson.countLeaves(
+            ((QueryRescorerBuilder) unlimited.source().rescores().get(0))
+                .getRescoreQuery()
+                .toString());
+
+    // The match_all body is one leaf, fewer than the engine stage adds
+    templates.setMaxLeafClauses(engineStageLeaves);
+    ElasticSearchConfiguration limited = v3Config();
+    useRuntime(coordinator(limited));
+    SearchRequest sorted =
+        pageRequest(
+            limited,
+            "orders",
+            List.of(new SortCriterion().setField("urn").setOrder(SortOrder.ASCENDING)),
+            0,
+            10,
+            List.of());
+    assertTrue(sorted.source().rescores() == null || sorted.source().rescores().isEmpty());
+    SearchRequest count = pageRequest(limited, "orders", null, 0, 0, List.of());
+    assertTrue(count.source().rescores() == null || count.source().rescores().isEmpty());
+    assertThrows(
+        SearchTemplateException.class,
+        () -> pageRequest(limited, "orders", null, 0, 10, List.of()));
+  }
+
+  /** A raw rescore, like the engine stage, counts toward the leaf limit only where it is sent. */
+  @Test
+  public void testRawRescoreCountsTowardTheLeafLimitOnlyWhereItIsAttached() {
+    SearchTemplateProperties rescored = body("Fulltext", "{ \"match_all\": {} }", null);
+    rescored.setRescore(
+        "{ \"window_size\": 10, \"query\": { \"rescore_query\": { \"bool\": { \"should\": ["
+            + " { \"term\": { \"a\": \"1\" } }, { \"term\": { \"b\": \"2\" } },"
+            + " { \"term\": { \"c\": \"3\" } } ] } } } }");
+    store(SEARCH_TEMPLATE_FULLTEXT_URN, rescored);
+    // The match_all body is one leaf; the rescore adds three
+    templates.setMaxLeafClauses(2);
+    ElasticSearchConfiguration limited = v3Config();
+    useRuntime(coordinator(limited));
+
+    SearchRequest sorted =
+        pageRequest(
+            limited,
+            "orders",
+            List.of(new SortCriterion().setField("urn").setOrder(SortOrder.ASCENDING)),
+            0,
+            10,
+            List.of());
+    assertTrue(sorted.source().rescores() == null || sorted.source().rescores().isEmpty());
+    SearchRequest count = pageRequest(limited, "orders", null, 0, 0, List.of());
+    assertTrue(count.source().rescores() == null || count.source().rescores().isEmpty());
+    assertThrows(
+        SearchTemplateException.class,
+        () -> pageRequest(limited, "orders", null, 0, 10, List.of()));
+  }
+
+  /**
+   * A rescored request's preference names the search, not the page: every page, sort and facet
+   * choice of one search reaches the same shard copies, so ties keep one order across its pages,
+   * while another query or another search context spreads across the copies.
+   */
+  @Test
+  public void testRescorePreferenceFollowsTheSearchAndNotThePage() {
+    SearchTemplateProperties rescored = body("Fulltext", "{ \"match_all\": {} }", null);
+    rescored.setRescore(
+        "{ \"window_size\": 10, \"query\": { \"rescore_query\": { \"match_all\": {} }, \"query_weight\": 1.0, \"rescore_query_weight\": 1.0 } }");
+    store(SEARCH_TEMPLATE_FULLTEXT_URN, rescored);
+    ElasticSearchConfiguration elastic = v3Config();
+    useRuntime(coordinator(elastic));
+    String first = pageRequest(elastic, "customer orders", null, 0, 10, List.of()).preference();
+    assertNotNull(first);
+    assertFalse(first.startsWith("_"));
+    assertEquals(
+        pageRequest(elastic, "customer orders", null, 10, 10, List.of("platform")).preference(),
+        first);
+    assertEquals(
+        pageRequest(
+                elastic,
+                "customer orders",
+                List.of(new SortCriterion().setField("_score").setOrder(SortOrder.DESCENDING)),
+                20,
+                5,
+                List.of())
+            .preference(),
+        first);
+    assertNotEquals(
+        pageRequest(elastic, "customer invoices", null, 0, 10, List.of()).preference(), first);
+
+    OperationContext otherContext = opContext.withSearchFlags(flags -> flags.setMaxAggValues(5));
+    assertNotEquals(otherContext.getSearchContextId(), opContext.getSearchContextId());
+    String other =
+        SearchRequestHandler.getBuilder(
+                otherContext,
+                TestEntitySpecBuilder.getSpec(),
+                elastic,
+                null,
+                QueryFilterRewriteChain.EMPTY,
+                TEST_SEARCH_SERVICE_CONFIG)
+            .getSearchRequest(otherContext, "customer orders", null, null, 0, 10, List.of())
+            .preference();
+    assertNotEquals(other, first);
+  }
+
+  /**
+   * Only a request that attaches a rescore names a preference: a scroll, a scroll over a point in
+   * time, and a count attach none, so they keep adaptive replica selection. Another filter is
+   * another search, so it spreads across the copies.
+   */
+  @Test
+  public void testRescorePreferenceOnlyOnARescoredSearchAndFollowsTheFilter() {
+    SearchTemplateProperties rescored = body("Fulltext", "{ \"match_all\": {} }", null);
+    rescored.setRescore(
+        "{ \"window_size\": 10, \"query\": { \"rescore_query\": { \"match_all\": {} }, \"query_weight\": 1.0, \"rescore_query_weight\": 1.0 } }");
+    store(SEARCH_TEMPLATE_FULLTEXT_URN, rescored);
+    ElasticSearchConfiguration elastic = v3Config();
+    useRuntime(coordinator(elastic));
+    SearchRequestHandler handler =
+        SearchRequestHandler.getBuilder(
+            opContext,
+            TestEntitySpecBuilder.getSpec(),
+            elastic,
+            null,
+            QueryFilterRewriteChain.EMPTY,
+            TEST_SEARCH_SERVICE_CONFIG);
+
+    SearchRequest scroll =
+        handler.getSearchRequest(
+            opContext, "customer orders", null, null, null, null, null, 10, List.of());
+    assertTrue(scroll.source().rescores() == null || scroll.source().rescores().isEmpty());
+    assertNull(scroll.preference());
+    SearchRequest pit =
+        handler.getSearchRequest(
+            opContext, "customer orders", null, null, null, "pit-id", "5m", 10, List.of());
+    assertNotNull(pit.source().pointInTimeBuilder());
+    assertNull(pit.preference());
+    assertNull(pageRequest(elastic, "customer orders", null, 0, 0, List.of()).preference());
+
+    String unfiltered =
+        pageRequest(elastic, "customer orders", null, 0, 10, List.of()).preference();
+    String first =
+        handler
+            .getSearchRequest(
+                opContext,
+                "customer orders",
+                urnFilter("urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)"),
+                null,
+                0,
+                10,
+                List.of())
+            .preference();
+    String second =
+        handler
+            .getSearchRequest(
+                opContext,
+                "customer orders",
+                urnFilter("urn:li:dataset:(urn:li:dataPlatform:hive,invoices,PROD)"),
+                null,
+                0,
+                10,
+                List.of())
+            .preference();
+    assertNotNull(first);
+    assertNotEquals(first, unfiltered);
+    assertNotEquals(first, second);
+  }
+
+  @Nonnull
+  private static Filter urnFilter(@Nonnull String urn) {
+    return new Filter()
+        .setOr(
+            new ConjunctiveCriterionArray(
+                CriterionUtils.buildConjunctiveCriterion(
+                    CriterionUtils.buildCriterion("urn", Condition.EQUAL, urn))));
+  }
+
+  @Nonnull
+  private SearchTemplateCoordinator coordinator(@Nonnull ElasticSearchConfiguration elastic) {
+    return new SearchTemplateCoordinator(
+        elastic,
+        null,
+        loader,
+        ForkJoinPool.commonPool(),
+        SearchTemplateComponentRegistry.empty(),
+        SearchTemplateGates.none());
+  }
+
+  /** One page of a fulltext search through the template handler. */
+  @Nonnull
+  private SearchRequest pageRequest(
+      @Nonnull ElasticSearchConfiguration elastic,
+      @Nonnull String query,
+      @Nullable List<SortCriterion> sort,
+      int from,
+      int size,
+      @Nonnull List<String> facets) {
+    return SearchRequestHandler.getBuilder(
+            opContext,
+            TestEntitySpecBuilder.getSpec(),
+            elastic,
+            null,
+            QueryFilterRewriteChain.EMPTY,
+            TEST_SEARCH_SERVICE_CONFIG)
+        .getSearchRequest(opContext, query, null, sort, from, size, facets);
+  }
+
+  /** A {@code FIELD_BOOLEAN} engine-stage signal on {@code field}. */
+  @Nonnull
+  private static RankingSignal flag(@Nonnull String field) {
+    return new RankingSignal()
+        .setName(field)
+        .setKind(RankingSignalKind.FIELD_BOOLEAN)
+        .setField(field)
+        .setBoost(1.0)
+        .setNormalization(
+            new RankingNormalization()
+                .setType(RankingNormalizationType.BOOLEAN)
+                .setTrueValue(2.0)
+                .setFalseValue(1.0));
   }
 
   @Test
@@ -298,17 +630,21 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
                 10,
                 List.of());
     assertFalse(scoreSort.source().rescores().isEmpty());
-    assertEquals(rescoredRequest.source().sorts().size(), 2);
+    assertEquals(scoreSort.source().sorts().size(), 1);
+    assertTrue(scoreSort.source().sorts().get(0) instanceof ScoreSortBuilder);
+    assertEquals(
+        ((ScoreSortBuilder) scoreSort.source().sorts().get(0)).order(),
+        org.opensearch.search.sort.SortOrder.DESC);
+    assertNotNull(scoreSort.preference());
+    // The engines reject any sort beside a rescore except _score alone, so no urn tie-break. A
+    // preference per search keeps tied scores in one order across its pages instead.
+    assertEquals(rescoredRequest.source().sorts().size(), 1);
     assertTrue(rescoredRequest.source().sorts().get(0) instanceof ScoreSortBuilder);
     assertEquals(
         ((ScoreSortBuilder) rescoredRequest.source().sorts().get(0)).order(),
         org.opensearch.search.sort.SortOrder.DESC);
-    assertTrue(rescoredRequest.source().sorts().get(1) instanceof FieldSortBuilder);
-    assertEquals(
-        ((FieldSortBuilder) rescoredRequest.source().sorts().get(1)).getFieldName(), "urn");
-    assertEquals(
-        ((FieldSortBuilder) rescoredRequest.source().sorts().get(1)).order(),
-        org.opensearch.search.sort.SortOrder.ASC);
+    assertNotNull(rescoredRequest.preference());
+    assertFalse(rescoredRequest.preference().startsWith("_"));
     SearchRequest countOnly =
         SearchRequestHandler.getBuilder(
                 searching,
@@ -1404,7 +1740,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             List.of(),
             Map.of(),
             null,
-            List.of());
+            List.of(),
+            null);
     SearchSourceBuilder source = new SearchSourceBuilder();
     SearchFlags flags = new SearchFlags().setSkipHighlighting(true).setSkipAggregates(true);
     applier.apply(opContext, source, flags, null, List.of(), template, false, 10, "orders");
@@ -1511,7 +1848,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
               List.of(),
               identitySources(fields),
               null,
-              List.of());
+              List.of(),
+              null);
       List<MatchedField> matched = matched(template, hit);
       assertEquals(
           matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
@@ -1606,9 +1944,10 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
     template.setComponent(component);
     store(SEARCH_TEMPLATE_FULLTEXT_URN, template);
 
-    assertTrue(v3Config().getSearch().getV3().isDeferMatchedFieldSource());
+    ElasticSearchConfiguration deferred = v3Config();
+    deferred.getSearch().getV3().setDeferMatchedFieldSource(true);
 
-    TemplateSearch widened = templateSearch(v3Config());
+    TemplateSearch widened = templateSearch(deferred);
     assertEquals(widened.requests().size(), 2, widened.requests().toString());
     SearchRequest window = widened.requests().get(0);
     SearchRequest late = widened.requests().get(1);
@@ -1632,7 +1971,7 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
     component.setConfig(new StringMap(Map.of("window", "0")));
     store(SEARCH_TEMPLATE_FULLTEXT_URN, template);
     expire();
-    TemplateSearch pageSized = templateSearch(v3Config());
+    TemplateSearch pageSized = templateSearch(deferred);
     assertEquals(pageSized.requests().size(), 1, pageSized.requests().toString());
     assertTrue(includes(pageSized.requests().get(0)).contains("name"));
     assertFalse(pageSized.names().isEmpty());
@@ -1757,7 +2096,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
         List.of("description"),
         sources,
         null,
-        List.of());
+        List.of(),
+        null);
   }
 
   /** A search response of {@code source, id} pairs in {@code index}. */
@@ -1950,7 +2290,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
                 List.of(),
                 sources,
                 null,
-                List.of()),
+                List.of(),
+                null),
             hit);
     assertEquals(
         matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
@@ -1983,7 +2324,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
                 List.of(),
                 sources,
                 null,
-                List.of()),
+                List.of(),
+                null),
             hit);
     assertEquals(
         matched.stream().map(MatchedField::getName).collect(Collectors.toList()), List.of("other"));
@@ -2016,7 +2358,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
                 List.of(),
                 sources,
                 null,
-                List.of()),
+                List.of(),
+                null),
             hit);
     assertEquals(
         matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
@@ -2051,7 +2394,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
                 List.of(),
                 sources,
                 null,
-                List.of()),
+                List.of(),
+                null),
             hit);
     assertEquals(
         matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
@@ -2085,7 +2429,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
                 List.of(),
                 sources,
                 null,
-                List.of()),
+                List.of(),
+                null),
             hit);
     assertEquals(
         matched.stream().map(MatchedField::getName).collect(Collectors.toList()), List.of("name"));
@@ -2158,7 +2503,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
                 List.of(),
                 sources,
                 null,
-                List.of()),
+                List.of(),
+                null),
             hit);
     assertEquals(
         matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
@@ -2191,7 +2537,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
                 List.of(),
                 sources,
                 null,
-                List.of()),
+                List.of(),
+                null),
             hit);
     assertTrue(matched.isEmpty(), matched.toString());
   }
@@ -2476,7 +2823,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
         List.of(),
         identitySources(queriedFields),
         null,
-        List.of());
+        List.of(),
+        null);
   }
 
   private static RenderedSearchTemplate queriedNameTemplate(String query) {
@@ -2495,7 +2843,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
         List.of(),
         identitySources(List.of("name")),
         null,
-        List.of());
+        List.of(),
+        null);
   }
 
   private static RenderedSearchTemplate synonymTemplate(String query, List<String> synonyms) {
@@ -2515,7 +2864,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
         List.of(),
         identitySources(fields),
         null,
-        synonyms);
+        synonyms,
+        null);
   }
 
   private static Map<String, List<String>> identitySources(List<String> fields) {

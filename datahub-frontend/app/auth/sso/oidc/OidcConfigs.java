@@ -4,6 +4,11 @@ import static auth.AuthUtils.*;
 import static auth.ConfigUtil.*;
 
 import auth.sso.SsoConfigs;
+import com.datahub.authentication.oidc.OidcClientAuthentication;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
@@ -58,6 +63,15 @@ public class OidcConfigs extends SsoConfigs {
   public static final String OIDC_DISABLE_PKCE = "auth.oidc.disablePkce";
   public static final String OIDC_REQUIRED_GROUPS_CONFIG_PATH = "auth.oidc.requiredGroups";
 
+  public static final String OIDC_PRIVATE_KEY_CONFIG_PATH = "auth.oidc.privateKey";
+  public static final String OIDC_PRIVATE_KEY_PATH_CONFIG_PATH = "auth.oidc.privateKeyPath";
+  public static final String OIDC_PRIVATE_KEY_ID_CONFIG_PATH = "auth.oidc.privateKeyId";
+  public static final String OIDC_PRIVATE_KEY_JWS_ALGORITHM_CONFIG_PATH =
+      "auth.oidc.privateKeyJwsAlgorithm";
+  public static final String OIDC_PRIVATE_KEY_JWT_AUDIENCE_CONFIG_PATH =
+      "auth.oidc.privateKeyJwtAudience";
+  public static final String OIDC_CERTIFICATE_PATH_CONFIG_PATH = "auth.oidc.certificatePath";
+
   /** Default values */
   private static final String DEFAULT_OIDC_USERNAME_CLAIM = "email";
 
@@ -103,6 +117,13 @@ public class OidcConfigs extends SsoConfigs {
   private final Optional<String> accessDeniedRedirectUrl;
   private final Optional<String> accessDeniedMessage;
   private final boolean disablePkce;
+  private final Optional<String> privateKey;
+  private final Optional<String> privateKeyPath;
+  private final Optional<String> privateKeyId;
+  private final Optional<String> privateKeyJwsAlgorithm;
+  private final Optional<String> privateKeyJwtAudience;
+  private final Optional<String> certificate;
+  private final Optional<String> certificatePath;
 
   /* Group Access Control */
   private final Set<String> requiredGroups;
@@ -136,6 +157,13 @@ public class OidcConfigs extends SsoConfigs {
     this.accessDeniedRedirectUrl = builder.accessDeniedRedirectUrl;
     this.accessDeniedMessage = builder.accessDeniedMessage;
     this.disablePkce = builder.disablePkce;
+    this.privateKey = builder.privateKey;
+    this.privateKeyPath = builder.privateKeyPath;
+    this.privateKeyId = builder.privateKeyId;
+    this.privateKeyJwsAlgorithm = builder.privateKeyJwsAlgorithm;
+    this.privateKeyJwtAudience = builder.privateKeyJwtAudience;
+    this.certificate = builder.certificate;
+    this.certificatePath = builder.certificatePath;
     this.requiredGroups = builder.requiredGroups;
   }
 
@@ -145,6 +173,18 @@ public class OidcConfigs extends SsoConfigs {
 
   public String getHttpRetryDelay() {
     return httpRetryDelay;
+  }
+
+  /**
+   * True when the private_key_jwt assertion's aud is the IdP issuer (Auth0), not its token
+   * endpoint.
+   */
+  public boolean privateKeyJwtAudienceIsIssuer() {
+    return OidcClientAuthentication.audienceIsIssuer(privateKeyJwtAudience.orElse(null));
+  }
+
+  public boolean usesPrivateKeyJwt() {
+    return OidcClientAuthentication.usesPrivateKeyJwt(clientAuthenticationMethod);
   }
 
   public static class Builder extends SsoConfigs.Builder<Builder> {
@@ -178,6 +218,13 @@ public class OidcConfigs extends SsoConfigs {
     private Optional<String> accessDeniedRedirectUrl = Optional.empty();
     private Optional<String> accessDeniedMessage = Optional.empty();
     private boolean disablePkce = false;
+    private Optional<String> privateKey = Optional.empty();
+    private Optional<String> privateKeyPath = Optional.empty();
+    private Optional<String> privateKeyId = Optional.empty();
+    private Optional<String> privateKeyJwsAlgorithm = Optional.empty();
+    private Optional<String> privateKeyJwtAudience = Optional.empty();
+    private Optional<String> certificate = Optional.empty();
+    private Optional<String> certificatePath = Optional.empty();
     private Set<String> requiredGroups = Collections.emptySet();
 
     private static Set<String> parseRequiredGroupsFromConfig(
@@ -223,6 +270,43 @@ public class OidcConfigs extends SsoConfigs {
       }
     }
 
+    // Seeded in both the static and the dynamic path, so SSO settings stored in DataHub can use the
+    // env key.
+    private void seedPrivateKeyJwtFromConfig(final com.typesafe.config.Config configs) {
+      privateKey = nonBlank(getOptional(configs, OIDC_PRIVATE_KEY_CONFIG_PATH));
+      privateKeyPath = nonBlank(getOptional(configs, OIDC_PRIVATE_KEY_PATH_CONFIG_PATH));
+      if (privateKey.isEmpty()) {
+        privateKey = readFile(privateKeyPath);
+      }
+      privateKeyId = nonBlank(getOptional(configs, OIDC_PRIVATE_KEY_ID_CONFIG_PATH));
+      privateKeyJwsAlgorithm =
+          nonBlank(getOptional(configs, OIDC_PRIVATE_KEY_JWS_ALGORITHM_CONFIG_PATH));
+      privateKeyJwtAudience =
+          nonBlank(getOptional(configs, OIDC_PRIVATE_KEY_JWT_AUDIENCE_CONFIG_PATH));
+      certificatePath = nonBlank(getOptional(configs, OIDC_CERTIFICATE_PATH_CONFIG_PATH));
+      certificate = readFile(certificatePath);
+    }
+
+    /**
+     * Reads a key or certificate file's contents into the configs, so a rotated file makes them
+     * differ and the next SSO settings refresh rebuilds the provider. An unreadable file is left to
+     * {@link PrivateKeyJwtAuthConfig}, which reports the path.
+     */
+    private static Optional<String> readFile(final Optional<String> path) {
+      if (path.isEmpty()) {
+        return Optional.empty();
+      }
+      try {
+        return nonBlank(Optional.of(Files.readString(Path.of(path.get()), StandardCharsets.UTF_8)));
+      } catch (IOException | RuntimeException e) {
+        return Optional.empty();
+      }
+    }
+
+    private boolean usesPrivateKeyJwt() {
+      return OidcClientAuthentication.usesPrivateKeyJwt(clientAuthenticationMethod);
+    }
+
     /**
      * Collapses a blank value to {@link Optional#empty()} so downstream consumers never see a
      * present-but-empty setting. Without this, a cleared access-denied URL reaches {@link
@@ -235,7 +319,15 @@ public class OidcConfigs extends SsoConfigs {
     public Builder from(final com.typesafe.config.Config configs) {
       super.from(configs);
       clientId = getRequired(configs, OIDC_CLIENT_ID_CONFIG_PATH);
-      clientSecret = getRequired(configs, OIDC_CLIENT_SECRET_CONFIG_PATH);
+      clientAuthenticationMethod =
+          getOptional(
+              configs,
+              OIDC_CLIENT_AUTHENTICATION_METHOD_CONFIG_PATH,
+              DEFAULT_OIDC_CLIENT_AUTHENTICATION_METHOD);
+      clientSecret =
+          usesPrivateKeyJwt()
+              ? getOptional(configs, OIDC_CLIENT_SECRET_CONFIG_PATH).orElse(null)
+              : getRequired(configs, OIDC_CLIENT_SECRET_CONFIG_PATH);
       discoveryUri = getRequired(configs, OIDC_DISCOVERY_URI_CONFIG_PATH);
       userNameClaim =
           getOptional(configs, OIDC_USERNAME_CLAIM_CONFIG_PATH, DEFAULT_OIDC_USERNAME_CLAIM);
@@ -244,11 +336,6 @@ public class OidcConfigs extends SsoConfigs {
               configs, OIDC_USERNAME_CLAIM_REGEX_CONFIG_PATH, DEFAULT_OIDC_USERNAME_CLAIM_REGEX);
       scope = getOptional(configs, OIDC_SCOPE_CONFIG_PATH, DEFAULT_OIDC_SCOPE);
       clientName = getOptional(configs, OIDC_CLIENT_NAME_CONFIG_PATH, DEFAULT_OIDC_CLIENT_NAME);
-      clientAuthenticationMethod =
-          getOptional(
-              configs,
-              OIDC_CLIENT_AUTHENTICATION_METHOD_CONFIG_PATH,
-              DEFAULT_OIDC_CLIENT_AUTHENTICATION_METHOD);
       jitProvisioningEnabled =
           Boolean.parseBoolean(
               getOptional(
@@ -287,6 +374,7 @@ public class OidcConfigs extends SsoConfigs {
         disablePkce = configs.getBoolean(OIDC_DISABLE_PKCE);
       }
       seedAccessControlFromConfig(configs);
+      seedPrivateKeyJwtFromConfig(configs);
       return this;
     }
 
@@ -295,6 +383,7 @@ public class OidcConfigs extends SsoConfigs {
       // Seed access-control fields from env/static config first so they survive dynamic SSO
       // refresh when the JSON omits them (see #18591).
       seedAccessControlFromConfig(configs);
+      seedPrivateKeyJwtFromConfig(configs);
       if (jsonNode.has(CLIENT_ID)) {
         clientId = jsonNode.get(CLIENT_ID).asText();
       }
@@ -318,6 +407,12 @@ public class OidcConfigs extends SsoConfigs {
       }
       if (jsonNode.has(CLIENT_AUTHENTICATION_METHOD)) {
         clientAuthenticationMethod = jsonNode.get(CLIENT_AUTHENTICATION_METHOD).asText();
+      } else {
+        clientAuthenticationMethod =
+            getOptional(
+                configs,
+                OIDC_CLIENT_AUTHENTICATION_METHOD_CONFIG_PATH,
+                DEFAULT_OIDC_CLIENT_AUTHENTICATION_METHOD);
       }
       if (jsonNode.has(JIT_PROVISIONING_ENABLED)) {
         jitProvisioningEnabled = jsonNode.get(JIT_PROVISIONING_ENABLED).asBoolean();
@@ -368,7 +463,9 @@ public class OidcConfigs extends SsoConfigs {
     public OidcConfigs build() {
       Objects.requireNonNull(oidcEnabled, "oidcEnabled is required");
       Objects.requireNonNull(clientId, "clientId is required");
-      Objects.requireNonNull(clientSecret, "clientSecret is required");
+      if (!usesPrivateKeyJwt()) {
+        Objects.requireNonNull(clientSecret, "clientSecret is required");
+      }
       Objects.requireNonNull(discoveryUri, "discoveryUri is required");
       Objects.requireNonNull(authBaseUrl, "authBaseUrl is required");
 

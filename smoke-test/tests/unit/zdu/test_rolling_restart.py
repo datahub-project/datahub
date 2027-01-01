@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import os
 import time
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tests.zdu.framework.constants import MAE_SERVICE, MCE_SERVICE
+from tests.zdu.framework.config import ZDUTestConfig
+from tests.zdu.framework.constants import MAE_SERVICE, MCE_SERVICE, ZDU_ENV_JOB_DIR
 from tests.zdu.framework.context import TestContext
 from tests.zdu.framework.phases.rolling_restart import (
     RollingRestartPhase,
     _compose_env_for_service,
 )
+from tests.zdu.framework.runner import ZDUTestRunner
 from utilities.domains import Domain
 
 pytestmark = pytest.mark.domain(Domain.PLATFORM)
@@ -40,29 +43,12 @@ class TestComposeEnvForService:
 
     def test_unknown_service_falls_back_to_global_only(self) -> None:
         env = _compose_env_for_service("custom-service", "v1.6.0")
-        # Unknown service: no per-service version pin, just the globals —
-        # DATAHUB_VERSION and the auth-bypass override, which keeps
-        # METADATA_SERVICE_AUTH_ENABLED=false across the restart so
-        # post-restart phases can ingest without a token.
-        assert env == {
-            "DATAHUB_VERSION": "v1.6.0",
-            "METADATA_SERVICE_AUTH_ENABLED": "false",
-        }
-
-    def test_metadata_service_auth_disabled_across_restart(self) -> None:
-        """Without this override, Compose's `${VAR:-true}` substitution
-        re-enables auth on the recreated GMS — and any post-restart REST
-        write (inject_traffic_dual, runtime_migration) hits 401 because
-        the user's token's MySQL state was wiped by the SetupOldStack
-        nuke phase.
-        """
-        env = _compose_env_for_service("datahub-gms-debug", "v1.6.0")
-        assert env["METADATA_SERVICE_AUTH_ENABLED"] == "false"
+        # Unknown service: no per-service version pin, just the global.
+        assert env == {"DATAHUB_VERSION": "v1.6.0"}
 
     def test_zdu_reindex_flags_NOT_in_compose_env(self) -> None:
-        """G20a — reindex flags reach the recreated GMS via env_file
-        (zdu-test.env, loaded by ${DATAHUB_LOCAL_COMMON_ENV} substitution
-        on the GMS compose service), NOT via compose_env. This test pins
+        """G20a — reindex flags are not in compose_env; they are one-shot
+        -e flags on the explicit system-update runs. This test pins
         the design: compose_env is for YAML `${...}` substitution; container
         env comes from env_file.
         """
@@ -371,3 +357,28 @@ class TestRollingRestartPhaseFailures:
         result = phase.run(ctx)
         assert result.status == "failed"
         assert "not healthy" in (result.error or "")
+
+
+class TestAuthBypassReachesRecreatedServices:
+    """The bypass no longer rides in compose_env; it must come from the job layer."""
+
+    def test_runner_selects_job_layer_that_holds_bypass(self, monkeypatch) -> None:
+        # Registers the var with monkeypatch so the runner's write is undone.
+        monkeypatch.setenv("DATAHUB_ENV_JOB_DIR", "elsewhere")
+        with (
+            patch("tests.zdu.framework.runner.ensure_upgrade_jar_fresh"),
+            patch(
+                "tests.zdu.framework.runner.DockerComposeClient",
+                side_effect=RuntimeError("stop"),
+            ),
+            pytest.raises(RuntimeError, match="stop"),
+        ):
+            ZDUTestRunner(ZDUTestConfig())
+        assert os.environ["DATAHUB_ENV_JOB_DIR"] == str(ZDU_ENV_JOB_DIR)
+        lines = (ZDU_ENV_JOB_DIR / "all.env").read_text().splitlines()
+        for key in (
+            "AUTH_POLICIES_ENABLED",
+            "REST_API_AUTHORIZATION_ENABLED",
+            "METADATA_SERVICE_AUTH_ENABLED",
+        ):
+            assert f"{key}=false" in lines

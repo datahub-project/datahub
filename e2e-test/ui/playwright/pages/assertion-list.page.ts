@@ -29,4 +29,11 @@ export class AssertionListPage extends BasePage {
     await expect(this.table).toBeVisible();
     await expect(this.rows.filter({ hasText: description })).toBeVisible();
   }
+
+  async expectAssertionTypeLabels(description: string, labels: string[]): Promise<void> {
+    const row = this.rows.filter({ hasText: description });
+    for (const label of labels) {
+      await expect(row.getByText(label, { exact: true }).first()).toBeVisible();
+    }
+  }
 }

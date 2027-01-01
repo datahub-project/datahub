@@ -19,20 +19,26 @@ import com.google.common.collect.ImmutableList;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.graphql.resolvers.mutate.MutationUtils;
+import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.execution.ExecutionRequestInput;
 import com.linkedin.execution.ExecutionRequestSource;
 import com.linkedin.gms.factory.plugins.SpringStandardPluginConfiguration;
+import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
+import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
+import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.key.ExecutionRequestKey;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.utils.AuditStampUtils;
+import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -133,6 +139,117 @@ public class ExecutionIngestionAuthSystemUserTest extends AbstractTestNGSpringCo
             .count(),
         0,
         "Expected Execution Request to be allowed when the system user has execute permission on the Ingestion source");
+  }
+
+  @Test
+  public void testSourcelessRunIngestSystemUserAllowedAndRegularUserDenied() {
+    final MetadataChangeProposal mcp = createSourcelessRunIngestExecutionRequest();
+    final ChangeMCP item =
+        ChangeItemImpl.builder()
+            .build(
+                mcp,
+                AuditStampUtils.createAuditStamp(SYSTEM_ACTOR),
+                systemOperationContext.getAspectRetriever());
+
+    assertEquals(
+        validator
+            .validateProposed(
+                systemOperationContext,
+                Set.of(item),
+                systemOperationContext.getRetrieverContext(),
+                systemOperationContext.asSession(
+                    RequestContext.TEST,
+                    authorizerChain,
+                    new Authentication(
+                        new Actor(ActorType.USER, UrnUtils.getUrn(SYSTEM_ACTOR).getId()), "creds")))
+            .count(),
+        0,
+        "Expected sourceless RUN_INGEST Execution Request to be allowed for the system user");
+
+    assertEquals(
+        validator
+            .validateProposed(
+                systemOperationContext,
+                Set.of(item),
+                systemOperationContext.getRetrieverContext(),
+                systemOperationContext)
+            .count(),
+        0,
+        "Expected sourceless RUN_INGEST Execution Request to be allowed for the system operation context");
+
+    assertEquals(
+        validator
+            .validateProposed(
+                systemOperationContext,
+                Set.of(item),
+                systemOperationContext.getRetrieverContext(),
+                systemOperationContext.asSession(
+                    RequestContext.TEST,
+                    authorizerChain,
+                    new Authentication(new Actor(ActorType.USER, "regularUser"), "creds")))
+            .count(),
+        1,
+        "Expected sourceless RUN_INGEST Execution Request to be denied for a user without Manage Metadata Ingestion");
+  }
+
+  @Test
+  public void testPatchAllowedForSystemAndRejectedForRegularUser() {
+    final BatchItem item =
+        PatchItemImpl.builder()
+            .build(
+                new MetadataChangeProposal()
+                    .setEntityUrn(UrnUtils.getUrn("urn:li:dataHubExecutionRequest:patch-test"))
+                    .setEntityType(EXECUTION_REQUEST_ENTITY_NAME)
+                    .setAspectName(EXECUTION_REQUEST_INPUT_ASPECT_NAME)
+                    .setChangeType(ChangeType.PATCH)
+                    .setAspect(
+                        GenericRecordUtils.serializePatch(
+                            GenericJsonPatch.builder()
+                                .patch(List.of(replaceTaskOp()))
+                                .forceGenericPatch(true)
+                                .build(),
+                            new ObjectMapper())),
+                AuditStampUtils.createAuditStamp(SYSTEM_ACTOR),
+                entityRegistry);
+    final OperationContext regularUserContext =
+        systemOperationContext.asSession(
+            RequestContext.TEST,
+            authorizerChain,
+            new Authentication(new Actor(ActorType.USER, "regularUser"), "creds"));
+
+    assertEquals(countRejections(systemOperationContext, item), 0);
+    assertEquals(countRejections(regularUserContext, item), 1);
+  }
+
+  /** Validates with one context as both operation context and session, as a write does. */
+  private long countRejections(OperationContext opContext, BatchItem item) {
+    return validator
+        .validateProposed(opContext, Set.of(item), opContext.getRetrieverContext(), opContext)
+        .count();
+  }
+
+  private static GenericJsonPatch.PatchOp replaceTaskOp() {
+    final GenericJsonPatch.PatchOp op = new GenericJsonPatch.PatchOp();
+    op.setOp("replace");
+    op.setPath("/task");
+    op.setValue("RUN_INGEST");
+    return op;
+  }
+
+  private static MetadataChangeProposal createSourcelessRunIngestExecutionRequest() {
+    final ExecutionRequestInput execInput = new ExecutionRequestInput();
+    execInput.setTask("RUN_INGEST");
+    execInput.setSource(new ExecutionRequestSource().setType("MANUAL_INGESTION_SOURCE"));
+    execInput.setRequestedAt(System.currentTimeMillis());
+    execInput.setActorUrn(UrnUtils.getUrn(SYSTEM_ACTOR));
+    execInput.setExecutorId("default");
+    execInput.setArgs(new StringMap(Map.of("recipe", "{}")));
+
+    final ExecutionRequestKey key = new ExecutionRequestKey();
+    key.setId(UUID.randomUUID().toString());
+
+    return MutationUtils.buildMetadataChangeProposalWithKey(
+        key, EXECUTION_REQUEST_ENTITY_NAME, EXECUTION_REQUEST_INPUT_ASPECT_NAME, execInput);
   }
 
   private static MetadataChangeProposal createFormNotificationsExecutionRequest(

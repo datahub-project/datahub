@@ -2,8 +2,8 @@
 
 The DataHub Agent Context Kit is a set of guides, SDKs, and an [MCP server](../../features/feature-guides/mcp.md) that help you build AI agents with access to the capabilities and context in your DataHub instance — business definitions, context documents, data ownership, lineage, quality signals, sample queries, and more.
 
-:::tip Quickest start: plugins for Claude and ChatGPT
-On DataHub Cloud, install the DataHub Cloud plugin for [Claude](./plugins.md#claude), [ChatGPT, or Codex](./plugins.md#chatgpt-and-codex). It includes the MCP server and skills.
+:::tip Quickest start: plugins for Claude, ChatGPT, and Codex
+On DataHub Cloud, search for **DataHub** in the plugins of [Claude](https://claude.com/plugins/datahub-cloud), [ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_6abd46e594a08191a68a2fe9e77a7c88), or [Codex](./plugins.md#codex). The plugin includes the MCP server and skills ([setup](./plugins.md)).
 :::
 
 ## What Can You Build?
@@ -73,9 +73,8 @@ _"Tag all columns containing email addresses with the PII glossary term across o
 The fastest way to connect any agent to DataHub is through the [MCP server](../../features/feature-guides/mcp.md):
 
 - **DataHub Cloud** — point your agent at the hosted endpoint: `https://<tenant>.acryl.io/mcp`
-- **Self-hosted (DataHub Core)** — run the [open-source MCP server](https://github.com/acryldata/mcp-server-datahub), configured with `DATAHUB_GMS_URL` (e.g. `http://<gms-host>:8080`):
-  - **Local (stdio)** — `uvx mcp-server-datahub@latest`, launched by your agent
-  - **Shared (HTTP)** — `mcp-server-datahub-http`, then point agents at `http://<host>:8000/mcp`, each with their own DataHub token ([setup](../../features/feature-guides/mcp.md#shared-http-deployment))
+- **Self-hosted (DataHub Core v1.10.0+)** — DataHub serves MCP at `<your-datahub-url>/mcp` (e.g. `http://localhost:9002/mcp` on a quickstart), each agent with its own DataHub token when authentication is on ([setup](../../features/feature-guides/mcp.md#self-hosted-mcp-server-usage))
+  - **Local (stdio)** — `uvx --from datahub-core-mcp-tools datahub-mcp-stdio`, launched by your agent and configured with `DATAHUB_GMS_URL`, plus `DATAHUB_GMS_TOKEN` when authentication is on ([setup](../../features/feature-guides/mcp.md#run-locally-over-stdio))
 
 See the [MCP Server Guide](../../features/feature-guides/mcp.md) for authentication and setup.
 

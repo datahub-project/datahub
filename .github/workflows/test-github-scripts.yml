@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
         uses: ./.github/actions/setup-toolchain
@@ -50,6 +50,8 @@ jobs:
           LINTED_SCRIPTS: >-
             .github/scripts/record_inherited_frontend_deployment.py
             .github/scripts/test/test_record_inherited_frontend_deployment.py
+            .github/scripts/compose_env_snapshot.py
+            .github/scripts/test/test_compose_env_snapshot.py
         run: |
           # Same pins as metadata-ingestion's lint dependencies.
           pip install ruff==0.15.22 mypy==2.1.0

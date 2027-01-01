@@ -853,6 +853,7 @@ class SalesforceSource(StatefulIngestionSourceBase):
 
         datasetProperties = DatasetPropertiesClass(
             name=sObject["Label"],
+            qualifiedName=sObject["QualifiedApiName"],
             description=customObject.get("Description") if customObject else None,
             customProperties=sObjectProperties,
         )

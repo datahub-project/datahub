@@ -151,6 +151,7 @@ fragment metricFields on Metric {
     domain {
         ...entityDomain
     }
+    ...entityDataProduct
     applications {
         ...entityApplication
     }
@@ -161,6 +162,9 @@ fragment metricFields on Metric {
     }
     deprecation {
         ...deprecationFields
+    }
+    institutionalMemory {
+        ...institutionalMemoryFields
     }
     dataPlatformInstance {
         ...dataPlatformInstanceFields

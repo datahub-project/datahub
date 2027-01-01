@@ -106,7 +106,7 @@ this branch touched it. This is how existing gaps get backfilled. `--base` doesn
 
 ### `retag`: regenerate all tags
 
-1. Frameworks are `--framework`, or all three if it's absent. For each, run `tags.py list`.
+1. Frameworks are `--framework`, or every framework that has a tag file if it's absent. For each, run `tags.py list`.
 2. Split the directories into batches of about 25 test files. Give each batch to a
    subagent (Agent tool, `model: "opus"`), running them in parallel. Each subagent gets:
 

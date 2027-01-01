@@ -7,10 +7,10 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 
 # Filtering Grouped Lineage
 
-<FeatureAvailability saasOnly stage="private-beta"/>
+<FeatureAvailability saasOnly stage="public-beta"/>
 
-:::caution Private Beta
-Lineage filters are in Private Beta. Features, UI, and configuration options are subject to change.
+:::caution Public Beta
+Lineage filters are in Public Beta. Features, UI, and configuration options are subject to change.
 :::
 
 Filters limit a grouped lineage graph to assets that match specific criteria, e.g. dashboards, assets containing PII, or assets with failing assertions.
@@ -65,4 +65,4 @@ Each field can have one filter. When multiple filters are applied, you can choos
 
 ## Enabling This Feature
 
-Lineage filters require both `LINEAGE_GROUP_BY_ENABLED` and `LINEAGE_FILTERS_ENABLED`. See [Enabling This Feature](overview.md#enabling-this-feature).
+Lineage filters are on by default for DataHub Cloud instances on v2.5.0 or later. For self-managed deployments, see [Lineage Filters](overview.md#lineage-filters) under Enabling This Feature.

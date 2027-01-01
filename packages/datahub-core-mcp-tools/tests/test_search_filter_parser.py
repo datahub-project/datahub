@@ -169,6 +169,15 @@ def test_malformed_filters_raise(text, error):
         parse_filter_string(text)
 
 
+def test_a_filter_that_multiplies_out_past_the_limit_is_rejected():
+    # 2**40 clauses if compiled: rejected before compiling, not after exhausting memory.
+    group = "(platform = snowflake OR tag = urn:li:tag:pii)"
+    with pytest.raises(ValueError, match="OR clauses"):
+        parse_filter_string(" AND ".join([group] * 40))
+    # Eight groups (256 clauses) is still a filter.
+    parse_filter_string(" AND ".join([group] * 8))
+
+
 @pytest.mark.parametrize(
     "text", ["platform IN ()", "entity_type IN ( )", "domain WITHIN ()"]
 )
@@ -199,11 +208,54 @@ def test_equals_stays_exact_and_within_includes_descendants():
     assert (negated.condition, negated.negated) == ("DESCENDANTS_INCL", True)
 
 
+def test_data_product_and_parent_domain_match_their_index_fields():
+    # The members a get_entities membersHint points at: a data product's assets and
+    # a domain's child domains.
+    product = "urn:li:dataProduct:orders"
+    rule = _compiled_rule(f"data_product = {product}", "dataProduct")
+    assert (rule.condition, rule.values) == ("EQUAL", [product])
+    assert _compiled_rule(f"dataProduct = {product}", "dataProduct").values == [product]
+    child = _compiled_rule(f"parent_domain = {_DOMAIN}", "parentDomain")
+    assert (child.condition, child.values) == ("EQUAL", [_DOMAIN])
+    negated = _compiled_rule(f"data_product != {product}", "dataProduct")
+    assert negated.negated
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "parent_domain = urn:li:dataProduct:orders",
+        "domain = 'urn:li:domain:'",
+        # A name given the prefix would match nothing, and under != exclude nothing.
+        "data_product = orders",
+        "domain != Sales",
+        "domain WITHIN engineering",
+    ],
+)
+def test_member_filters_reject_a_name_another_urn_type_or_an_empty_id(text):
+    with pytest.raises(ValueError, match="URN"):
+        parse_filter_string(text)
+
+
+@pytest.mark.parametrize(
+    "text, field",
+    [
+        ("data_product = '{p}'", "dataProduct"),
+        ("domain = '{d}'", "domains"),
+        ("domain WITHIN '{d}'", "domains"),
+        ("parent_domain = '{d}'", "parentDomain"),
+    ],
+)
+def test_legacy_ids_with_reserved_characters_match_as_stored(text, field):
+    # A URN parse rejects or rewrites these; the index stores them as written.
+    product, domain = "urn:li:dataProduct:a,b(c)", "urn:li:domain:a,b(c)"
+    rule = _compiled_rule(text.format(p=product, d=domain), field)
+    assert rule.values == [product if field == "dataProduct" else domain]
+
+
 def test_within_needs_a_hierarchy_field_and_a_full_urn():
     with pytest.raises(ValueError, match="only supported for domain, container"):
         parse_filter_string("platform WITHIN snowflake")
-    with pytest.raises(ValueError, match="full URN"):
-        parse_filter_string("domain WITHIN engineering")
     with pytest.raises(ValueError, match="full URN"):
         parse_filter_string("parent_document WITHIN runbooks")
 

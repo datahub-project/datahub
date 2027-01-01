@@ -21,6 +21,7 @@ import com.linkedin.datahub.graphql.generated.StructuredPropertyEntity;
 import com.linkedin.datahub.graphql.generated.StructuredPropertySettings;
 import com.linkedin.datahub.graphql.generated.TypeQualifier;
 import com.linkedin.datahub.graphql.types.common.mappers.util.MappingHelper;
+import com.linkedin.datahub.graphql.types.common.mappers.util.UnknownEnumValues;
 import com.linkedin.datahub.graphql.types.entitytype.EntityTypeUrnMapper;
 import com.linkedin.datahub.graphql.types.mappers.MapperUtils;
 import com.linkedin.datahub.graphql.types.mappers.ModelMapper;
@@ -29,6 +30,7 @@ import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.structured.PropertyValueArray;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -41,6 +43,14 @@ public class StructuredPropertyMapper
   private static final String ALLOWED_TYPES = "allowedTypes";
 
   public static final StructuredPropertyMapper INSTANCE = new StructuredPropertyMapper();
+
+  /** Every aspect a structured property response is built from. */
+  public static final Set<String> MAPPED_ASPECTS =
+      Set.of(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME, STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME);
+
+  /** The aspect a response cannot be built without. */
+  public static final Set<String> REQUIRED_ASPECTS =
+      Set.of(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME);
 
   public static StructuredPropertyEntity map(
       @Nullable QueryContext context, @Nonnull final EntityResponse entityResponse) {
@@ -71,8 +81,13 @@ public class StructuredPropertyMapper
         new com.linkedin.structured.StructuredPropertyDefinition(dataMap);
     StructuredPropertyDefinition definition = new StructuredPropertyDefinition();
     definition.setQualifiedName(gmsDefinition.getQualifiedName());
+    // MULTIPLE lets the value editor show every stored value of a cardinality a newer version
+    // added.
     definition.setCardinality(
-        PropertyCardinality.valueOf(gmsDefinition.getCardinality().toString()));
+        UnknownEnumValues.map(
+            PropertyCardinality.class,
+            gmsDefinition.getCardinality(),
+            PropertyCardinality.MULTIPLE));
     definition.setImmutable(gmsDefinition.isImmutable());
     definition.setValueType(createDataTypeEntity(gmsDefinition.getValueType()));
     if (gmsDefinition.hasDisplayName()) {

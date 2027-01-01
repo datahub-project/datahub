@@ -29,7 +29,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           # Checks out the triggering ref, so the scripts this workflow calls
@@ -53,6 +53,7 @@ jobs:
             --output-dir ./test-artifacts-smoke \
             --run-count ${{ github.event.inputs.run_count || '3' }} \
             --workflow e2e-tests.yml \
+            --event push \
             --repository ${{ github.repository }}
 
           echo "Downloading Gradle JUnit artifacts from recent build & test runs..."
@@ -72,6 +73,7 @@ jobs:
             --run-count ${{ github.event.inputs.run_count || '3' }} \
             --workflow e2e-tests.yml \
             --artifact-prefix "playwright-junit" \
+            --event push \
             --repository ${{ github.repository }}
 
       - name: Download Docker-free smoke test artifacts
@@ -80,13 +82,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # The Docker-free lane (docker-free-e2e.yml, called by e2e-tests.yml) packs its
-          # batches on its own weights file. Soft-skip when master has no recent lane
-          # runs: the committed file stays.
+          # batches on its own weights file. On master it runs only in e2e-tests.yml's daily
+          # schedule (full suite), so harvest those; the Docker downloads above take push runs.
+          # Soft-skip when master has no recent lane runs: the committed file stays.
           DOWNLOAD_OUTPUT=$(bash .github/scripts/download_test_artifacts.sh \
             --output-dir ./test-artifacts-docker-free \
             --run-count ${{ github.event.inputs.run_count || '3' }} \
             --workflow e2e-tests.yml \
             --artifact-prefix "Test Results (docker-free smoke tests)" \
+            --event schedule \
             --repository ${{ github.repository }} \
             --no-fail-on-empty)
           echo "$DOWNLOAD_OUTPUT"

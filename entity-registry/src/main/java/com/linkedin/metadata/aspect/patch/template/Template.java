@@ -7,10 +7,10 @@ import com.datahub.util.RecordUtils;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.linkedin.data.template.RecordTemplate;
-import jakarta.json.Json;
+import com.linkedin.metadata.aspect.patch.StoredAspectJson;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonPatch;
-import java.io.StringReader;
+import jakarta.json.JsonReader;
 import javax.annotation.Nonnull;
 
 public interface Template<T extends RecordTemplate> {
@@ -54,13 +54,11 @@ public interface Template<T extends RecordTemplate> {
 
     JsonNode stored = preprocessTemplate(recordTemplate);
     JsonPatch effectivePatch = preprocessPatch(stored, jsonPatch);
-    JsonNode transformed = populateTopLevelKeys(stored, effectivePatch);
-    try {
-      // Hack in a more efficient patcher. Even with the serialization overhead 140% faster
-      JsonObject patched =
-          effectivePatch.apply(
-              Json.createReader(new StringReader(OBJECT_MAPPER.writeValueAsString(transformed)))
-                  .readObject());
+    JsonNode transformed = populateParents(stored, effectivePatch);
+    // Hack in a more efficient patcher. Even with the serialization overhead 140% faster
+    try (JsonReader reader =
+        StoredAspectJson.createReader(OBJECT_MAPPER.writeValueAsString(transformed))) {
+      JsonObject patched = effectivePatch.apply(reader.readObject());
       JsonNode postProcessed = rebaseFields(OBJECT_MAPPER.readTree(patched.toString()));
       return RecordUtils.toRecordTemplate(getTemplateType(), postProcessed.toString());
     } catch (JsonProcessingException | jakarta.json.JsonException e) {
@@ -70,6 +68,11 @@ public interface Template<T extends RecordTemplate> {
               recordTemplate.schema().getName(), effectivePatch, transformed.toString()),
           e);
     }
+  }
+
+  /** Creates the missing parents of the patch paths, which JSON Patch requires to exist. */
+  default JsonNode populateParents(JsonNode transformed, JsonPatch jsonPatch) {
+    return populateTopLevelKeys(transformed, jsonPatch);
   }
 
   /**

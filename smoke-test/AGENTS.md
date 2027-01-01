@@ -74,7 +74,7 @@ pytestmark = pytest.mark.domain(Domain.CATALOG)
 
 | Marker                  | When                                                                                                                                                                       |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `domain(...)`           | **Required.** `platform`, `observe`, `ingestion`, `ai`, `catalog`.                                                                                                         |
+| `domain(...)`           | **Required.** `platform`, `observe`, `ingestion`, `ai`, `catalog`, `platform-internal`.                                                                                    |
 | `p0`                    | Must run on every PR.                                                                                                                                                      |
 | `global_policy_mutator` | Disables default policies / mutates shared platform policy. CI runs these serially after parallel modules.                                                                 |
 | `requires(...)`         | Backend capabilities beyond GMS the test needs, from the `Capability` enum in `utilities/backends.py`. Add only when the test really needs one (see Backend capabilities). |
@@ -174,7 +174,7 @@ string replace:
 | `_ingest_cleanup_data_impl(...)`                    | Pre-delete → ingest → cleanup. Only when keys are already unique to this module.                                     |
 
 ```python
-from conftest import _ingest_cleanup_unique_dataset_impl
+from tests.e2e.conftest import _ingest_cleanup_unique_dataset_impl
 
 @pytest.fixture(scope="module", autouse=True)
 def dataset_urn(auth_session, graph_client, tmp_path_factory):

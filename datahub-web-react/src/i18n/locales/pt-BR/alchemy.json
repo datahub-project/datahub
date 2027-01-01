@@ -68,6 +68,7 @@
     "pagination.nextPage": "Próxima página",
     "pagination.pageSize": "{{size}} / página",
     "pagination.previousPage": "Página anterior",
+    "pill.beta": "Beta",
     "radio.label": "Rótulo",
     "resizablePills.moreHiddenCount_one": "{{count}} item oculto",
     "resizablePills.moreHiddenCount_other": "{{count}} itens ocultos",

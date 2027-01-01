@@ -185,7 +185,15 @@ def test_one_source_masks_credentials_in_its_stored_environment(
     config["extraArgs"] = [
         {
             "key": "extra_env_vars",
-            "value": '{"PG_PASSWORD": "pw", "DB_PASS": "pw2", "REGION": "eu"}',
+            "value": json.dumps(
+                {
+                    "PG_PASSWORD": "pw",
+                    "DB_PASS": "pw2",
+                    "REGION": "eu",
+                    "DATABASE_URL": "postgresql://reader:pw3@db/app",
+                    "REPLICA_URL": "postgresql://reader:${PG_PASSWORD}@db/app",
+                }
+            ),
         },
         {"key": "extra_pip_requirements", "value": '["x"]'},
     ]
@@ -197,6 +205,8 @@ def test_one_source_masks_credentials_in_its_stored_environment(
         "PG_PASSWORD": "********",
         "DB_PASS": "********",
         "REGION": "eu",
+        "DATABASE_URL": "********",
+        "REPLICA_URL": "postgresql://reader:${PG_PASSWORD}@db/app",
     }
     assert args[1] == {"key": "extra_pip_requirements", "value": '["x"]'}
 

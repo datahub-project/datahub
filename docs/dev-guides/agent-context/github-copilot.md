@@ -120,18 +120,16 @@ To confirm it works, assign an issue to Copilot, open the session logs and expan
 
 ## DataHub Core
 
-Install [`uv`](https://github.com/astral-sh/uv) (`curl -LsSf https://astral.sh/uv/install.sh | sh`), then add a local server to `~/.copilot/mcp-config.json`:
+DataHub Core v1.10.0+ serves MCP at `/mcp` on the same address as the UI when the [AI service and frontend proxy](../../features/feature-guides/mcp.md#set-up-mcp) are configured. For VS Code or the Copilot CLI, add this entry to `~/.copilot/mcp-config.json`:
 
 ```json
 {
   "mcpServers": {
     "datahub": {
-      "type": "local",
-      "command": "uvx",
-      "args": ["mcp-server-datahub@latest"],
-      "env": {
-        "DATAHUB_GMS_URL": "<your-datahub-url>",
-        "DATAHUB_GMS_TOKEN": "<your-datahub-token>"
+      "type": "http",
+      "url": "<your-datahub-url>/mcp",
+      "headers": {
+        "Authorization": "Bearer ${DATAHUB_TOKEN}"
       },
       "tools": ["*"]
     }
@@ -139,7 +137,9 @@ Install [`uv`](https://github.com/astral-sh/uv) (`curl -LsSf https://astral.sh/u
 }
 ```
 
-For the cloud agent, expose the [MCP server](../../features/feature-guides/mcp.md#self-hosted-mcp-server-usage) at a URL GitHub can reach and use the cloud agent setup above with that URL.
+Set `DATAHUB_TOKEN` in the environment that starts VS Code or the Copilot CLI. For Quickstart, use `http://localhost:9002/mcp` and omit `headers`. If you need a local stdio server, use `uvx --from datahub-core-mcp-tools datahub-mcp-stdio` with [the stdio settings](../../features/feature-guides/mcp.md#run-locally-over-stdio).
+
+For the cloud agent, use the [cloud agent setup](#copilot-cloud-agent-githubcom) with a production DataHub HTTPS URL reachable from GitHub and Metadata Service Authentication enabled.
 
 ## DataHub Skills
 

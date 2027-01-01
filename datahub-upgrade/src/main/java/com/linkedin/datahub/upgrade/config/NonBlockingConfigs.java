@@ -20,6 +20,7 @@ import com.linkedin.datahub.upgrade.system.ingestion.BackfillIngestionSourceInfo
 import com.linkedin.datahub.upgrade.system.ingestion.BackfillIngestionSourceRunEvents;
 import com.linkedin.datahub.upgrade.system.ingestion.IngestEntityTypes;
 import com.linkedin.datahub.upgrade.system.kafka.KafkaNonBlockingSetup;
+import com.linkedin.datahub.upgrade.system.lifecycle.AddDataContractToLifecycleStages;
 import com.linkedin.datahub.upgrade.system.migrations.MigrateAspects;
 import com.linkedin.datahub.upgrade.system.policyfields.BackfillPolicyFields;
 import com.linkedin.datahub.upgrade.system.policyprivileges.BackfillViewAllQueriesPrivilege;
@@ -42,6 +43,8 @@ import com.linkedin.metadata.entity.AspectDao;
 import com.linkedin.metadata.entity.AspectMigrationsDao;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.RetentionService;
+import com.linkedin.metadata.graph.GraphService;
+import com.linkedin.metadata.graph.elastic.ElasticSearchGraphService;
 import com.linkedin.metadata.search.EntitySearchService;
 import com.linkedin.metadata.search.SearchService;
 import com.linkedin.metadata.search.elasticsearch.ElasticSearchService;
@@ -49,6 +52,7 @@ import com.linkedin.metadata.search.elasticsearch.update.ESWriteDAO;
 import com.linkedin.metadata.service.DocumentService;
 import com.linkedin.metadata.version.GitVersion;
 import io.datahubproject.metadata.context.OperationContext;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
@@ -59,6 +63,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.DependsOn;
 import org.springframework.context.annotation.Import;
 
+@Slf4j
 @Configuration
 @Conditional(SystemUpdateCondition.NonBlockingSystemUpdateCondition.class)
 // kafkaSetupNonBlocking steps build admin clients, which under MSK IAM need the shared AWS
@@ -72,13 +77,25 @@ public class NonBlockingConfigs {
       final ConfigurationProvider configurationProvider,
       EntityService<?> entityService,
       ESWriteDAO esWriteDao,
+      final GraphService graphService,
       @Value("${systemUpdate.removeQueryEdges.enabled}") final boolean enabled,
       @Value("${systemUpdate.removeQueryEdges.numRetries}") final int numRetries) {
     BulkDeleteConfiguration override =
         configurationProvider.getElasticSearch().getBulkDelete().toBuilder()
             .numRetries(numRetries)
             .build();
-    return new RemoveQueryEdges(opContext, entityService, esWriteDao, enabled, override);
+    // The step deletes edges from the Elasticsearch graph index, which only holds the graph when
+    // the graph service is on Elasticsearch (not, for example, on Neo4j).
+    // Gate on the concrete class: the step hard-codes the ES graph index name and ESWriteDAO.
+    final boolean graphOnElasticsearch = graphService instanceof ElasticSearchGraphService;
+    if (enabled && !graphOnElasticsearch) {
+      log.info(
+          "RemoveQueryEdges disabled: graph service {} is not on Elasticsearch; query edges stay"
+              + " in the configured graph store",
+          graphService.getClass().getSimpleName());
+    }
+    return new RemoveQueryEdges(
+        opContext, entityService, esWriteDao, enabled && graphOnElasticsearch, override);
   }
 
   @Bean
@@ -99,6 +116,17 @@ public class NonBlockingConfigs {
         enabled,
         reprocessEnabled,
         batchSize);
+  }
+
+  @Bean
+  public NonBlockingSystemUpgrade addDataContractToLifecycleStages(
+      final OperationContext opContext,
+      EntityService<?> entityService,
+      @Value("${systemUpdate.lifecycleStagesDataContracts.enabled}") final boolean enabled,
+      @Value("${systemUpdate.lifecycleStagesDataContracts.reprocess.enabled}")
+          final boolean reprocessEnabled) {
+    return new AddDataContractToLifecycleStages(
+        opContext, entityService, enabled, reprocessEnabled);
   }
 
   @Bean

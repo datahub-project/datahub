@@ -318,8 +318,10 @@ public class GraphQueryPITDAO extends GraphQueryBaseDAO {
         // Add sorting for consistent results and search_after using Edge sort fields
         ESUtils.buildSortOrder(searchSourceBuilder, Edge.EDGE_SORT_CRITERION, List.of(), false);
 
-        // Add slice configuration for parallel processing
-        searchSourceBuilder.slice(new SliceBuilder(sliceId, totalSlices));
+        // SliceBuilder rejects max <= 1, and a single slice covers the whole index anyway.
+        if (totalSlices > 1) {
+          searchSourceBuilder.slice(new SliceBuilder(sliceId, totalSlices));
+        }
 
         // Set PIT and search_after
         ESUtils.setSearchAfter(searchSourceBuilder, searchAfter, pitId, keepAlive);

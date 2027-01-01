@@ -59,7 +59,8 @@ public class AgentToolRefMapper {
                   final AIAgentToolRef ref = new AIAgentToolRef();
                   ref.setRefType(toGmsRefType(t.getRefType()));
                   ref.setToolId(t.getToolId());
-                  ref.setEnabled(t.getEnabled());
+                  // GraphQL defaults an omitted value to true; an explicit null means the same.
+                  ref.setEnabled(!Boolean.FALSE.equals(t.getEnabled()));
                   return ref;
                 })
             .collect(Collectors.toList()));

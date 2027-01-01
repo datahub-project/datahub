@@ -1,3 +1,5 @@
+import sys
+import time
 from typing import List
 from unittest.mock import patch
 
@@ -255,6 +257,28 @@ def test_allowed_with_exclude_patterns() -> None:
     assert path_spec.allowed("s3://bucket/table/file.csv") is True
     assert path_spec.allowed("s3://bucket/table/temp/file.csv") is False
     assert path_spec.allowed("s3://bucket/table/staging/file.csv") is False
+
+
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="the fixed wcmatch requires Python 3.11"
+)
+def test_allowed_with_many_globstars_is_fast() -> None:
+    """An exclude with many `**` must not take polynomial time on a deep path.
+
+    wcmatch before 13.0 took about 40 s here (GHSA-5fhc-4v76-7q52); 13.0
+    takes milliseconds. The 10 s bound leaves room for a slow CI runner.
+    """
+    path_spec = PathSpec(
+        include="s3://bucket/{table}/**/*.csv",
+        exclude=["s3://bucket/**/a/**/a/**/a/**/a/**/a/**/b/*.csv"],
+        allow_double_stars=True,
+    )
+    deep_path = "s3://bucket/table/" + "/".join(["a"] * 60) + "/file.csv"
+
+    start = time.perf_counter()
+    assert path_spec.allowed(deep_path) is True
+    assert path_spec.folder_allowed(deep_path.rsplit("/", 1)[0]) is True
+    assert time.perf_counter() - start < 10.0
 
 
 def test_allowed_with_file_extension_filter() -> None:

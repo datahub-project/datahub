@@ -11,6 +11,7 @@ import com.linkedin.metadata.utils.elasticsearch.SearchClientShim.SearchEngineTy
 import com.linkedin.metadata.utils.elasticsearch.shim.SemanticIndexSpec;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -29,6 +30,15 @@ public final class SemanticEmbeddingMappings {
   public static final String RESOLVED_TEXT_SHA256_FIELD = "resolvedTextSha256";
   public static final String SKIP_REASON_FIELD = "skipReason";
   public static final String SKIPPED_AT_FIELD = "skippedAt";
+
+  /**
+   * Root fields that {@code semanticContent} projects into a search document and that only the V2
+   * semantic sidecar (or a V3 index) may hold. A V2 base entity index must never carry them: on
+   * Elasticsearch 8 the dynamic mapping types {@code embeddings} as a {@code dense_vector} under a
+   * plain object and rejects a document with more than one chunk.
+   */
+  public static final List<String> V2_BASE_EXCLUDED_ROOT_FIELDS =
+      List.of(EMBEDDINGS_FIELD, SKIP_REASON_FIELD, SKIPPED_AT_FIELD);
 
   private SemanticEmbeddingMappings() {}
 

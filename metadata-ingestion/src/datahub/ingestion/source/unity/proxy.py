@@ -18,7 +18,7 @@ from typing import (
     Optional,
     Sequence,
     Set,
-    Union,
+    Tuple,
     cast,
 )
 from unittest.mock import patch
@@ -31,8 +31,6 @@ from databricks.sdk.service.catalog import (
     CatalogInfo,
     ColumnInfo,
     ConnectionInfo,
-    GetMetastoreSummaryResponse,
-    MetastoreInfo,
     ModelVersionInfo,
     RegisteredModelInfo,
     SchemaInfo,
@@ -44,6 +42,7 @@ from databricks.sdk.service.iam import ServicePrincipal as DatabricksServicePrin
 from databricks.sdk.service.ml import (
     ExperimentsAPI,
 )
+from databricks.sdk.service.pipelines import PipelineStateInfo
 from databricks.sdk.service.sql import (
     QueryFilter,
     QueryInfo,
@@ -74,7 +73,6 @@ from datahub.ingestion.source.unity.proxy_types import (
     Column,
     CustomCatalogType,
     ExternalTableReference,
-    Metastore,
     Model,
     ModelRunDetails,
     ModelSignature,
@@ -556,13 +554,9 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
         )
         return True
 
-    def assigned_metastore(self) -> Optional[Metastore]:
-        response = self._workspace_client.metastores.summary()
-        return self._create_metastore(response)
-
-    def catalogs(self, metastore: Optional[Metastore]) -> Iterable[Catalog]:
+    def catalogs(self) -> Iterable[Catalog]:
         if self.hive_metastore_proxy:
-            yield self.hive_metastore_proxy.hive_metastore_catalog(metastore)
+            yield self.hive_metastore_proxy.hive_metastore_catalog()
 
         response = self._workspace_client.catalogs.list(
             include_browse=True, max_results=self.databricks_api_page_size
@@ -571,20 +565,18 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             logger.info("Catalogs not found")
             return
         for catalog in response:
-            optional_catalog = self._create_catalog(metastore, catalog)
+            optional_catalog = self._create_catalog(catalog)
             if optional_catalog:
                 yield optional_catalog
 
-    def catalog(
-        self, catalog_name: str, metastore: Optional[Metastore]
-    ) -> Optional[Catalog]:
+    def catalog(self, catalog_name: str) -> Optional[Catalog]:
         response = self._workspace_client.catalogs.get(
             catalog_name, include_browse=True
         )
         if not response:
             logger.info(f"Catalog {catalog_name} not found")
             return None
-        optional_catalog = self._create_catalog(metastore, response)
+        optional_catalog = self._create_catalog(response)
         if optional_catalog:
             return optional_catalog
 
@@ -1319,9 +1311,6 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             if parts is not None and len(parts) == 3:
                 catalog_name, schema_name, table_name = parts[0], parts[1], parts[2]
                 table_ref = TableReference(
-                    metastore=table.schema.catalog.metastore.id
-                    if table.schema.catalog.metastore
-                    else None,
                     catalog=catalog_name,
                     schema=schema_name,
                     table=table_name,
@@ -1377,9 +1366,7 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
 
         for item in response.get("upstreams") or []:
             if "tableInfo" in item:
-                table_ref = TableReference.create_from_lineage(
-                    item["tableInfo"], table.schema.catalog.metastore
-                )
+                table_ref = TableReference.create_from_lineage(item["tableInfo"])
                 if table_ref:
                     table.upstreams[table_ref] = {}
             elif "fileInfo" in item:
@@ -1455,10 +1442,7 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
                 lineage_by_column.setdefault(name.casefold(), []).extend(items)
             for column_name in column_names:
                 for item in lineage_by_column.get(column_name.casefold()) or []:
-                    table_ref = TableReference.create_from_lineage(
-                        item,
-                        table.schema.catalog.metastore,
-                    )
+                    table_ref = TableReference.create_from_lineage(item)
                     if table_ref:
                         upstream_column = self._stored_column_name(
                             table_ref.qualified_table_name, item["name"]
@@ -1507,38 +1491,14 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             self.report.num_column_lineage_upstream_without_columns += 1
         return {c.name.casefold(): c.name for c in columns or [] if c.name}
 
-    @staticmethod
-    def _escape_sequence(value: str) -> str:
-        return escape_unity_name(value)
-
-    @staticmethod
-    def _create_metastore(
-        obj: Union[GetMetastoreSummaryResponse, MetastoreInfo],
-    ) -> Optional[Metastore]:
-        if not obj.name:
-            return None
-        return Metastore(
-            name=obj.name,
-            id=UnityCatalogApiProxy._escape_sequence(obj.name),
-            global_metastore_id=obj.global_metastore_id,
-            metastore_id=obj.metastore_id,
-            owner=obj.owner,
-            region=obj.region,
-            cloud=obj.cloud,
-            comment=None,
-        )
-
-    def _create_catalog(
-        self, metastore: Optional[Metastore], obj: CatalogInfo
-    ) -> Optional[Catalog]:
+    def _create_catalog(self, obj: CatalogInfo) -> Optional[Catalog]:
         if not obj.name:
             self.report.num_catalogs_missing_name += 1
             return None
-        catalog_name = self._escape_sequence(obj.name)
+        catalog_name = escape_unity_name(obj.name)
         return Catalog(
             name=obj.name,
-            id=f"{metastore.id}.{catalog_name}" if metastore else catalog_name,
-            metastore=metastore,
+            id=catalog_name,
             comment=obj.comment,
             owner=obj.owner,
             type=obj.catalog_type,
@@ -1558,7 +1518,7 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             return None
         return Column(
             name=obj.name,
-            id=f"{table_id}.{self._escape_sequence(obj.name)}",
+            id=f"{table_id}.{escape_unity_name(obj.name)}",
             type_text=obj.type_text or "",
             type_name=obj.type_name,
             type_scale=obj.type_scale,
@@ -1576,7 +1536,7 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
         if not obj.name:
             self.report.num_tables_missing_name += 1
             return None
-        table_id = f"{schema.id}.{self._escape_sequence(obj.name)}"
+        table_id = f"{schema.id}.{escape_unity_name(obj.name)}"
         full_name = qualified_table_name(schema.catalog.name, schema.name, obj.name)
         self._listed_tables.add(full_name)
         case = {
@@ -1709,7 +1669,7 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
         if not obj.display_name or not obj.application_id:
             return None
         return ServicePrincipal(
-            id=f"{obj.id}.{self._escape_sequence(obj.display_name)}",
+            id=f"{obj.id}.{escape_unity_name(obj.display_name)}",
             display_name=obj.display_name,
             application_id=obj.application_id,
             active=obj.active,
@@ -1838,20 +1798,55 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             self._report_sql_query_failure(e, query, params)
             return []
 
-    def _execute_sql_query_streaming(
-        self,
-        query: str,
-        params: Sequence[Any] = (),
-        batch_size: int = 10000,
-    ) -> Generator[Row, None, None]:
-        """Execute a SQL query and yield rows in batches.
+    def list_pipelines(self) -> List[PipelineStateInfo]:
+        return list(self._workspace_client.pipelines.list_pipelines())
 
-        The connection stays open for the lifetime of iteration — bounded memory in
-        exchange for a longer-held connection. Callers must fully consume or close the
-        generator to release the connection.
-        On failure, reports a warning, increments num_usage_query_fetch_failures, and
-        yields nothing (does not raise). Consumer errors propagate cleanly because yield
-        is never inside a try/except.
+    def get_pipeline_target(self, pipeline_id: str) -> Optional[Tuple[str, str]]:
+        # Expectation events report each dataset by its short name; resolve it to a
+        # UC dataset by prefixing the pipeline's target catalog and schema. Returns
+        # None when the pipeline has no UC target (e.g. legacy HMS publishing), so
+        # the caller can skip it rather than emit an unattached assertion.
+        spec = self._workspace_client.pipelines.get(pipeline_id).spec
+        if spec is None:
+            return None
+        catalog = spec.catalog
+        schema = spec.schema or spec.target
+        if not catalog or not schema:
+            return None
+        return catalog, schema
+
+    def get_pipeline_events(self, pipeline_id: str) -> Iterable[Dict[str, object]]:
+        # Uses the raw REST endpoint rather than pipelines.list_pipeline_events()
+        # because the typed SDK model drops the `details` payload that carries the
+        # data-quality expectation metrics. Events come back newest-first and are
+        # yielded lazily so the caller can stop paging once events fall before its
+        # start_time window instead of draining the whole log — this bounds REST
+        # calls on continuous pipelines while never truncating with a fixed page cap.
+        page_token: Optional[str] = None
+        while True:
+            query: Dict[str, object] = {"max_results": 250}
+            if page_token:
+                query["page_token"] = page_token
+            resp = self._workspace_client.api_client.do(
+                "GET", f"/api/2.0/pipelines/{pipeline_id}/events", query=query
+            )
+            assert isinstance(resp, dict)
+            events = resp.get("events") or []
+            assert isinstance(events, list)
+            yield from (event for event in events if isinstance(event, dict))
+            next_token = resp.get("next_page_token")
+            if not isinstance(next_token, str) or not next_token:
+                break
+            page_token = next_token
+
+    def stream_sql_query_or_raise(
+        self, query: str, params: Sequence[Any] = (), batch_size: int = 10000
+    ) -> Generator[Row, None, None]:
+        """Execute a SQL query and yield rows in batches, raising on failure.
+
+        A caller can tell a query error (missing grant, wrong table) apart from an
+        empty result. The connection stays open for the lifetime of iteration, so
+        callers must fully consume or close the generator to release it.
         """
         logger.debug(f"Executing SQL query (streaming) with {len(params)} parameters")
         if logger.isEnabledFor(logging.DEBUG):
@@ -1863,35 +1858,40 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             return
 
         sql_connection_params = get_sql_connection_params(self._workspace_client)
-
-        try:
-            connection = connect(**sql_connection_params)
-        except Exception as e:
-            self._report_sql_query_failure(
-                e, query, params, count_as_fetch_failure=True
-            )
-            return
-        with closing(connection):
-            try:
-                cursor = connection.cursor()
+        with closing(connect(**sql_connection_params)) as connection:
+            with closing(connection.cursor()) as cursor:
                 cursor.execute(query, list(params))
-            except Exception as e:
-                self._report_sql_query_failure(
-                    e, query, params, count_as_fetch_failure=True
-                )
-                return
-            with closing(cursor):
                 while True:
-                    try:
-                        batch = cursor.fetchmany(batch_size)
-                    except Exception as e:
-                        self._report_sql_query_failure(
-                            e, query, params, count_as_fetch_failure=True
-                        )
-                        return
+                    batch = cursor.fetchmany(batch_size)
                     if not batch:
                         break
-                    yield from batch  # OUTSIDE any try/except — consumer errors propagate cleanly
+                    yield from batch
+
+    def _execute_sql_query_streaming(
+        self,
+        query: str,
+        params: Sequence[Any] = (),
+        batch_size: int = 10000,
+    ) -> Generator[Row, None, None]:
+        """Execute a SQL query and yield rows in batches.
+
+        Same as stream_sql_query_or_raise, except that on failure it reports a warning,
+        increments num_usage_query_fetch_failures, and stops (does not raise). Consumer
+        errors propagate cleanly because yield is never inside a try/except.
+        """
+        rows = self.stream_sql_query_or_raise(query, params, batch_size)
+        with closing(rows):
+            while True:
+                try:
+                    row = next(rows)
+                except StopIteration:
+                    return
+                except Exception as e:
+                    self._report_sql_query_failure(
+                        e, query, params, count_as_fetch_failure=True
+                    )
+                    return
+                yield row  # OUTSIDE any try/except — consumer errors propagate cleanly
 
     @cached(cachetools.FIFOCache(maxsize=_MAX_CONCURRENT_CATALOGS))
     def get_schema_tags(self, catalog: str) -> Dict[str, List[UnityCatalogTag]]:

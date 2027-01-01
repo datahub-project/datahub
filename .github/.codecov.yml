@@ -23,6 +23,12 @@ flag_management:
     - name: frontend-java
       paths:
         - "datahub-frontend/**"
+    # acryl-spark-lineage coverage is uploaded from spark-smoke-test.yml, a different CI job
+    # (and path filter) than the Java SDK upload under metadata-integration; a separate flag
+    # stops one upload from replacing the other's files in carryforward.
+    - name: spark-lineage
+      paths:
+        - "metadata-integration/java/acryl-spark-lineage/**"
     - name: backend
       paths:
         - "metadata-models/**"

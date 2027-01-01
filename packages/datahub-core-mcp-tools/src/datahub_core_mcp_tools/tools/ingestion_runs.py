@@ -401,8 +401,9 @@ def list_ingestion_run_entities(run_id: str, start: int = 0, count: int = 100) -
                 raise ToolError(f"No run exists at {run_id.strip()}.")
         else:
             out["message"] = (
-                "No aspects were recorded for this run id. Check the id: a run that "
-                "wrote nothing and an unknown run id look the same."
+                "No visible aspects were returned for this run id. Check the id: a run "
+                "that wrote nothing, an unknown run id, and a run whose rows you lack "
+                "permission to read look the same."
             )
     return out
 

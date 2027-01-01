@@ -7,8 +7,6 @@ from unittest.mock import Mock, patch
 import pytest
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
-
-# Import the classes we're testing
 from datahub.ingestion.source.kafka_connect.common import (
     CLOUD_JDBC_SOURCE_CLASSES,
     POSTGRES_CDC_SOURCE_CLOUD,
@@ -22,6 +20,9 @@ from datahub.ingestion.source.kafka_connect.common import (
     has_three_level_hierarchy,
 )
 from datahub.ingestion.source.kafka_connect.connector_registry import ConnectorRegistry
+
+# Import the classes we're testing
+from datahub.ingestion.source.kafka_connect.java_regex import java_pattern_class
 from datahub.ingestion.source.kafka_connect.kafka_connect import KafkaConnectSource
 from datahub.ingestion.source.kafka_connect.sink_connectors import (
     S3_SINK_CONNECTOR_CLASS,
@@ -1958,7 +1959,7 @@ class TestFullConnectorConfigValidation:
 
             # Apply regex transformation
             try:
-                from java.util.regex import Pattern
+                Pattern = java_pattern_class()
 
                 pattern = Pattern.compile(transform_regex)
                 matcher = pattern.matcher(original_topic)

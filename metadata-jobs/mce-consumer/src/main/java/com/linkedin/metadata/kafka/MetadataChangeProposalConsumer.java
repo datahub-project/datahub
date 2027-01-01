@@ -9,6 +9,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.EventUtils;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.kafka.config.MetadataChangeProposalProcessorCondition;
 import com.linkedin.metadata.kafka.context.inbound.InboundContextResolver;
@@ -90,6 +91,8 @@ public class MetadataChangeProposalConsumer {
     final MetadataChangeProposal event;
     try {
       event = EventUtils.avroToPegasusMCP(record);
+      // Only GMS may set snapshot markers, so drop any that arrive on the MCP topic.
+      VersionSnapshotMarker.strip(event.getSystemMetadata());
 
       eventContext.withQueueSpan(
           "consume",
@@ -118,8 +121,14 @@ public class MetadataChangeProposalConsumer {
 
               log.info("Successfully processed MCP event urn: {}", event.getEntityUrn());
             } catch (Throwable throwable) {
-              log.error("MCP Processor Error", throwable);
-              log.error("Message: {}", record);
+              // Read raw values: the typed getters throw on a malformed field, which would skip the
+              // failure topic below.
+              log.error(
+                  "MCP Processor Error: urn={}, aspect={}, changeType={}",
+                  event.data().get("entityUrn"),
+                  event.data().get("aspectName"),
+                  event.data().get("changeType"),
+                  throwable);
               Span currentSpan = Span.current();
               currentSpan.recordException(throwable);
               currentSpan.setStatus(StatusCode.ERROR, throwable.getMessage());

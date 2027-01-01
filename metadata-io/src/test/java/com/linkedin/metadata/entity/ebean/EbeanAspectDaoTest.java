@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -32,6 +33,7 @@ import com.linkedin.metadata.EbeanTestUtils;
 import com.linkedin.metadata.aspect.EntityAspect;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
+import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.config.EbeanConfiguration;
 import com.linkedin.metadata.entity.AspectWriteDisabledException;
 import com.linkedin.metadata.entity.ConditionalSaveResult;
@@ -41,6 +43,7 @@ import com.linkedin.metadata.entity.OptimisticLockConflictException;
 import com.linkedin.metadata.entity.TransactionResult;
 import com.linkedin.metadata.entity.storage.PrimaryStorageResolver;
 import com.linkedin.metadata.entity.storage.PrimaryStorageTestUtils;
+import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.SystemMetadata;
@@ -48,7 +51,9 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.ebean.Database;
 import io.ebean.DuplicateKeyException;
+import io.ebean.Query;
 import io.ebean.test.LoggedSql;
+import io.ebeaninternal.api.SpiQuery;
 import jakarta.persistence.PersistenceException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
@@ -371,6 +376,164 @@ public class EbeanAspectDaoTest {
     long rows =
         testDao.streamAspectBatches(opContext, args, stream -> streamedRowCount(stream, args));
     assertEquals(rows, 5L, "stream should yield all 5 latest rows within the limit");
+  }
+
+  @Test
+  public void testStreamAspectBatchesEmitsLatestVersionIndexHintOnlyWhenAsked() {
+    insertTestData();
+    var args = new com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs();
+    args.urnLike = "urn:li:test:%";
+
+    LoggedSql.start();
+    long plainRows =
+        testDao.streamAspectBatches(opContext, args, stream -> streamedRowCount(stream, args));
+    String plainSql = String.join(" ", snapshotStoppedSql()).toLowerCase();
+
+    args.latestVersionIndexHint = true;
+    LoggedSql.start();
+    long hintedRows =
+        testDao.streamAspectBatches(opContext, args, stream -> streamedRowCount(stream, args));
+    String hintedSql = String.join(" ", snapshotStoppedSql()).toLowerCase();
+
+    String hint = "select /*+ index(t0 idx_version_urn_aspect) */";
+    assertFalse(plainSql.contains(hint), plainSql);
+    assertTrue(hintedSql.contains(hint), hintedSql);
+    // H2 reads the hint as a comment, so the hinted scan returns the same rows.
+    assertEquals(plainRows, 3L);
+    assertEquals(hintedRows, 3L);
+  }
+
+  @Test
+  public void testStreamAspectBatchesOrderByCreatedOnKeysetPagination() {
+    long t1 = 1_700_000_001_000L;
+    long t2 = 1_700_000_002_000L;
+    long t3 = 1_700_000_003_000L;
+    // Deliberately insert out of order and with timestamp/URN ties to exercise tie-breaking.
+    insertAspect("urn:li:test:b", "aspect2", 0, "m5", t2);
+    insertAspect("urn:li:test:a", "aspect2", 0, "m3", t2);
+    insertAspect("urn:li:test:a", "aspect1", 0, "m2", t2);
+    insertAspect("urn:li:test:z", "aspect1", 0, "m1", t1);
+    insertAspect("urn:li:test:c", "aspect1", 0, "m6", t3);
+    insertAspect("urn:li:test:b", "aspect1", 0, "m4", t2);
+
+    List<String> collected = new ArrayList<>();
+    Timestamp lastCreatedOn = null;
+    String lastUrn = null;
+    String lastAspect = null;
+    int pages = 0;
+
+    while (true) {
+      var args =
+          new com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs()
+              .batchSize(2)
+              .limit(2)
+              .gePitEpochMs(t1)
+              .lePitEpochMs(t3)
+              .urnLike("%")
+              .orderByCreatedOn(true)
+              .urnBasedPagination(true)
+              .lastCreatedOn(lastCreatedOn)
+              .lastUrn(lastUrn)
+              .lastAspect(lastAspect);
+
+      List<EbeanAspectV2> page =
+          testDao.streamAspectBatches(
+              opContext,
+              args,
+              stream ->
+                  stream.partition(2).flatMap(java.util.function.Function.identity()).toList());
+      pages++;
+      for (EbeanAspectV2 row : page) {
+        collected.add(row.getUrn() + "|" + row.getAspect());
+      }
+      if (page.size() < 2) {
+        break;
+      }
+      EbeanAspectV2 last = page.get(page.size() - 1);
+      lastCreatedOn = last.getCreatedOn();
+      lastUrn = last.getUrn();
+      lastAspect = last.getAspect();
+    }
+
+    assertEquals(
+        collected,
+        List.of(
+            "urn:li:test:z|aspect1",
+            "urn:li:test:a|aspect1",
+            "urn:li:test:a|aspect2",
+            "urn:li:test:b|aspect1",
+            "urn:li:test:b|aspect2",
+            "urn:li:test:c|aspect1"),
+        "Keyset pagination by (createdon, urn, aspect) should yield every row once in order");
+    assertEquals(pages, 4, "6 rows with page size 2 should terminate on the 4th (empty) page");
+  }
+
+  @Test
+  public void testStreamAspectBatchesOrderByCreatedOnIgnoresStartOffset() {
+    long t1 = 1_700_000_010_000L;
+    long t2 = 1_700_000_011_000L;
+    long t3 = 1_700_000_012_000L;
+    insertAspect("urn:li:test:1", "aspect1", 0, "m1", t1);
+    insertAspect("urn:li:test:2", "aspect1", 0, "m2", t2);
+    insertAspect("urn:li:test:3", "aspect1", 0, "m3", t3);
+
+    var args =
+        new com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs()
+            .start(2)
+            .batchSize(10)
+            .limit(10)
+            .gePitEpochMs(t1)
+            .lePitEpochMs(t3)
+            .orderByCreatedOn(true)
+            .urnBasedPagination(false);
+
+    List<EbeanAspectV2> rows =
+        testDao.streamAspectBatches(
+            opContext,
+            args,
+            stream ->
+                stream.partition(10).flatMap(java.util.function.Function.identity()).toList());
+    assertEquals(rows.size(), 3, "orderByCreatedOn should ignore non-zero start offset");
+    assertEquals(rows.get(0).getUrn(), "urn:li:test:1");
+  }
+
+  @DataProvider(name = "queryTimeouts")
+  public Object[][] queryTimeouts() {
+    return new Object[][] {{0, false}, {0, true}, {30, false}, {30, true}};
+  }
+
+  @Test(dataProvider = "queryTimeouts")
+  public void testStreamAspectBatchesQueryTimeout(int timeoutSeconds, boolean orderByCreatedOn) {
+    insertAspect("urn:li:test:1", "aspect1", 0, "m1", 1_700_000_010_000L);
+    AtomicReference<Query<EbeanAspectV2>> query = new AtomicReference<>();
+    Database spyServer = spy(server);
+    doAnswer(
+            invocation -> {
+              query.set((Query<EbeanAspectV2>) invocation.callRealMethod());
+              return query.get();
+            })
+        .when(spyServer)
+        .find(EbeanAspectV2.class);
+    EbeanAspectDao dao =
+        new EbeanAspectDao(
+            PrimaryStorageTestUtils.ebeanResolver(spyServer),
+            EbeanConfiguration.testDefault,
+            mock(MetricUtils.class),
+            List.of(),
+            null,
+            new PlainAspectTableResolver(),
+            new PassThroughScopedTransactionFactory(spyServer));
+    var args =
+        new com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs()
+            .batchSize(10)
+            .limit(10)
+            .orderByCreatedOn(orderByCreatedOn)
+            .queryTimeoutSeconds(timeoutSeconds);
+
+    long rows = dao.streamAspectBatches(opContext, args, stream -> streamedRowCount(stream, args));
+
+    assertEquals(rows, 1L);
+    assertEquals(((SpiQuery<?>) query.get()).timeout(), timeoutSeconds);
   }
 
   private static long streamedRowCount(
@@ -1692,6 +1855,45 @@ public class EbeanAspectDaoTest {
                 after.getSystemMetadata())
             .getVersion(),
         "3");
+  }
+
+  @DataProvider(name = "keyOnlyBatches")
+  public Object[][] keyOnlyBatches() {
+    return new Object[][] {
+      // The duplicate proves the only key exists, so there is nothing left to write
+      {List.of("urn:li:corpuser:keyOnly1"), 1},
+      // The rollback also discarded the other key, so the batch must be retried
+      {List.of("urn:li:corpuser:keyOnly1", "urn:li:corpuser:keyOnly2"), 2}
+    };
+  }
+
+  @Test(dataProvider = "keyOnlyBatches")
+  public void testDuplicateKeyRetryForKeyOnlyBatch(List<String> urns, int expectedAttempts) {
+    EntitySpec corpUserSpec = opContext.getEntityRegistry().getEntitySpec(CORP_USER_ENTITY_NAME);
+    List<BatchItem> items = new ArrayList<>();
+    for (String urn : urns) {
+      BatchItem item = mock(BatchItem.class);
+      when(item.getUrn()).thenReturn(UrnUtils.getUrn(urn));
+      when(item.getAspectName()).thenReturn(corpUserSpec.getKeyAspectName());
+      when(item.getEntitySpec()).thenReturn(corpUserSpec);
+      items.add(item);
+    }
+    AspectsBatch batch = mock(AspectsBatch.class);
+    doReturn(items).when(batch).getItems();
+
+    AtomicInteger attempts = new AtomicInteger();
+    testDao.runInTransactionWithRetryUnlocked(
+        opContext,
+        txContext -> {
+          if (attempts.incrementAndGet() == 1) {
+            throw new DuplicateKeyException("dup", null);
+          }
+          return TransactionResult.commit("");
+        },
+        batch,
+        3);
+
+    assertEquals(attempts.get(), expectedAttempts);
   }
 
   @Test

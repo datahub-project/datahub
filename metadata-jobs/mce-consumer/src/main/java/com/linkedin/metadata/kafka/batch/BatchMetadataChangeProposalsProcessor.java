@@ -12,6 +12,7 @@ import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.gms.factory.entityclient.RestliEntityClientFactory;
 import com.linkedin.metadata.EventUtils;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.dao.throttle.ThrottleSensor;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.kafka.InboundRecordProperties;
@@ -243,6 +244,8 @@ public class BatchMetadataChangeProposalsProcessor {
       final MetadataChangeProposal mcp;
       try {
         mcp = EventUtils.avroToPegasusMCP(record);
+        // Only GMS may set snapshot markers, so drop any that arrive on the MCP topic.
+        VersionSnapshotMarker.strip(mcp.getSystemMetadata());
       } catch (IOException e) {
         log.error(
             "Unrecoverable message deserialization error. Cannot forward to failure topic.", e);
@@ -369,8 +372,10 @@ public class BatchMetadataChangeProposalsProcessor {
 
     // A batch holds unrelated queued proposals, so an invalid proposal must not fail the rest:
     // the entity client returns the proposals it rejected, and those alone are dead-lettered.
-    // Each call carries one entity-client group, which the client writes in one go, so any
-    // other failure leaves nothing of that group written and dead-letters just that group.
+    // Each call carries one entity-client group. The client writes its versioned aspects in one
+    // transaction, after any timeseries aspects. If a proposal in it adds a reference to an unknown
+    // entity type, the client rejects that proposal and writes the rest one at a time. Any other
+    // failure of the group write dead-letters just that group.
     for (List<MetadataChangeProposal> group :
         Lists.partition(batch, Math.max(1, entityClientConfig.getBatchIngestSize()))) {
       try {

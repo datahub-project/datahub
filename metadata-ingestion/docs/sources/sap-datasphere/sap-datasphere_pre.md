@@ -29,8 +29,19 @@ The connector supports three authentication methods (in priority order):
 
 1. Log into your SAP Datasphere tenant as DW Administrator.
 2. Navigate to **System → Administration → App Integration**.
-3. Click **Add a New OAuth Client** → Purpose: **API Access**.
-4. Note the generated `client_id`, `client_secret`, and the OAuth Token URL (this is your `xsuaa_url`).
+3. Click **Add a New OAuth Client** → Purpose: **Technical User**.
+4. Assign the client a role that can read the spaces and their objects, for
+   example a scoped role based on **DW Viewer** or **DW Modeler**.
+5. Note the generated `client_id`, `client_secret`, and the OAuth Token URL (this is your `xsuaa_url`).
+
+An **API Access** client gets a token but acts as no user, so every catalog and
+dwaas-core call returns **HTTP 403** (the API's response body reads
+_"Authenticated user is not permitted to perform the requested operation"_).
+In DataHub this shows as a **Failed to list spaces** failure whose context is
+`403 Client Error: Forbidden` on the `.../catalog/spaces` URL, or as Test
+Connection passing authentication but failing **Containers** with
+`Could not list spaces`. If you see either, recreate the client with the
+**Technical User** purpose.
 
 #### Space membership
 

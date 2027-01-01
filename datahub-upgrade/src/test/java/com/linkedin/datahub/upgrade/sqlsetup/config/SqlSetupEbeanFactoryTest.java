@@ -9,8 +9,12 @@ import io.ebean.Database;
 import io.ebean.DatabaseFactory;
 import io.ebean.config.DatabaseConfig;
 import io.ebean.datasource.DataSourceConfig;
+import java.util.HashMap;
+import java.util.Map;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.MockitoAnnotations;
+import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -30,21 +34,16 @@ public class SqlSetupEbeanFactoryTest {
     System.setProperty("CREATE_DB", "true");
   }
 
+  @AfterMethod
+  public void tearDown() {
+    System.clearProperty("CREATE_DB");
+  }
+
   @Test
   public void testCreateServerWithMysqlAndCreateDb() {
     String originalUrl = "jdbc:mysql://localhost:3306/datahub";
-    when(mockDatabaseConfig.getDataSourceConfig()).thenReturn(mockDataSourceConfig);
-    when(mockDataSourceConfig.getUrl()).thenReturn(originalUrl);
-
-    // Mock the DatabaseFactory.create method
-    Database mockDatabase = mock(Database.class);
     try (var mockedStatic = mockStatic(DatabaseFactory.class)) {
-      mockedStatic.when(() -> DatabaseFactory.create(mockDatabaseConfig)).thenReturn(mockDatabase);
-
-      Database result = sqlSetupEbeanFactory.createServer(mockDatabaseConfig);
-
-      assertNotNull(result);
-      assertEquals(result, mockDatabase);
+      assertCreatesServer(mockedStatic, originalUrl);
 
       // Verify that the URL was modified to remove database name
       verify(mockDataSourceConfig).url(contains("jdbc:mysql://localhost:3306/"));
@@ -56,65 +55,46 @@ public class SqlSetupEbeanFactoryTest {
     System.setProperty("CREATE_DB", "false");
 
     String originalUrl = "jdbc:mysql://localhost:3306/datahub";
-    when(mockDatabaseConfig.getDataSourceConfig()).thenReturn(mockDataSourceConfig);
-    when(mockDataSourceConfig.getUrl()).thenReturn(originalUrl);
-
-    // Mock the DatabaseFactory.create method
-    Database mockDatabase = mock(Database.class);
     try (var mockedStatic = mockStatic(DatabaseFactory.class)) {
-      mockedStatic.when(() -> DatabaseFactory.create(mockDatabaseConfig)).thenReturn(mockDatabase);
-
-      Database result = sqlSetupEbeanFactory.createServer(mockDatabaseConfig);
-
-      assertNotNull(result);
-      assertEquals(result, mockDatabase);
-
-      // Verify that the original URL was kept
-      verify(mockDataSourceConfig).url(originalUrl);
+      assertCreatesServerWithSameUrl(mockedStatic, originalUrl);
     }
   }
 
   @Test
   public void testCreateServerWithPostgres() {
     String originalUrl = "jdbc:postgresql://localhost:5432/datahub";
-    when(mockDatabaseConfig.getDataSourceConfig()).thenReturn(mockDataSourceConfig);
-    when(mockDataSourceConfig.getUrl()).thenReturn(originalUrl);
-
-    // Mock the DatabaseFactory.create method
-    Database mockDatabase = mock(Database.class);
     try (var mockedStatic = mockStatic(DatabaseFactory.class)) {
-      mockedStatic.when(() -> DatabaseFactory.create(mockDatabaseConfig)).thenReturn(mockDatabase);
+      assertCreatesServerWithSameUrl(mockedStatic, originalUrl);
+    }
+  }
 
-      Database result = sqlSetupEbeanFactory.createServer(mockDatabaseConfig);
+  @Test
+  public void testCreateServerDropsDefaultSocketTimeoutOnly() {
+    Map<String, String> driverProperties =
+        new HashMap<>(Map.of("socketTimeout", "3600000", "connectTimeout", "10000"));
+    when(mockDataSourceConfig.getCustomProperties()).thenReturn(driverProperties);
+    try (var mockedStatic = mockStatic(DatabaseFactory.class)) {
+      assertCreatesServer(
+          mockedStatic, "jdbc:mysql://localhost:3306/datahub?socketTimeout=7200000");
+    }
 
-      assertNotNull(result);
-      assertEquals(result, mockDatabase);
+    assertEquals(driverProperties, Map.of("connectTimeout", "10000"));
+    verify(mockDataSourceConfig).url(contains("socketTimeout=7200000"));
+  }
 
-      // Verify that the original URL was kept for PostgreSQL
-      verify(mockDataSourceConfig).url(originalUrl);
+  @Test
+  public void testCreateServerWithoutDriverProperties() {
+    when(mockDataSourceConfig.getCustomProperties()).thenReturn(null);
+    try (var mockedStatic = mockStatic(DatabaseFactory.class)) {
+      assertCreatesServer(mockedStatic, "jdbc:mysql://localhost:3306/datahub");
     }
   }
 
   @Test
   public void testCreateServerWithException() {
     String originalUrl = "jdbc:mysql://localhost:3306/datahub";
-    when(mockDatabaseConfig.getDataSourceConfig()).thenReturn(mockDataSourceConfig);
-    when(mockDataSourceConfig.getUrl()).thenReturn(originalUrl);
-
-    // Mock the DatabaseFactory.create method to throw exception
     try (var mockedStatic = mockStatic(DatabaseFactory.class)) {
-      mockedStatic
-          .when(() -> DatabaseFactory.create(mockDatabaseConfig))
-          .thenThrow(new RuntimeException("Database connection failed"));
-
-      try {
-        sqlSetupEbeanFactory.createServer(mockDatabaseConfig);
-        assertTrue(false, "Expected RuntimeException to be thrown");
-      } catch (RuntimeException e) {
-        assertEquals(
-            e.getMessage(),
-            "Failed to create SqlSetup database connection: Database connection failed");
-      }
+      assertConnectionFailureReported(mockedStatic, originalUrl);
     }
   }
 
@@ -131,20 +111,8 @@ public class SqlSetupEbeanFactoryTest {
     };
 
     for (String testUrl : testUrls) {
-      when(mockDatabaseConfig.getDataSourceConfig()).thenReturn(mockDataSourceConfig);
-      when(mockDataSourceConfig.getUrl()).thenReturn(testUrl);
-
-      // Mock the DatabaseFactory.create method
-      Database mockDatabase = mock(Database.class);
       try (var mockedStatic = mockStatic(DatabaseFactory.class)) {
-        mockedStatic
-            .when(() -> DatabaseFactory.create(mockDatabaseConfig))
-            .thenReturn(mockDatabase);
-
-        Database result = sqlSetupEbeanFactory.createServer(mockDatabaseConfig);
-
-        assertNotNull(result);
-        assertEquals(result, mockDatabase);
+        assertCreatesServer(mockedStatic, testUrl);
       }
     }
   }
@@ -165,20 +133,8 @@ public class SqlSetupEbeanFactoryTest {
     };
 
     for (String testUrl : testUrls) {
-      when(mockDatabaseConfig.getDataSourceConfig()).thenReturn(mockDataSourceConfig);
-      when(mockDataSourceConfig.getUrl()).thenReturn(testUrl);
-
-      // Mock the DatabaseFactory.create method
-      Database mockDatabase = mock(Database.class);
       try (var mockedStatic = mockStatic(DatabaseFactory.class)) {
-        mockedStatic
-            .when(() -> DatabaseFactory.create(mockDatabaseConfig))
-            .thenReturn(mockDatabase);
-
-        Database result = sqlSetupEbeanFactory.createServer(mockDatabaseConfig);
-
-        assertNotNull(result);
-        assertEquals(result, mockDatabase);
+        assertCreatesServer(mockedStatic, testUrl);
       }
     }
   }
@@ -187,67 +143,25 @@ public class SqlSetupEbeanFactoryTest {
   public void testCreateServerWithCreateDbFalse() {
     System.setProperty("CREATE_DB", "false");
 
-    String nonDBUrl = "jdbc:mysql://localhost:3306/";
     String originalUrl = "jdbc:mysql://localhost:3306/datahub";
-    when(mockDatabaseConfig.getDataSourceConfig()).thenReturn(mockDataSourceConfig);
-    when(mockDataSourceConfig.getUrl()).thenReturn(originalUrl);
-
-    // Mock the DatabaseFactory.create method
-    Database mockDatabase = mock(Database.class);
     try (var mockedStatic = mockStatic(DatabaseFactory.class)) {
-      mockedStatic.when(() -> DatabaseFactory.create(mockDatabaseConfig)).thenReturn(mockDatabase);
-
-      Database result = sqlSetupEbeanFactory.createServer(mockDatabaseConfig);
-
-      assertNotNull(result);
-      assertEquals(result, mockDatabase);
-
-      // Verify that the original URL was kept
-      verify(mockDataSourceConfig).url(originalUrl);
+      assertCreatesServerWithSameUrl(mockedStatic, originalUrl);
     }
   }
 
   @Test
   public void testCreateServerWithPostgresAlwaysKeepsOriginalUrl() {
     String originalUrl = "jdbc:postgresql://localhost:5432/datahub";
-    when(mockDatabaseConfig.getDataSourceConfig()).thenReturn(mockDataSourceConfig);
-    when(mockDataSourceConfig.getUrl()).thenReturn(originalUrl);
-
-    // Mock the DatabaseFactory.create method
-    Database mockDatabase = mock(Database.class);
     try (var mockedStatic = mockStatic(DatabaseFactory.class)) {
-      mockedStatic.when(() -> DatabaseFactory.create(mockDatabaseConfig)).thenReturn(mockDatabase);
-
-      Database result = sqlSetupEbeanFactory.createServer(mockDatabaseConfig);
-
-      assertNotNull(result);
-      assertEquals(result, mockDatabase);
-
-      // Verify that the original URL was kept for PostgreSQL
-      verify(mockDataSourceConfig).url(originalUrl);
+      assertCreatesServerWithSameUrl(mockedStatic, originalUrl);
     }
   }
 
   @Test
   public void testCreateServerWithExceptionHandling() {
     String originalUrl = "jdbc:mysql://localhost:3306/datahub";
-    when(mockDatabaseConfig.getDataSourceConfig()).thenReturn(mockDataSourceConfig);
-    when(mockDataSourceConfig.getUrl()).thenReturn(originalUrl);
-
-    // Mock the DatabaseFactory.create method to throw exception
     try (var mockedStatic = mockStatic(DatabaseFactory.class)) {
-      mockedStatic
-          .when(() -> DatabaseFactory.create(mockDatabaseConfig))
-          .thenThrow(new RuntimeException("Database connection failed"));
-
-      try {
-        sqlSetupEbeanFactory.createServer(mockDatabaseConfig);
-        assertTrue(false, "Expected RuntimeException to be thrown");
-      } catch (RuntimeException e) {
-        assertEquals(
-            e.getMessage(),
-            "Failed to create SqlSetup database connection: Database connection failed");
-      }
+      assertConnectionFailureReported(mockedStatic, originalUrl);
     }
   }
 
@@ -269,6 +183,45 @@ public class SqlSetupEbeanFactoryTest {
       assertTrue(false, "Expected NullPointerException to be thrown");
     } catch (NullPointerException e) {
       // Expected behavior
+    }
+  }
+
+  private void stubUrl(String url) {
+    when(mockDatabaseConfig.getDataSourceConfig()).thenReturn(mockDataSourceConfig);
+    when(mockDataSourceConfig.getUrl()).thenReturn(url);
+  }
+
+  private void assertCreatesServer(MockedStatic<DatabaseFactory> databaseFactory, String url) {
+    stubUrl(url);
+    Database mockDatabase = mock(Database.class);
+    databaseFactory.when(() -> DatabaseFactory.create(mockDatabaseConfig)).thenReturn(mockDatabase);
+
+    Database result = sqlSetupEbeanFactory.createServer(mockDatabaseConfig);
+
+    assertNotNull(result);
+    assertEquals(result, mockDatabase);
+  }
+
+  private void assertCreatesServerWithSameUrl(
+      MockedStatic<DatabaseFactory> databaseFactory, String url) {
+    assertCreatesServer(databaseFactory, url);
+    verify(mockDataSourceConfig).url(url);
+  }
+
+  private void assertConnectionFailureReported(
+      MockedStatic<DatabaseFactory> databaseFactory, String url) {
+    stubUrl(url);
+    databaseFactory
+        .when(() -> DatabaseFactory.create(mockDatabaseConfig))
+        .thenThrow(new RuntimeException("Database connection failed"));
+
+    try {
+      sqlSetupEbeanFactory.createServer(mockDatabaseConfig);
+      assertTrue(false, "Expected RuntimeException to be thrown");
+    } catch (RuntimeException e) {
+      assertEquals(
+          e.getMessage(),
+          "Failed to create SqlSetup database connection: Database connection failed");
     }
   }
 }

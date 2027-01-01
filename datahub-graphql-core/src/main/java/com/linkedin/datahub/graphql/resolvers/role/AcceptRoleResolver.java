@@ -58,8 +58,8 @@ public class AcceptRoleResolver implements DataFetcher<CompletableFuture<Boolean
                 _inviteTokenService.getVerifiedInviteToken(
                     context.getOperationContext(), inviteTokenStr);
             if (inviteToken == null) {
-              throw new RuntimeException(
-                  String.format("Invite token %s is invalid", inviteTokenStr));
+              // Never put the token in a message: it is logged and returned to the client.
+              throw new RuntimeException("Invite token is invalid");
             }
 
             final Urn roleUrn = inviteToken.hasRole() ? inviteToken.getRole() : null;
@@ -89,8 +89,7 @@ public class AcceptRoleResolver implements DataFetcher<CompletableFuture<Boolean
 
             return true;
           } catch (Exception e) {
-            throw new RuntimeException(
-                String.format("Failed to accept role using invite token %s", inviteTokenStr), e);
+            throw new RuntimeException("Failed to accept role using invite token", e);
           }
         },
         this.getClass().getSimpleName(),

@@ -6,12 +6,18 @@ import static org.testng.Assert.*;
 
 import com.datahub.authentication.Actor;
 import com.datahub.authentication.Authentication;
+import com.datahub.authentication.InviteTokenConfiguration;
 import com.datahub.authentication.invite.InviteTokenService;
 import com.datahub.authorization.role.RoleService;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.AcceptRoleInput;
+import com.linkedin.entity.Aspect;
+import com.linkedin.entity.EntityResponse;
+import com.linkedin.entity.EnvelopedAspect;
+import com.linkedin.entity.EnvelopedAspectMap;
+import com.linkedin.entity.client.EntityClient;
 import com.linkedin.entity.client.EntityClientCache;
 import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.identity.InviteToken;
@@ -19,6 +25,7 @@ import com.linkedin.identity.RoleMembership;
 import com.linkedin.metadata.entity.EntityService;
 import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.services.SecretService;
 import java.util.List;
 import java.util.Set;
 import org.testng.annotations.BeforeMethod;
@@ -80,6 +87,65 @@ public class AcceptRoleResolverTest {
     when(_dataFetchingEnvironment.getArgument(eq("input"))).thenReturn(input);
 
     assertThrows(() -> _resolver.get(_dataFetchingEnvironment).join());
+    verify(_roleService, never()).batchAssignRoleToActors(any(), any(), any());
+  }
+
+  @Test
+  public void testRejectedInviteTokenIsNotInTheError() throws Exception {
+    QueryContext mockContext = getMockAllowContext();
+    when(_dataFetchingEnvironment.getContext()).thenReturn(mockContext);
+    when(mockContext.getAuthentication()).thenReturn(_authentication);
+    String rawToken = "raw-invite-token-value";
+    when(_inviteTokenService.getVerifiedInviteToken(any(), eq(rawToken))).thenReturn(null);
+
+    AcceptRoleInput input = new AcceptRoleInput();
+    input.setInviteToken(rawToken);
+    when(_dataFetchingEnvironment.getArgument(eq("input"))).thenReturn(input);
+
+    // The error message is logged and returned to the client, so it must not carry the token.
+    Throwable error =
+        expectThrows(Throwable.class, () -> _resolver.get(_dataFetchingEnvironment).join());
+    for (Throwable t = error; t != null; t = t.getCause()) {
+      assertFalse(String.valueOf(t.getMessage()).contains(rawToken));
+    }
+  }
+
+  @Test
+  public void testExpiredInviteTokenRejected() throws Exception {
+    final EntityClient entityClient = mock(EntityClient.class);
+    final SecretService secretService = mock(SecretService.class);
+    when(secretService.hashString(INVITE_TOKEN_STRING)).thenReturn("hashed");
+    when(secretService.decrypt(any(), eq(ENCRYPTED_INVITE_TOKEN_STRING)))
+        .thenReturn(INVITE_TOKEN_STRING);
+    final InviteToken expired =
+        new InviteToken()
+            .setToken(ENCRYPTED_INVITE_TOKEN_STRING)
+            .setRole(roleUrn)
+            .setExpiresAt(System.currentTimeMillis() - 1000);
+    final EnvelopedAspectMap aspects = new EnvelopedAspectMap();
+    aspects.put("inviteToken", new EnvelopedAspect().setValue(new Aspect(expired.data())));
+    when(entityClient.getV2(any(), eq("inviteToken"), any(), any()))
+        .thenReturn(new EntityResponse().setAspects(aspects));
+    final AcceptRoleResolver resolver =
+        new AcceptRoleResolver(
+            _roleService,
+            new InviteTokenService(
+                entityClient,
+                secretService,
+                _systemOperationContext,
+                new InviteTokenConfiguration()),
+            _entityService,
+            _systemEntityClient,
+            _systemOperationContext);
+
+    QueryContext mockContext = getMockAllowContext();
+    when(_dataFetchingEnvironment.getContext()).thenReturn(mockContext);
+    when(mockContext.getAuthentication()).thenReturn(_authentication);
+    AcceptRoleInput input = new AcceptRoleInput();
+    input.setInviteToken(INVITE_TOKEN_STRING);
+    when(_dataFetchingEnvironment.getArgument(eq("input"))).thenReturn(input);
+
+    assertThrows(() -> resolver.get(_dataFetchingEnvironment).join());
     verify(_roleService, never()).batchAssignRoleToActors(any(), any(), any());
   }
 

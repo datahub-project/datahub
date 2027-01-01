@@ -1,9 +1,13 @@
 package com.linkedin.metadata.search.elasticsearch.query.v3;
 
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_MAPPING_FIELD;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.google.common.base.Ticker;
+import com.linkedin.common.urn.Urn;
+import com.linkedin.entity.Aspect;
 import com.linkedin.metadata.config.search.ExactMatchConfiguration;
 import com.linkedin.metadata.config.search.PartialConfiguration;
 import com.linkedin.metadata.config.search.SearchConfiguration;
@@ -11,6 +15,7 @@ import com.linkedin.metadata.config.search.SearchTemplateConfiguration;
 import com.linkedin.metadata.config.search.WordGramConfiguration;
 import com.linkedin.metadata.config.search.custom.CustomSearchConfiguration;
 import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.models.LogicalValueType;
 import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.metadata.models.annotation.SearchScoreAnnotation;
 import com.linkedin.metadata.query.SearchFlags;
@@ -48,9 +53,13 @@ import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateQ
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateRuntimes;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateSynonyms;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateViewer;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateWordLists;
 import com.linkedin.metadata.search.elasticsearch.query.template.StructuredPropertyClauses;
 import com.linkedin.metadata.search.elasticsearch.query.template.StructuredPropertyReferences;
 import com.linkedin.metadata.search.elasticsearch.query.template.StructuredPropertySubfields;
+import com.linkedin.metadata.search.elasticsearch.query.v3.ranking.RankingFieldMappings;
+import com.linkedin.metadata.search.elasticsearch.query.v3.ranking.RankingFields;
+import com.linkedin.metadata.search.elasticsearch.query.v3.ranking.SignalRescoreCompiler;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.search.template.SearchTemplateBoost;
 import com.linkedin.search.template.SearchTemplateBoostArray;
@@ -58,11 +67,13 @@ import com.linkedin.search.template.SearchTemplateDialect;
 import com.linkedin.search.template.StructuredPropertyClause;
 import com.linkedin.search.template.StructuredPropertyOperator;
 import com.linkedin.search.template.StructuredPropertyQuery;
+import com.linkedin.structured.StructuredPropertyDefinition;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -94,6 +105,20 @@ public class SearchV3QueryBuilder {
   private final SearchConfiguration searchConfiguration;
   private final V3SearchQueryBuilder keywordQueryBuilder;
   private final StructuredPropertySearchCatalog structuredPropertySearchCatalog;
+  private final SignalRescoreCompiler rescoreCompiler;
+  private final IndexFieldMappings fieldMappings;
+
+  /** The engine's own rescore ceiling, used when the deployment sets no ranking window limit. */
+  private static final int ENGINE_MAX_RESCORE_WINDOW = 10_000;
+
+  /** Property mapping cache lifetime when the deployment sets no structured-property TTL. */
+  private static final long DEFAULT_MAPPING_TTL_SECONDS = 300;
+
+  /**
+   * Clauses per word of the query that joins a name and an ID, which only the templates have. It
+   * reads five fields, but no more than 80 characters and ten words of a query.
+   */
+  private static final int NAME_AND_ID_CLAUSES = 3;
 
   public SearchV3QueryBuilder(
       @Nonnull SearchTemplateLoader loader,
@@ -106,6 +131,21 @@ public class SearchV3QueryBuilder {
     this.keywordQueryBuilder = new V3SearchQueryBuilder(local, customSearchConfiguration);
     this.structuredPropertySearchCatalog =
         new StructuredPropertySearchCatalog(local.getStructuredProperties());
+    SearchTemplateConfiguration templates =
+        local.getV3() == null ? null : local.getV3().getTemplates();
+    this.rescoreCompiler =
+        new SignalRescoreCompiler(
+            templates != null && templates.getMaxRankingWindow() > 0
+                ? templates.getMaxRankingWindow()
+                : ENGINE_MAX_RESCORE_WINDOW);
+    // Mappings follow definitions, so they are read again as often as the definitions are
+    this.fieldMappings =
+        new IndexFieldMappings(
+            local.getStructuredProperties() != null
+                    && local.getStructuredProperties().getCacheTtlSeconds() > 0
+                ? local.getStructuredProperties().getCacheTtlSeconds()
+                : DEFAULT_MAPPING_TTL_SECONDS,
+            Ticker.systemTicker());
   }
 
   @Nonnull
@@ -320,7 +360,39 @@ public class SearchV3QueryBuilder {
           SearchTemplateMustache.render(rewrite(template.getKnn(), opContext, template), context),
           "knn");
     }
-    rejectLeafCap(built, renderedRescore);
+    Integer leafCap = leafCap();
+    int leaves = leafCap == null ? 0 : SearchTemplateJson.countLeaves(built.toString());
+    rejectLeafCap(leafCap, leaves);
+    // The raw rescore and the engine stage (ranking.rescore) count toward the leaf limit only when
+    // the request attaches them; the loader keeps only the nearer of the two. Scroll drops both.
+    EngineStage engineStage = null;
+    if (rescore != null) {
+      int rescoreLeaves = leafCap == null ? 0 : SearchTemplateJson.rescoreLeaves(renderedRescore);
+      int queryLeaves = leaves;
+      QueryRescorerBuilder raw = rescore;
+      engineStage =
+          new EngineStage(
+              () -> {
+                try {
+                  rejectLeafCap(leafCap, queryLeaves + rescoreLeaves);
+                } catch (RuntimeException e) {
+                  SearchTemplateMetrics.renderFailure(opContext, "render");
+                  throw e;
+                }
+                return raw;
+              });
+    } else if (!scroll && hasEngineStage(template)) {
+      engineStage =
+          engineStage(
+              opContext,
+              entitySpecs,
+              template,
+              context,
+              builtContext.rankingFields(),
+              bridge,
+              leafCap,
+              leaves);
+    }
     Map<String, RenderedSearchTemplate.NamedClause> named =
         SearchTemplateMatchReport.namedClauses(built, properties);
     built = TemplateConfiguredScores.apply(opContext, template, entitySpecs, built);
@@ -347,7 +419,77 @@ public class SearchV3QueryBuilder {
         matchTierFields,
         queriedFieldSources(opContext, queriedRoots),
         template.getSearchType(),
-        searchedSynonyms);
+        searchedSynonyms,
+        engineStage);
+  }
+
+  private static boolean hasEngineStage(@Nonnull MergedSearchTemplate template) {
+    return template.getRanking() != null && template.getRanking().hasRescore();
+  }
+
+  /**
+   * The engine stage, compiled when the request attaches it. The leaf limit then counts the query,
+   * {@code queryLeaves}, with the clauses the engine stage adds. Each compile resolves a structured
+   * property or a field once, however many formula terms read it, so a neutral signal counts once
+   * per search.
+   */
+  @Nonnull
+  private EngineStage engineStage(
+      @Nonnull OperationContext opContext,
+      @Nonnull List<EntitySpec> entitySpecs,
+      @Nonnull MergedSearchTemplate template,
+      @Nonnull Map<String, Object> context,
+      @Nonnull RankingFields rankingFields,
+      boolean bridge,
+      @Nullable Integer leafCap,
+      int queryLeaves) {
+    return new EngineStage(
+        () -> {
+          try {
+            SignalRescoreCompiler.Compiled compiled =
+                rescoreCompiler.compile(
+                    template,
+                    context,
+                    rankingFields,
+                    compileMappings(opContext, entitySpecs, bridge));
+            if (compiled == null) {
+              return null;
+            }
+            rejectLeafCap(leafCap, queryLeaves + compiled.leafClauses());
+            return compiled.rescorer();
+          } catch (RuntimeException e) {
+            SearchTemplateMetrics.renderFailure(opContext, "render");
+            throw e;
+          }
+        });
+  }
+
+  /**
+   * The field mappings of one compile, each structured property and field resolved once. Classpath
+   * mode treats stored definitions as absent, so a property signal is neutral there.
+   */
+  @Nonnull
+  private RankingFieldMappings compileMappings(
+      @Nonnull OperationContext opContext, @Nonnull List<EntitySpec> entitySpecs, boolean bridge) {
+    Map<Urn, Optional<String>> properties = new HashMap<>();
+    Map<String, Boolean> numbers = new HashMap<>();
+    Map<String, Boolean> dates = new HashMap<>();
+    return new RankingFieldMappings(
+        propertyUrn ->
+            properties
+                .computeIfAbsent(
+                    propertyUrn,
+                    urn -> {
+                      if (bridge) {
+                        SearchTemplateMetrics.neutralSignal(opContext, "classpath");
+                        return Optional.empty();
+                      }
+                      return Optional.ofNullable(numericPropertyField(opContext, entitySpecs, urn));
+                    })
+                .orElse(null),
+        (field, date) ->
+            (date ? dates : numbers)
+                .computeIfAbsent(field, f -> mappedOnEvery(opContext, entitySpecs, f, date)));
   }
 
   /**
@@ -379,12 +521,14 @@ public class SearchV3QueryBuilder {
    * @param offered the synonyms the context offers a body to loop over
    * @param read the synonyms a render read so far, which a branch the query does not take never
    *     reads
+   * @param rankingFields the name fields this render queries, for the engine-stage name signals
    */
   private record TemplateContext(
       @Nonnull Map<String, Object> values,
       int estimatedClauses,
       @Nonnull List<String> offered,
-      @Nonnull Set<String> read) {
+      @Nonnull Set<String> read,
+      @Nonnull RankingFields rankingFields) {
 
     /** The offered synonyms the renders so far read, in the order offered. */
     @Nonnull
@@ -394,23 +538,28 @@ public class SearchV3QueryBuilder {
   }
 
   /**
-   * The write-time sample cannot see every score function on the request schema. Count the DSL that
-   * will be sent.
+   * The leaf limit a search enforces, or null when none is configured. A plain SearchConfiguration
+   * leaves the cap at 0 and templates disabled; that is not a configured limit. An enabled template
+   * set with a non-positive cap still rejects every render.
    */
-  private void rejectLeafCap(@Nonnull QueryBuilder built, @Nullable String rescore) {
+  @Nullable
+  private Integer leafCap() {
     if (searchConfiguration.getV3() == null || searchConfiguration.getV3().getTemplates() == null) {
-      return;
+      return null;
     }
     SearchTemplateConfiguration templates = searchConfiguration.getV3().getTemplates();
-    // A plain SearchConfiguration leaves the cap at 0 and templates disabled. That is not a
-    // configured limit. An enabled template set with a non-positive cap still rejects the render.
     if (!templates.isEnabled() && templates.getMaxLeafClauses() <= 0) {
-      return;
+      return null;
     }
-    int cap = templates.getMaxLeafClauses();
-    int leaves = SearchTemplateJson.countLeaves(built.toString());
-    leaves += SearchTemplateJson.rescoreLeaves(rescore);
-    if (leaves > cap) {
+    return templates.getMaxLeafClauses();
+  }
+
+  /**
+   * The write-time sample cannot see every score function on the request schema, so a search counts
+   * the DSL it sends: the query, and the rescore it attaches.
+   */
+  private static void rejectLeafCap(@Nullable Integer cap, int leaves) {
+    if (cap != null && leaves > cap) {
       throw new SearchTemplateException(
           "Search template has " + leaves + " leaf clauses and the limit is " + cap);
     }
@@ -453,7 +602,8 @@ public class SearchV3QueryBuilder {
         SearchTemplateNormalizationPolicy.budgetClamp(
             requestedNormalization, operatorEscaped, fieldCounts);
     SearchTemplateQueryShape shape =
-        SearchTemplateQueryShape.of(unquoted, normalization.wildcardMinimumLength());
+        SearchTemplateQueryShape.of(
+            unquoted, normalization.wildcardMinimumLength(), template.getSynonymGroups());
     String sanitized = V3SearchQueryBuilder.splitAlphanumericTokens(operatorEscaped);
     String fuzzyCandidate =
         V3SearchQueryBuilder.makeFuzzyQuery(
@@ -464,7 +614,8 @@ public class SearchV3QueryBuilder {
             normalization.mediumFuzzyEdits());
     int fuzzyMaxExpansions =
         SearchClauseBudget.fuzzyExpansions(sanitized, operatorEscaped, fieldCounts, fuzzyCandidate);
-    String fuzzy = fuzzyMaxExpansions > 0 ? fuzzyCandidate : sanitized;
+    String fuzzy =
+        fuzzyMaxExpansions > 0 ? fuzzyCandidate : V3SearchQueryBuilder.withoutShortWords(sanitized);
     // A spaceless id is a lookup. Edit distance would turn orderz_20240101 into orderz~1.
     if (SearchTemplateQueryShape.stopOnEmptyLight(shape.raw)) {
       fuzzy = sanitized;
@@ -565,7 +716,27 @@ public class SearchV3QueryBuilder {
         exactPath(fieldResolver, "platform", SearchFieldResolver.Intent.FILTER, "platform_urn"));
     context.put(
         SearchTemplateContextVariables.COLUMN_NAME_FIELD,
-        exactPath(fieldResolver, "fieldPaths", SearchFieldResolver.Intent.EXACT, "name_1"));
+        exactPath(fieldResolver, "name_1", SearchFieldResolver.Intent.EXACT, "name_1"));
+    context.put(
+        SearchTemplateContextVariables.COLUMN_QUALIFIED_NAME_FIELD,
+        exactPath(
+            fieldResolver, "fieldPaths", SearchFieldResolver.Intent.EXACT, "qualifiedName_1"));
+    context.put(
+        SearchTemplateContextVariables.COLUMN_NAME_TEXT, analyzedPath(fieldResolver, "name_1"));
+    context.put(
+        SearchTemplateContextVariables.COLUMN_NAME_STEMMED, stemmedPath(fieldResolver, "name_1"));
+    context.put(
+        SearchTemplateContextVariables.COLUMN_QUALIFIED_NAME_TEXT,
+        analyzedPath(fieldResolver, "qualifiedName_1"));
+    context.put(
+        SearchTemplateContextVariables.COLUMN_QUALIFIED_NAME_STEMMED,
+        stemmedPath(fieldResolver, "qualifiedName_1"));
+    context.put(
+        SearchTemplateContextVariables.COLUMN_DESCRIPTION_TEXT,
+        analyzedPath(fieldResolver, "description_1"));
+    context.put(
+        SearchTemplateContextVariables.COLUMN_DESCRIPTION_STEMMED,
+        stemmedPath(fieldResolver, "description_1"));
     String urnExact = exactPath(fieldResolver, "urn", SearchFieldResolver.Intent.EXACT, "urn");
     context.put(SearchTemplateContextVariables.URN_FIELD, urnExact);
     context.put(SearchTemplateContextVariables.URN_EXACT_FIELD, urnExact);
@@ -619,7 +790,9 @@ public class SearchV3QueryBuilder {
     context.put(SearchTemplateContextVariables.RAW, shape.raw);
     context.put(SearchTemplateContextVariables.ESCAPED, shape.escaped);
     context.put(SearchTemplateContextVariables.NORMALIZED, shape.unsplit);
-    context.put(SearchTemplateContextVariables.ALPHANUMERIC_SPLIT, shape.normalized);
+    context.put(
+        SearchTemplateContextVariables.ALPHANUMERIC_SPLIT,
+        V3SearchQueryBuilder.withoutRepeatedWords(shape.normalized));
     context.put(SearchTemplateContextVariables.UNQUOTED_QUERY, unquoted);
     context.put(SearchTemplateContextVariables.UNQUOTED, unquoted);
     context.put(SearchTemplateContextVariables.FUZZY_QUERY, fuzzy);
@@ -680,13 +853,39 @@ public class SearchV3QueryBuilder {
               : "[]");
     }
     context.put(SearchTemplateContextVariables.FLAGS, shape.flags());
+    // Set after the parameters, so a parameter of the same name does not hide a list.
+    context.put(SearchTemplateWordLists.LISTS, template.getLists());
+    context.put(SearchTemplateWordLists.LISTS_JSON, template.getListsJson());
     SearchTemplateContextVariables.requireProduced(
         context.keySet(), template.getParameters().keySet());
     return new TemplateContext(
         context,
         estimatedClauses,
         SearchTemplateQueryShape.capped(shape.synonyms, normalization.synonymCap()),
-        readSynonyms);
+        readSynonyms,
+        new RankingFields(
+            labelTextFields(queriedFields, SearchTemplateFields.ENTITY_NAME_FIELD),
+            labelTextFields(queriedFields, "qualifiedName"),
+            String.valueOf(context.get(SearchTemplateContextVariables.NAME_KEYWORD)),
+            String.valueOf(context.get(SearchTemplateContextVariables.QUALIFIED_NAME_KEYWORD)),
+            String.valueOf(context.get(SearchTemplateContextVariables.ID_KEYWORD))));
+  }
+
+  /**
+   * Analyzed {@code .text} fields of one label among the queried fields, without boosts. The
+   * engine-stage name signals read these, not {@code .stemmed}, so a word matches whole.
+   */
+  @Nonnull
+  private static List<String> labelTextFields(
+      @Nonnull List<SearchFieldConfig> fields, @Nonnull String label) {
+    Set<String> names = new LinkedHashSet<>();
+    for (SearchFieldConfig field : fields) {
+      if (label.equals(field.shortName())
+          && field.fieldName().endsWith(V3SearchFields.TEXT_SUFFIX)) {
+        names.add(field.fieldName());
+      }
+    }
+    return List.copyOf(names);
   }
 
   private static void putScoreFunctions(
@@ -855,7 +1054,8 @@ public class SearchV3QueryBuilder {
       fields = Math.max(fields, plain.size());
       wordGramFields = Math.max(wordGramFields, grams.size());
     }
-    return new SearchClauseBudget.FieldCounts(fields, wordGramFields);
+    // Like a word gram field, each of these clauses reads a word once and is never fuzzy
+    return new SearchClauseBudget.FieldCounts(fields, wordGramFields + NAME_AND_ID_CLAUSES);
   }
 
   /**
@@ -1022,6 +1222,22 @@ public class SearchV3QueryBuilder {
     }
     if (resolved.getSubfields().contains(V3SearchFields.STEMMED)) {
       return resolved.getPath() + V3SearchFields.STEMMED_SUFFIX;
+    }
+    return resolved.getPath();
+  }
+
+  @Nonnull
+  private static String stemmedPath(@Nonnull SearchFieldResolver resolver, @Nonnull String field) {
+    if (!resolver.supports(field, SearchFieldResolver.Intent.FULL_TEXT)) {
+      return exactPath(resolver, field, SearchFieldResolver.Intent.EXACT, field);
+    }
+    SearchFieldResolver.Field resolved =
+        resolver.resolve(field, SearchFieldResolver.Intent.FULL_TEXT);
+    if (resolved.getSubfields().contains(V3SearchFields.STEMMED)) {
+      return resolved.getPath() + V3SearchFields.STEMMED_SUFFIX;
+    }
+    if (resolved.getSubfields().contains(V3SearchFields.TEXT)) {
+      return resolved.getPath() + V3SearchFields.TEXT_SUFFIX;
     }
     return resolved.getPath();
   }
@@ -1301,5 +1517,90 @@ public class SearchV3QueryBuilder {
   private static String indexedBase(@Nonnull String fieldName) {
     String base = propertyBase(fieldName);
     return base == null ? fieldName : base;
+  }
+
+  /**
+   * The index field of a structured property with a numeric definition, for an engine-stage signal.
+   * Null when the definition is missing, unreadable or not a number, or when a searched index does
+   * not map the field as a number or its mapping cannot be read: the signal is then neutral rather
+   * than failing the search.
+   */
+  @Nullable
+  private String numericPropertyField(
+      @Nonnull OperationContext opContext,
+      @Nonnull List<EntitySpec> entitySpecs,
+      @Nonnull Urn propertyUrn) {
+    try {
+      if (opContext.getRetrieverContext() == null
+          || opContext.getRetrieverContext().getCachingAspectRetriever() == null) {
+        return null;
+      }
+      Aspect aspect =
+          opContext
+              .getRetrieverContext()
+              .getCachingAspectRetriever()
+              .getLatestAspectObject(
+                  opContext, propertyUrn, STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME);
+      if (aspect == null || aspect.data() == null) {
+        log.debug("Engine-stage ranking: no definition for structured property {}", propertyUrn);
+        SearchTemplateMetrics.neutralSignal(opContext, "noDefinition");
+        return null;
+      }
+      StructuredPropertyDefinition definition = new StructuredPropertyDefinition(aspect.data());
+      if (StructuredPropertyUtils.getLogicalValueType(definition) != LogicalValueType.NUMBER) {
+        log.debug("Engine-stage ranking: structured property {} is not numeric", propertyUrn);
+        SearchTemplateMetrics.neutralSignal(opContext, "notNumber");
+        return null;
+      }
+      String field =
+          STRUCTURED_PROPERTY_MAPPING_FIELD
+              + "."
+              + StructuredPropertyUtils.toElasticsearchFieldName(propertyUrn, definition);
+      IndexFieldMappings.Coverage coverage =
+          fieldMappings.coverage(opContext, entitySpecs, field, IndexFieldMappings.NUMERIC_TYPES);
+      if (coverage != IndexFieldMappings.Coverage.MAPPED) {
+        log.debug(
+            "Engine-stage ranking: structured property {} field {} is not mapped as a number on"
+                + " every searched index ({})",
+            propertyUrn,
+            field,
+            coverage);
+        SearchTemplateMetrics.neutralSignal(opContext, neutralReason(coverage));
+        return null;
+      }
+      return field;
+    } catch (RuntimeException e) {
+      log.debug(
+          "Engine-stage ranking: structured property {} could not be resolved", propertyUrn, e);
+      SearchTemplateMetrics.neutralSignal(opContext, "noDefinition");
+      return null;
+    }
+  }
+
+  /**
+   * Whether every searched index maps a registry field as a number, or as a date for an age signal.
+   * A field the engine-stage signal cannot read there leaves the signal neutral.
+   */
+  private boolean mappedOnEvery(
+      @Nonnull OperationContext opContext,
+      @Nonnull List<EntitySpec> entitySpecs,
+      @Nonnull String field,
+      boolean date) {
+    IndexFieldMappings.Coverage coverage =
+        fieldMappings.coverage(
+            opContext,
+            entitySpecs,
+            field,
+            date ? IndexFieldMappings.DATE_TYPES : IndexFieldMappings.NUMERIC_TYPES);
+    if (coverage == IndexFieldMappings.Coverage.MAPPED) {
+      return true;
+    }
+    SearchTemplateMetrics.neutralSignal(opContext, neutralReason(coverage));
+    return false;
+  }
+
+  @Nonnull
+  private static String neutralReason(@Nonnull IndexFieldMappings.Coverage coverage) {
+    return coverage == IndexFieldMappings.Coverage.UNREADABLE ? "mappingError" : "unmapped";
   }
 }

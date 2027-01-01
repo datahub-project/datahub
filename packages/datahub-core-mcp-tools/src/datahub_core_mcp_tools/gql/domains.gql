@@ -9,6 +9,10 @@ mutation createDomain($input: CreateDomainInput!) {
   createDomain(input: $input)
 }
 
+mutation moveDomain($input: MoveDomainInput!) {
+  moveDomain(input: $input)
+}
+
 # Lists only the direct children of $parentDomain (the top-level domains when it
 # is null). Search is fuzzy: the caller compares the names it returns.
 query findDomainsByName($query: String!, $parentDomain: String, $count: Int!) {

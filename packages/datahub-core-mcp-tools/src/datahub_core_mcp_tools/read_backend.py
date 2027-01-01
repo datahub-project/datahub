@@ -44,7 +44,7 @@ class ReadBackend(Protocol):
         ...
 
     def document_contents(self, urns: list[str]) -> list[JsonObject | None]:
-        """Each document's urn, subType, title and body (``document_content.gql``);
+        """Each document's urn, subType, OKF metadata, title and body (``document_content.gql``);
         None for one that is deleted or not viewable. URNs GMS does not know may be
         left out."""
         ...

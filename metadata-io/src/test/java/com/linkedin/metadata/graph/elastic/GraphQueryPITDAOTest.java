@@ -82,6 +82,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import org.apache.lucene.search.TotalHits;
 import org.mockito.ArgumentCaptor;
 import org.opensearch.action.search.ClearScrollRequest;
@@ -100,6 +101,7 @@ import org.opensearch.search.builder.SearchSourceBuilder;
 import org.skyscreamer.jsonassert.JSONAssert;
 import org.testng.Assert;
 import org.testng.annotations.AfterMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class GraphQueryPITDAOTest {
@@ -155,6 +157,10 @@ public class GraphQueryPITDAOTest {
       }
     }
     createdDAOs.clear();
+    // shutdown() restores the interrupt flag when awaitTermination is interrupted, as
+    // testShutdownWithInterruptedException stubs it to be. Left set on this TestNG runner thread,
+    // it aborts the next test that has a timeOut.
+    Thread.interrupted();
   }
 
   private static final String TEST_QUERY_FILE_FULL_EMPTY_FILTERS =
@@ -1584,10 +1590,8 @@ public class GraphQueryPITDAOTest {
   @Test(timeOut = 10000)
   public void testProcessSliceFuturesTimeoutRemainingTimeCheckWithoutPartialResults()
       throws Exception {
-    // Test that when remainingTime <= 0 during slice processing and allowPartialResults=false,
-    // we log a warning and continue (but may throw later if needed)
-    // Note: When allowPartialResults=false, the code logs a warning but still breaks,
-    // so we should verify the warning is logged and processing stops
+    // With allowPartialResults=false, a hop whose budget runs out during slice processing fails
+    // with LineageTimeoutException instead of returning truncated lineage as complete
     Urn sourceUrn =
         Urn.createFromString("urn:li:dataset:(urn:li:dataPlatform:test,test_dataset,PROD)");
 
@@ -1656,20 +1660,13 @@ public class GraphQueryPITDAOTest {
         .thenReturn(searchResponse2) // Second slice starts
         .thenReturn(emptyResponse); // Second slice completes
 
-    // When partialResults=false and remainingTime <= 0 during slice processing,
-    // the code logs a warning and breaks, but since allowPartialResults=false,
-    // it may throw later if the overall operation times out
-    // However, in this case, since we're just testing the slice processing timeout,
-    // it should break and return whatever results were collected
+    // The first search uses 800 ms of the 1 s budget, so whether the hop finishes in time depends
+    // on how fast the machine is. Both outcomes are correct: a response when every slice finished
+    // in time, otherwise a LineageTimeoutException, whichever slice or check saw the deadline pass.
     try {
       LineageResponse response = dao.getImpactLineage(operationContext, sourceUrn, filters, 1);
-      // If it returns, it should have processed at least some slices before timing out
       Assert.assertNotNull(response, "Response should not be null");
-      // The response may or may not be marked as partial depending on whether
-      // the overall operation also timed out
-    } catch (IllegalStateException e) {
-      // If the overall operation times out (remainingTime < 0 at the loop level),
-      // it will throw IllegalStateException since partialResults=false
+    } catch (LineageTimeoutException e) {
       String message = e.getMessage();
       Assert.assertNotNull(message, "Exception message should not be null");
       Assert.assertTrue(
@@ -1713,7 +1710,8 @@ public class GraphQueryPITDAOTest {
                     .build())
             .build();
 
-    GraphQueryPITDAO dao = createTrackedDAO(mockClient, TEST_GRAPH_SERVICE_CONFIG, testConfig);
+    // Page size 2 makes the 2-hit first page a full page, so the slice asks for the next one.
+    GraphQueryPITDAO dao = createTrackedDAO(mockClient, graphConfigWithPageSize(2), testConfig);
 
     CreatePitResponse mockPitResponse = mock(CreatePitResponse.class);
     when(mockPitResponse.getId()).thenReturn("test_pit_id");
@@ -2523,6 +2521,197 @@ public class GraphQueryPITDAOTest {
         response.isPartial(),
         "A server-side timeout must mark the hop partial so truncated lineage is not reported as"
             + " complete");
+  }
+
+  private static final String SLICE_TEST_SOURCE =
+      "urn:li:dataset:(urn:li:dataPlatform:test,test_dataset,PROD)";
+
+  private static SearchResponse lineagePage(String destinationPrefix, int hits) {
+    return createFakeSearchResponse(
+        createFakeLineageHits(hits, SLICE_TEST_SOURCE, destinationPrefix, "DownstreamOf"), hits);
+  }
+
+  /**
+   * Runs a one-hop impact walk with {@code slices} configured. {@code pagesBySlice} holds the pages
+   * each slice returns in order, then empty pages; a request without a slice reads the first entry.
+   * Every search request is added to {@code requests}.
+   */
+  private LineageResponse impactWalkWithSlices(
+      SearchClientShim<?> mockClient,
+      int slices,
+      int pageSize,
+      int maxRelations,
+      boolean partialResults,
+      List<List<SearchResponse>> pagesBySlice,
+      List<SearchSourceBuilder> requests)
+      throws Exception {
+    when(mockClient.getEngineType()).thenReturn(SearchClientShim.SearchEngineType.OPENSEARCH_2);
+    CreatePitResponse pitResponse = mock(CreatePitResponse.class);
+    when(pitResponse.getId()).thenReturn("test_pit_id");
+    when(mockClient.createPit(
+            any(OperationContext.class), any(CreatePitRequest.class), any(RequestOptions.class)))
+        .thenReturn(pitResponse);
+
+    Map<Integer, Integer> callsBySlice = new ConcurrentHashMap<>();
+    when(mockClient.search(
+            any(OperationContext.class), any(SearchRequest.class), any(RequestOptions.class)))
+        .thenAnswer(
+            invocation -> {
+              SearchSourceBuilder source = invocation.<SearchRequest>getArgument(1).source();
+              requests.add(source);
+              int sliceId = source.slice() == null ? 0 : source.slice().getId();
+              int page = callsBySlice.merge(sliceId, 1, Integer::sum) - 1;
+              List<SearchResponse> pages = pagesBySlice.get(sliceId);
+              return page < pages.size() ? pages.get(page) : createEmptySearchResponse(0);
+            });
+
+    ElasticSearchConfiguration testConfig =
+        TEST_OS_SEARCH_CONFIG.toBuilder()
+            .search(
+                TEST_OS_SEARCH_CONFIG.getSearch().toBuilder()
+                    .graph(
+                        TEST_OS_SEARCH_CONFIG.getSearch().getGraph().toBuilder()
+                            .timeoutSeconds(30)
+                            .impact(
+                                TEST_OS_SEARCH_CONFIG.getSearch().getGraph().getImpact().toBuilder()
+                                    .slices(slices)
+                                    .maxRelations(maxRelations)
+                                    .partialResults(partialResults)
+                                    .build())
+                            .build())
+                    .build())
+            .build();
+    GraphQueryPITDAO dao =
+        createTrackedDAO(mockClient, graphConfigWithPageSize(pageSize), testConfig);
+    LineageGraphFilters filters =
+        LineageGraphFilters.forEntityType(
+            operationContext.getLineageRegistry(), DATASET_ENTITY_NAME, LineageDirection.UPSTREAM);
+    return dao.getImpactLineage(
+        operationContext, Urn.createFromString(SLICE_TEST_SOURCE), filters, 1);
+  }
+
+  @DataProvider(name = "configuredSlices")
+  public Object[][] configuredSlices() {
+    return new Object[][] {{0}, {1}, {2}};
+  }
+
+  @Test(timeOut = 10000, dataProvider = "configuredSlices")
+  public void testImpactLineageSlicesOnlyWithMoreThanOneSlice(int slices) throws Exception {
+    SearchClientShim<?> mockClient = mock(SearchClientShim.class);
+    List<SearchSourceBuilder> requests = Collections.synchronizedList(new ArrayList<>());
+    List<List<SearchResponse>> pagesBySlice =
+        List.of(
+            List.of(lineagePage("a", 3), lineagePage("b", 3), lineagePage("c", 1)),
+            List.of(lineagePage("d", 3), lineagePage("e", 1)));
+
+    LineageResponse response =
+        impactWalkWithSlices(mockClient, slices, 3, -1, false, pagesBySlice, requests);
+
+    Assert.assertFalse(response.isPartial());
+    if (slices > 1) {
+      Assert.assertEquals(response.getTotal(), 11);
+      Assert.assertEquals(requests.size(), 5);
+      Assert.assertTrue(
+          requests.stream().allMatch(r -> r.slice() != null && r.slice().getMax() == slices));
+      Assert.assertEquals(
+          requests.stream().map(r -> r.slice().getId()).collect(Collectors.toSet()), Set.of(0, 1));
+    } else {
+      Assert.assertEquals(response.getTotal(), 7);
+      Assert.assertEquals(requests.size(), 3, "one search per page");
+      Assert.assertTrue(requests.stream().allMatch(r -> r.slice() == null));
+    }
+
+    Set<Integer> startedSlices = new HashSet<>();
+    for (SearchSourceBuilder request : List.copyOf(requests)) {
+      Assert.assertEquals(request.pointInTimeBuilder().getId(), "test_pit_id");
+      Assert.assertFalse(request.sorts().isEmpty());
+      Assert.assertNotNull(request.timeout());
+      boolean firstPage = startedSlices.add(request.slice() == null ? 0 : request.slice().getId());
+      if (firstPage) {
+        Assert.assertNull(request.searchAfter());
+      } else {
+        Assert.assertEquals(request.searchAfter(), new Object[] {"sort_2"});
+      }
+    }
+
+    verify(mockClient, times(1))
+        .createPit(
+            any(OperationContext.class), any(CreatePitRequest.class), any(RequestOptions.class));
+    verify(mockClient, times(1))
+        .deletePit(
+            any(OperationContext.class),
+            argThat(req -> req.getPitIds().contains("test_pit_id")),
+            any(RequestOptions.class));
+  }
+
+  @Test(timeOut = 10000)
+  public void testImpactLineageReturnsSameRelationshipsWithOneAndTwoSlices() throws Exception {
+    SearchResponse pageA = lineagePage("a", 3);
+    SearchResponse pageB = lineagePage("b", 3);
+    SearchResponse pageC = lineagePage("c", 2);
+
+    LineageResponse oneSlice =
+        impactWalkWithSlices(
+            mock(SearchClientShim.class),
+            1,
+            3,
+            -1,
+            false,
+            List.of(List.of(pageA, pageB, pageC)),
+            Collections.synchronizedList(new ArrayList<>()));
+    LineageResponse twoSlices =
+        impactWalkWithSlices(
+            mock(SearchClientShim.class),
+            2,
+            3,
+            -1,
+            false,
+            List.of(List.of(pageA, pageC), List.of(pageB)),
+            Collections.synchronizedList(new ArrayList<>()));
+
+    Assert.assertEquals(oneSlice.getTotal(), 8);
+    Assert.assertEquals(
+        Set.copyOf(oneSlice.getLineageRelationships()),
+        Set.copyOf(twoSlices.getLineageRelationships()));
+  }
+
+  @Test(timeOut = 10000)
+  public void testSingleSliceStopsAtMaxRelations() throws Exception {
+    // The page size of 10 is capped at maxRelations, so 5 hits are a full page.
+    List<List<SearchResponse>> pages = List.of(List.of(lineagePage("a", 5), lineagePage("b", 5)));
+
+    LineageResponse partial =
+        impactWalkWithSlices(
+            mock(SearchClientShim.class), 1, 10, 5, true, pages, new ArrayList<>());
+    Assert.assertEquals(partial.getTotal(), 5);
+    Assert.assertEquals(partial.getPartialReason(), LineagePartialReason.MAX_RELATIONS);
+
+    RuntimeException thrown =
+        expectThrows(
+            RuntimeException.class,
+            () ->
+                impactWalkWithSlices(
+                    mock(SearchClientShim.class), 1, 10, 5, false, pages, new ArrayList<>()));
+    Assert.assertTrue(hasMessageInChain(thrown, "maxRelations limit"), thrown.getMessage());
+  }
+
+  @Test(timeOut = 10000)
+  public void testSingleSliceServerSideTimeout() throws Exception {
+    SearchResponse timedOutPage = lineagePage("late", 2);
+    when(timedOutPage.isTimedOut()).thenReturn(true);
+    List<List<SearchResponse>> pages = List.of(List.of(lineagePage("a", 3), timedOutPage));
+
+    LineageResponse partial =
+        impactWalkWithSlices(
+            mock(SearchClientShim.class), 1, 3, -1, true, pages, new ArrayList<>());
+    Assert.assertEquals(partial.getTotal(), 5, "hits of both pages are kept");
+    Assert.assertEquals(partial.getPartialReason(), LineagePartialReason.INCOMPLETE_FETCH);
+
+    expectThrows(
+        LineageTimeoutException.class,
+        () ->
+            impactWalkWithSlices(
+                mock(SearchClientShim.class), 1, 3, -1, false, pages, new ArrayList<>()));
   }
 
   @Test
@@ -3906,9 +4095,9 @@ public class GraphQueryPITDAOTest {
    * <p>Timing contract (must hold on any reasonable CI machine):
    *
    * <ul>
-   *   <li>remainingTime = 800 ms (timeoutSeconds=1 minus 20% reservation)
-   *   <li>futureTimeout for slice 1 = max(1, ~800/1000) = 1 second (outer coordinator timeout)
-   *   <li>Page 2 mock sleeps 900 ms — past the 800 ms deadline but under the 1 s outer timeout
+   *   <li>remainingTime = 1500 ms (timeoutSeconds=2 minus 25% reservation)
+   *   <li>futureTimeout for slice 1 = ceil(~1500/1000) = 2 seconds (outer coordinator timeout)
+   *   <li>Page 2 mock sleeps 1600 ms — past the 1500 ms deadline but under the 2 s outer timeout
    *   <li>With the fix: slice 1 stops after 2 pages; slice1Calls == 2
    *   <li>Without the fix: slice 1 also fetches page 3 and the empty page 4; slice1Calls == 4
    * </ul>
@@ -4012,9 +4201,14 @@ public class GraphQueryPITDAOTest {
   }
 
   /**
-   * Runs a one-hop impact walk with an 800 ms hop budget in which slice 1's second page arrives
-   * after a 900 ms delay. {@code slice1Calls} counts slice 1's search calls. With {@code
+   * Runs a one-hop impact walk with a 1500 ms hop budget in which slice 1's second page arrives
+   * after a 1600 ms delay. {@code slice1Calls} counts slice 1's search calls. With {@code
    * failSecondPage} that page fails with a socket timeout instead of returning hits.
+   *
+   * <p>The coordinator waits ceil(budget) whole seconds for slice 1, and a slice it stops waiting
+   * for loses page 1 too. A 1500 ms budget gives that wait 2 s, so slice 1 finishes about 400 ms
+   * early. With an 800 ms budget and a 900 ms delay it had 100 ms, which a stalled CI runner used
+   * up.
    */
   private LineageResponse impactWalkWithSecondPagePastDeadline(
       java.util.concurrent.atomic.AtomicInteger slice1Calls, boolean failSecondPage)
@@ -4022,7 +4216,7 @@ public class GraphQueryPITDAOTest {
     SearchClientShim<?> mockClient = mock(SearchClientShim.class);
     when(mockClient.getEngineType()).thenReturn(SearchClientShim.SearchEngineType.OPENSEARCH_2);
 
-    // timeoutSeconds=1, partialResults=true (20% reservation) → remainingTime=800ms.
+    // timeoutSeconds=2, partialResults=true (25% reservation) → remainingTime=1500ms.
     // maxThreads=1 makes slices run sequentially on the same worker, so slice 0 completes
     // before slice 1 starts. This ensures the per-slice call count is deterministic.
     ElasticSearchConfiguration testConfig =
@@ -4031,14 +4225,14 @@ public class GraphQueryPITDAOTest {
                 TEST_OS_SEARCH_CONFIG.getSearch().toBuilder()
                     .graph(
                         TEST_OS_SEARCH_CONFIG.getSearch().getGraph().toBuilder()
-                            .timeoutSeconds(1)
+                            .timeoutSeconds(2)
                             .maxThreads(1)
                             .impact(
                                 TEST_OS_SEARCH_CONFIG.getSearch().getGraph().getImpact().toBuilder()
                                     .slices(2)
                                     .maxRelations(-1)
                                     .partialResults(true)
-                                    .searchQueryTimeReservation(0.2)
+                                    .searchQueryTimeReservation(0.25)
                                     .build())
                             .build())
                     .build())
@@ -4054,8 +4248,8 @@ public class GraphQueryPITDAOTest {
         .thenReturn(pitResponse);
 
     // Slice 0: returns empty in one call (fast path, does not affect timing).
-    // Slice 1: page 1 instant, page 2 with 900 ms delay (past the 800 ms deadline,
-    //   under the 1 s outer future timeout), page 3 instant but must NOT be fetched.
+    // Slice 1: page 1 instant, page 2 with 1600 ms delay (past the 1500 ms deadline,
+    //   under the 2 s outer future timeout), page 3 instant but must NOT be fetched.
     String srcUrn = "urn:li:dataset:(urn:li:dataPlatform:test,src,PROD)";
     SearchResponse page1 =
         createFakeSearchResponse(createFakeLineageHits(3, srcUrn, "d1_", "DownstreamOf"), 12);
@@ -4085,7 +4279,7 @@ public class GraphQueryPITDAOTest {
                   return page1;
                 case 2:
                   try {
-                    Thread.sleep(900); // pushes elapsed time past the 800 ms deadline
+                    Thread.sleep(1600); // pushes elapsed time past the 1500 ms deadline
                   } catch (InterruptedException e) {
                     // Restore interrupt flag so searchSingleSliceWithPit's isInterrupted() check
                     // terminates the loop cleanly on the next iteration.

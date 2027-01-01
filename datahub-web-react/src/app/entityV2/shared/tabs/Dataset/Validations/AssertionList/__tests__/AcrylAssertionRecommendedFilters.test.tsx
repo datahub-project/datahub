@@ -25,4 +25,23 @@ describe('recommended assertion filters', () => {
         fireEvent.click(screen.getByText('Custom SUCCESS'));
         expect(onFilterChange).toHaveBeenCalledWith([]);
     });
+
+    it('hides custom type chips that are not applied', () => {
+        render(
+            <MockedProvider>
+                <TestPageContainer>
+                    <AcrylAssertionRecommendedFilters
+                        filters={[
+                            { name: 'CUSTOM', displayName: 'Custom', category: 'type', count: 2 },
+                            { name: 'My Check', displayName: 'My Check', category: 'category', count: 2 },
+                        ]}
+                        appliedFilters={[]}
+                        onFilterChange={vi.fn()}
+                    />
+                </TestPageContainer>
+            </MockedProvider>,
+        );
+        expect(screen.getByText('Custom')).toBeInTheDocument();
+        expect(screen.queryByText('My Check')).not.toBeInTheDocument();
+    });
 });

@@ -5,6 +5,7 @@ import static com.linkedin.metadata.Constants.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.gms.factory.common.StructuredPropertyGraphEdges;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aliases.sideeffects.AliasesSideEffect;
@@ -29,6 +30,9 @@ import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
 import com.linkedin.metadata.aspect.validation.CorpUserCredentialsAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.CorpUserPrivilegedFlagsValidator;
 import com.linkedin.metadata.aspect.validation.CreateIfNotExistsValidator;
+import com.linkedin.metadata.aspect.validation.CustomFabricTypeDeleteValidator;
+import com.linkedin.metadata.aspect.validation.CustomFabricTypeKeyValidator;
+import com.linkedin.metadata.aspect.validation.DataHubViewSearchTemplateValidator;
 import com.linkedin.metadata.aspect.validation.DataPlatformInstanceWriteAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.DataProductDeleteValidator;
 import com.linkedin.metadata.aspect.validation.DataProductMembershipAuthorizationValidator;
@@ -36,6 +40,8 @@ import com.linkedin.metadata.aspect.validation.DataProductPropertiesParentValida
 import com.linkedin.metadata.aspect.validation.DomainPropertiesParentValidator;
 import com.linkedin.metadata.aspect.validation.DomainWriteAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.ExecutionRequestResultValidator;
+import com.linkedin.metadata.aspect.validation.FabricTypeNameFields;
+import com.linkedin.metadata.aspect.validation.FabricTypeValidator;
 import com.linkedin.metadata.aspect.validation.FieldPathValidator;
 import com.linkedin.metadata.aspect.validation.FormAssignmentAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.LifecycleStageValidator;
@@ -72,11 +78,16 @@ import com.linkedin.metadata.dataproducts.sideeffects.DataProductAssetsSideEffec
 import com.linkedin.metadata.dataproducts.sideeffects.DataProductUnsetSideEffect;
 import com.linkedin.metadata.domains.sideeffects.DomainReferenceDetachSideEffect;
 import com.linkedin.metadata.entity.AspectSizePayloadValidator;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.entity.versioning.sideeffects.LifecycleVersionSideEffect;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersionPropertiesSideEffect;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersionSetSideEffect;
+import com.linkedin.metadata.entity.versioning.validation.SnapshotPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSetPropertiesValidator;
+import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotMarkerMutator;
+import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotPolicyInfoValidator;
+import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriteValidator;
 import com.linkedin.metadata.forms.validation.FormPromptValidator;
 import com.linkedin.metadata.ingestion.IngestionMetricsEmitter;
 import com.linkedin.metadata.ingestion.hooks.IngestionSourceRunSummaryMutator;
@@ -96,14 +107,15 @@ import com.linkedin.metadata.search.semantic.profile.SemanticProfileRegistry;
 import com.linkedin.metadata.search.semantic.profile.SemanticVectorGate;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.structuredproperties.hooks.PropertyDefinitionDeleteSideEffect;
+import com.linkedin.metadata.structuredproperties.hooks.RelationshipTypeDeleteSideEffect;
 import com.linkedin.metadata.structuredproperties.hooks.StructuredPropertiesAssignmentMutator;
 import com.linkedin.metadata.structuredproperties.validation.HidePropertyValidator;
 import com.linkedin.metadata.structuredproperties.validation.PropertyDefinitionValidator;
+import com.linkedin.metadata.structuredproperties.validation.RelationshipSettingsValidator;
+import com.linkedin.metadata.structuredproperties.validation.RelationshipTypeDeleteValidator;
 import com.linkedin.metadata.structuredproperties.validation.ShowPropertyAsBadgeValidator;
 import com.linkedin.metadata.structuredproperties.validation.StructuredPropertiesValidator;
 import com.linkedin.metadata.structuredproperties.validation.StructuredPropertyMappingLookup;
-import com.linkedin.metadata.timeline.eventgenerator.EntityChangeEventGeneratorRegistry;
-import com.linkedin.metadata.timeline.eventgenerator.SchemaMetadataChangeEventGenerator;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
@@ -150,6 +162,12 @@ public class SpringStandardPluginConfiguration {
 
   @Value("${featureFlags.aspectMigrationMutatorEnabled:false}")
   private boolean aspectMigrationMutatorEnabled;
+
+  @Value("${featureFlags.structuredPropertyGraphEdgesEnabled:true}")
+  private boolean structuredPropertyGraphEdgesFlag;
+
+  @Value("${graphService.type:elasticsearch}")
+  private String graphServiceType;
 
   /**
    * Registers the migration chain as the highest-priority mutation hook. Collects all {@link
@@ -238,12 +256,6 @@ public class SpringStandardPluginConfiguration {
             .supportedEntityAspectNames(supported)
             .build();
 
-    // prevent recursive dependency from using primary bean
-    final EntityChangeEventGeneratorRegistry entityChangeEventGeneratorRegistry =
-        new EntityChangeEventGeneratorRegistry();
-    entityChangeEventGeneratorRegistry.register(
-        SCHEMA_METADATA_ASPECT_NAME, new SchemaMetadataChangeEventGenerator());
-
     log.info(
         "Initialized {} (domainEnabled={}, ownershipEnabled={})",
         SchemaFieldSideEffect.class.getName(),
@@ -252,8 +264,7 @@ public class SpringStandardPluginConfiguration {
     return new SchemaFieldSideEffect()
         .setConfig(config)
         .setDomainEnabled(domainEnabled)
-        .setOwnershipEnabled(ownershipEnabled)
-        .setEntityChangeEventGeneratorRegistry(entityChangeEventGeneratorRegistry);
+        .setOwnershipEnabled(ownershipEnabled);
   }
 
   @Bean
@@ -488,6 +499,31 @@ public class SpringStandardPluginConfiguration {
   }
 
   @Bean
+  public AspectPayloadValidator relationshipSettingsValidator() {
+    return new RelationshipSettingsValidator()
+        .setGraphEdgesEnabled(
+            StructuredPropertyGraphEdges.enabled(
+                structuredPropertyGraphEdgesFlag, graphServiceType))
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(RelationshipSettingsValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(
+                    List.of("UPSERT", "UPDATE", "CREATE", "CREATE_ENTITY", "RESTATE", "PATCH"))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(STRUCTURED_PROPERTY_ENTITY_NAME)
+                            .aspectName(STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME)
+                            .build(),
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(RELATIONSHIP_TYPE_ENTITY_NAME)
+                            .aspectName(RELATIONSHIP_TYPE_INFO_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  @Bean
   public AspectPayloadValidator showPropertyAsAssetBadgeValidator() {
     return new ShowPropertyAsBadgeValidator()
         .setConfig(
@@ -530,7 +566,7 @@ public class SpringStandardPluginConfiguration {
             AspectPluginConfig.builder()
                 .className(VersionPropertiesValidator.class.getName())
                 .enabled(true)
-                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY))
+                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY, DELETE))
                 .supportedEntityAspectNames(
                     List.of(
                         AspectPluginConfig.EntityAspectName.builder()
@@ -562,18 +598,73 @@ public class SpringStandardPluginConfiguration {
   }
 
   @Bean
+  public AspectPayloadValidator snapshotPropertiesValidator() {
+    return new SnapshotPropertiesValidator()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(SnapshotPropertiesValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(
+                    List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY, DELETE, RESTATE))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(ALL)
+                            .aspectName(SNAPSHOT_PROPERTIES_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  @Bean
   public AspectPayloadValidator versionSetPropertiesValidator() {
     return new VersionSetPropertiesValidator()
         .setConfig(
             AspectPluginConfig.builder()
                 .className(VersionSetPropertiesValidator.class.getName())
                 .enabled(true)
-                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY))
+                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY, DELETE))
                 .supportedEntityAspectNames(
                     List.of(
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(VERSION_SET_ENTITY_NAME)
                             .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  /**
+   * Enabled only with version snapshots on, like the marker mutator: no snapshot can exist before,
+   * and once on, the flag is never turned off.
+   */
+  @Bean
+  public AspectPayloadValidator versionSnapshotWriteValidator(
+      ObjectProvider<VersionSnapshotRules> snapshotRules,
+      ConfigurationProvider configurationProvider) {
+    // Resolved on first use: the rules read through the entity client, built after plugins.
+    return new VersionSnapshotWriteValidator(snapshotRules::getObject)
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(VersionSnapshotWriteValidator.class.getName())
+                .enabled(configurationProvider.getFeatureFlags().isEntitySnapshotting())
+                .supportedOperations(
+                    List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY, DELETE, RESTATE))
+                .supportedEntityAspectNames(List.of(AspectPluginConfig.EntityAspectName.ALL))
+                .build());
+  }
+
+  @Bean
+  public AspectPayloadValidator versionSnapshotPolicyInfoValidator() {
+    return new VersionSnapshotPolicyInfoValidator()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(VersionSnapshotPolicyInfoValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(VERSION_SNAPSHOT_POLICY_ENTITY_NAME)
+                            .aspectName(VERSION_SNAPSHOT_POLICY_INFO_ASPECT_NAME)
                             .build()))
                 .build());
   }
@@ -1126,6 +1217,59 @@ public class SpringStandardPluginConfiguration {
                 .build());
   }
 
+  /** Checks env / origin values on new uses, in every FabricTypeName field of the registry. */
+  @Bean
+  public AspectPayloadValidator fabricTypeValidator(
+      @Qualifier("entityRegistry") EntityRegistry entityRegistry,
+      ConfigurationProvider configurationProvider) {
+    return FabricTypeValidator.create(
+        entityRegistry, () -> configurationProvider.getFeatureFlags().isCustomFabricTypesEnabled());
+  }
+
+  @Bean
+  public AspectPayloadValidator customFabricTypeKeyValidator(
+      ConfigurationProvider configurationProvider) {
+    return new CustomFabricTypeKeyValidator()
+        .setCustomTypesEnabled(
+            () -> configurationProvider.getFeatureFlags().isCustomFabricTypesEnabled())
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(CustomFabricTypeKeyValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(List.of(CREATE, CREATE_ENTITY, UPSERT, UPDATE))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(CUSTOM_FABRIC_TYPE_ENTITY_NAME)
+                            .aspectName(CUSTOM_FABRIC_TYPE_KEY_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  @Bean
+  public AspectPayloadValidator customFabricTypeDeleteValidator(
+      @Qualifier("entityRegistry") EntityRegistry entityRegistry) {
+    return new CustomFabricTypeDeleteValidator()
+        .setFields(FabricTypeNameFields.discover(entityRegistry))
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(CustomFabricTypeDeleteValidator.class.getName())
+                .enabled(true)
+                // RESTATE is left out so restoring a backup in any order is not blocked.
+                .supportedOperations(List.of(DELETE, UPSERT, UPDATE, CREATE, PATCH))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(CUSTOM_FABRIC_TYPE_ENTITY_NAME)
+                            .aspectName(CUSTOM_FABRIC_TYPE_KEY_ASPECT_NAME)
+                            .build(),
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(CUSTOM_FABRIC_TYPE_ENTITY_NAME)
+                            .aspectName(STATUS_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
   @Bean
   @ConditionalOnProperty(
       name = "metadataChangeProposal.validation.aspectAuthorization.dataProductMembership.enabled",
@@ -1363,6 +1507,44 @@ public class SpringStandardPluginConfiguration {
   }
 
   @Bean
+  public MCPSideEffect relationshipTypeDeleteSideEffect() {
+    return new RelationshipTypeDeleteSideEffect()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(RelationshipTypeDeleteSideEffect.class.getName())
+                .enabled(true)
+                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY, DELETE))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(RELATIONSHIP_TYPE_ENTITY_NAME)
+                            .aspectName(RELATIONSHIP_TYPE_KEY_ASPECT_NAME)
+                            .build(),
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(RELATIONSHIP_TYPE_ENTITY_NAME)
+                            .aspectName(STATUS_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  @Bean
+  public AspectPayloadValidator relationshipTypeDeleteValidator() {
+    return new RelationshipTypeDeleteValidator()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(RelationshipTypeDeleteValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(List.of(DELETE))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(RELATIONSHIP_TYPE_ENTITY_NAME)
+                            .aspectName(RELATIONSHIP_TYPE_KEY_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  @Bean
   public SearchTemplateLoader searchTemplateLoader(ConfigurationProvider configProvider) {
     SearchTemplateConfiguration templates = null;
     if (configProvider.getElasticSearch() != null
@@ -1414,6 +1596,38 @@ public class SpringStandardPluginConfiguration {
                     List.of(CREATE, CREATE_ENTITY, DELETE, UPDATE, UPSERT, PATCH, RESTATE))
                 .supportedEntityAspectNames(
                     List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(SEARCH_TEMPLATE_ENTITY_NAME)
+                            .aspectName(ALL)
+                            .build()))
+                .build());
+  }
+
+  /**
+   * The search template a View names: a global View only a system or global template, a personal
+   * View also a personal template its creator owns. Checked on the resulting View on every API. It
+   * also receives template writes and deletes, so a View is checked against a template changed in
+   * the same batch.
+   */
+  @Bean
+  @ConditionalOnProperty(
+      name = "metadataChangeProposal.validation.aspectAuthorization.viewSearchTemplate.enabled",
+      havingValue = "true",
+      matchIfMissing = true)
+  public AspectPayloadValidator dataHubViewSearchTemplateValidator() {
+    return new DataHubViewSearchTemplateValidator()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(DataHubViewSearchTemplateValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(
+                    List.of(CREATE, CREATE_ENTITY, DELETE, UPDATE, UPSERT, PATCH, RESTATE))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(DATAHUB_VIEW_ENTITY_NAME)
+                            .aspectName(DATAHUB_VIEW_INFO_ASPECT_NAME)
+                            .build(),
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(SEARCH_TEMPLATE_ENTITY_NAME)
                             .aspectName(ALL)
@@ -1811,5 +2025,14 @@ public class SpringStandardPluginConfiguration {
                             .aspectName(SERVICE_DEFINITION_ASPECT_NAME)
                             .build()))
                 .build());
+  }
+
+  /** Enabled only with version snapshots on; once on, the flag is never turned off. */
+  @Bean
+  public MutationHook versionSnapshotMarkerMutator(ConfigurationProvider configurationProvider) {
+    return new VersionSnapshotMarkerMutator()
+        .setConfig(
+            VersionSnapshotMarkerMutator.config(
+                configurationProvider.getFeatureFlags().isEntitySnapshotting()));
   }
 }

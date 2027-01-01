@@ -10,6 +10,7 @@ import com.linkedin.common.urn.DatasetUrn;
 import com.linkedin.dataprocess.RunResultType;
 import com.linkedin.dataset.FineGrainedLineage;
 import com.linkedin.mxe.MetadataChangeProposal;
+import com.linkedin.schema.SchemaField;
 import com.typesafe.config.Config;
 import com.typesafe.config.ConfigFactory;
 import datahub.spark.conf.SparkAppContext;
@@ -211,6 +212,39 @@ public class OpenLineageEventToDatahubTest {
     assertNotNull(snowflake);
     assertEquals(Optional.of("snow_prod"), snowflake.getPlatformInstance());
     assertEquals(Optional.empty(), snowflake.getEnv());
+  }
+
+  @Test
+  public void testSparkConfigAcceptsCustomEnvs() throws URISyntaxException {
+    Config datahubConfig =
+        ConfigFactory.parseString(
+            "metadata.dataset.env = \"my_env\"\n"
+                + "metadata.dataset.connections {\n"
+                + "  \"snowflake://acme\" { env = \"other_env\" }\n"
+                + "  \"snowflake://typo\" { platformInstance = \"t\", env = \"bad-env\" }\n"
+                + "}");
+
+    DatahubOpenlineageConfig conf =
+        SparkConfigParser.sparkConfigToDatahubOpenlineageConf(datahubConfig, new SparkAppContext());
+
+    // Custom envs are kept, upper-cased like built-in ones; DataHub checks registration on write.
+    assertEquals("MY_ENV", conf.getEnv());
+    assertEquals(
+        Optional.of("OTHER_ENV"),
+        conf.getConnectionInstanceMap().get("snowflake://acme").getEnvName());
+    // A malformed connection env is still ignored, falling back to the job env.
+    assertEquals(
+        Optional.empty(), conf.getConnectionInstanceMap().get("snowflake://typo").getEnvName());
+
+    Optional<DatasetUrn> streamingUrn =
+        SparkStreamingEventToDatahub.generateUrnFromStreamingDescription(
+            "FileSink[/tmp/streaming_output/]",
+            SparkLineageConf.builder().openLineageConf(conf).build());
+    assertTrue(streamingUrn.isPresent());
+    assertEquals("MY_ENV", streamingUrn.get().getEnv());
+
+    Config malformed = ConfigFactory.parseString("metadata.dataset.env = \"bad-env\"");
+    assertEquals("PROD", SparkConfigParser.getCommonEnv(malformed));
   }
 
   @Test
@@ -484,6 +518,115 @@ public class OpenLineageEventToDatahubTest {
         OpenLineageToDataHub.convertRunEventToJob(
             runEvent, sparkLineageConfBuilder.build().getOpenLineageConf());
     assertNotNull(datahubJob);
+  }
+
+  @Test
+  public void testNestedSchemaFieldsGeneratedWithDottedPaths()
+      throws URISyntaxException, IOException {
+    DatahubOpenlineageConfig config =
+        DatahubOpenlineageConfig.builder()
+            .fabricType(FabricType.PROD)
+            .orchestrator("spark")
+            .materializeDataset(true)
+            .includeSchemaMetadata(true)
+            .build();
+
+    String olEvent =
+        IOUtils.toString(
+            this.getClass().getResourceAsStream("/ol_events/sample_spark_nested_schema.json"),
+            StandardCharsets.UTF_8);
+    OpenLineage.RunEvent runEvent = OpenLineageClientUtils.runEventFromJson(olEvent);
+    DatahubJob datahubJob = OpenLineageToDataHub.convertRunEventToJob(runEvent, config);
+
+    assertNotNull(datahubJob);
+    assertEquals(1, datahubJob.getOutSet().size());
+    DatahubDataset output = datahubJob.getOutSet().iterator().next();
+    assertNotNull(output.getSchemaMetadata());
+
+    // Nested struct columns must be flattened to dotted field paths, not dropped.
+    assertTrue(hasFieldPath(output, "id"));
+    assertTrue(hasFieldPath(output, "address"));
+    assertTrue(hasFieldPath(output, "address.city"));
+    assertTrue(hasFieldPath(output, "address.zip"));
+    assertTrue(hasFieldPath(output, "address.geo"));
+    assertTrue(hasFieldPath(output, "address.geo.lat"));
+    assertTrue(hasFieldPath(output, "address.geo.lon"));
+    assertEquals(7, output.getSchemaMetadata().getFields().size());
+
+    // Types resolve through nesting; "STRING" (uppercase) exercises the case-insensitive mapping.
+    assertTrue(fieldType(output, "address.city").isStringType());
+    assertTrue(fieldType(output, "address.zip").isNumberType());
+  }
+
+  @Test
+  public void testArraySchemaGeneratesV2FieldPaths() throws URISyntaxException, IOException {
+    DatahubOpenlineageConfig config =
+        DatahubOpenlineageConfig.builder()
+            .fabricType(FabricType.PROD)
+            .orchestrator("spark")
+            .materializeDataset(true)
+            .includeSchemaMetadata(true)
+            .build();
+
+    String olEvent =
+        IOUtils.toString(
+            this.getClass().getResourceAsStream("/ol_events/sample_spark_array_schema.json"),
+            StandardCharsets.UTF_8);
+    OpenLineage.RunEvent runEvent = OpenLineageClientUtils.runEventFromJson(olEvent);
+    DatahubJob datahubJob = OpenLineageToDataHub.convertRunEventToJob(runEvent, config);
+
+    assertEquals(1, datahubJob.getOutSet().size());
+    DatahubDataset output = datahubJob.getOutSet().iterator().next();
+    assertNotNull(output.getSchemaMetadata());
+
+    // An array is present, so the whole schema must be emitted with v2 fieldPaths.
+    assertTrue(hasFieldPath(output, "[version=2.0].[type=struct].[type=long].id"));
+    assertTrue(hasFieldPath(output, "[version=2.0].[type=struct].[type=array].[type=string].tags"));
+    assertTrue(
+        hasFieldPath(output, "[version=2.0].[type=struct].[type=array].[type=struct].markers"));
+    assertTrue(
+        hasFieldPath(
+            output,
+            "[version=2.0].[type=struct].[type=array].[type=struct].markers.[type=string].name"));
+  }
+
+  @Test
+  public void testAirflowDagDescriptionLandsOnDataFlowTaskDescriptionOnDataJob()
+      throws URISyntaxException, IOException {
+    DatahubOpenlineageConfig config =
+        DatahubOpenlineageConfig.builder()
+            .fabricType(FabricType.PROD)
+            .orchestrator("airflow")
+            .build();
+
+    String olEvent =
+        IOUtils.toString(
+            this.getClass().getResourceAsStream("/ol_events/sample_airflow_dag_description.json"),
+            StandardCharsets.UTF_8);
+    OpenLineage.RunEvent runEvent = OpenLineageClientUtils.runEventFromJson(olEvent);
+    DatahubJob datahubJob = OpenLineageToDataHub.convertRunEventToJob(runEvent, config);
+
+    // DAG description (airflow custom run facet) -> DataFlow; task DocumentationJobFacet ->
+    // DataJob.
+    assertEquals(
+        datahubJob.getDataFlowInfo().getDescription(), "DAG-level description from Airflow");
+    assertEquals(
+        datahubJob.getJobInfo().getDescription(), "Task-level description from the operator");
+  }
+
+  private static boolean hasFieldPath(DatahubDataset dataset, String fieldPath) {
+    return dataset.getSchemaMetadata().getFields().stream()
+        .anyMatch(f -> fieldPath.equals(f.getFieldPath()));
+  }
+
+  private static com.linkedin.schema.SchemaFieldDataType.Type fieldType(
+      DatahubDataset dataset, String fieldPath) {
+    SchemaField field =
+        dataset.getSchemaMetadata().getFields().stream()
+            .filter(f -> fieldPath.equals(f.getFieldPath()))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("missing field " + fieldPath));
+    return field.getType().getType();
   }
 
   @Test
@@ -811,12 +954,13 @@ public class OpenLineageEventToDatahubTest {
   @Test
   public void testConnectionInstanceMapEnvNormalizedAndValidated() {
     // env is normalized (case-insensitive) and validated at parse time: a lowercase value is
-    // accepted; an unparseable value is dropped (left empty) rather than silently corrupting URNs.
+    // accepted; a malformed value is dropped (left empty) rather than silently corrupting URNs. A
+    // well-formed unknown value (e.g. NONSENSE) may be a registered custom env, so it is kept.
     Config datahubConfig =
         ConfigFactory.parseString(
             "metadata.dataset.connections {\n"
                 + "  \"postgres://h1:5432\" { platformInstance = \"a\", env = \"prod\" }\n"
-                + "  \"postgres://h2:5432\" { platformInstance = \"b\", env = \"NONSENSE\" }\n"
+                + "  \"postgres://h2:5432\" { platformInstance = \"b\", env = \"non-sense\" }\n"
                 + "}");
 
     DatahubOpenlineageConfig conf =

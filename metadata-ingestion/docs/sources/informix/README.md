@@ -6,13 +6,14 @@ The DataHub integration for Informix covers tables, views, schema fields, and co
 
 ## Concept Mapping
 
-| Source Concept | DataHub Concept         | Notes                                                            |
-| -------------- | ----------------------- | ---------------------------------------------------------------- |
-| Database       | Container               | Top-level container.                                             |
-| Owner (schema) | Container               | Nested under the database container.                             |
-| Table / View   | Dataset                 | `tabtype` `'T'`/`'V'` in `systables`.                            |
-| Column         | SchemaField             | Mapped from `syscolumns.coltype`.                                |
-| `owner`        | Ownership (`DATAOWNER`) | The creating database user, applied to schemas and datasets.     |
-| Foreign key    | ForeignKeyConstraint    | From `sysconstraints` / `sysreferences`; tables only.            |
-| View text      | Upstream lineage        | `sysviews.viewtext`, parsed for table- and column-level lineage. |
-| `nrows`        | Dataset profile         | Approximate row count from `systables`, not a row scan.          |
+| Source Concept    | DataHub Concept                                                          | Notes                                                                                                                                      |
+| ----------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Database          | [Container](../../metamodel/entities/container.md) (subtype: `Database`) | Top-level container.                                                                                                                       |
+| Owner (schema)    | [Container](../../metamodel/entities/container.md) (subtype: `Schema`)   | Nested under the database container.                                                                                                       |
+| Table             | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Table`)        | `tabtype` `'T'` in `systables`. Requires `include_tables` (default `true`).                                                                |
+| View              | [Dataset](../../metamodel/entities/dataset.md) (subtype: `View`)         | `tabtype` `'V'` in `systables`; view text is captured. Requires `include_views` (default `true`).                                          |
+| Column            | SchemaField                                                              | Mapped from `syscolumns.coltype`.                                                                                                          |
+| `systables.owner` | [Corp User](../../metamodel/entities/corpuser.md) (subtype: —)           | Ownership (`DATAOWNER`) on schema containers and datasets; the database user, not a person. Requires `include_ownership` (default `true`). |
+| Foreign key       | ForeignKeyConstraint                                                     | From `sysconstraints` / `sysreferences`; tables only. Requires `include_foreign_keys` (default `true`).                                    |
+| View text         | Lineage edges (`upstreamLineage`)                                        | `sysviews.viewtext`, parsed for table- and column-level lineage. Requires `include_view_lineage` (default `true`).                         |
+| `nrows`           | Dataset profile (`datasetProfile`)                                       | Approximate row count from `systables`, not a row scan. Requires `include_row_counts` (default `true`).                                    |

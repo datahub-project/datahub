@@ -41,6 +41,11 @@ to GMS. `frontend.log` contains startup and HMR output; use `tail -f <data-dir>/
   `env-overrides.env`, passed to the launcher through `--env-file`. Restart retains
   the previous process count, authentication and frontend settings. The launcher protects its
   per-instance storage, port and authentication settings from env overrides.
+  In local Docker mode (not for remote runners) `env list` also prints `layers`: the existing env files compose reads for `datahub-gms-debug` (the service `start` runs),
+  lowest precedence first. `start --job smoke-test|playwright` and `--mode local|ci` select the job
+  and mode layers there too; later commands reuse them. Compose `environment:` entries in
+  `docker/profiles/docker-compose.gms.yml` override `env_file`, so a job or mode value for one of
+  those keys has no effect until it is moved into a layer file.
 - `stop`: stop GMS and Vite processes, retaining data, profiles and the registry reservation.
 - `reset`: stop and warm-start with the recorded options.
 - `rebuild`: rebuild the GMS artifact and warm-start with the recorded options.

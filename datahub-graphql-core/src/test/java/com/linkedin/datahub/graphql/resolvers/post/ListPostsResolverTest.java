@@ -16,6 +16,9 @@ import com.linkedin.common.MediaType;
 import com.linkedin.common.url.Url;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.datahub.graphql.QueryContext;
+import com.linkedin.datahub.graphql.generated.AndFilterInput;
+import com.linkedin.datahub.graphql.generated.FacetFilterInput;
+import com.linkedin.datahub.graphql.generated.FilterOperator;
 import com.linkedin.datahub.graphql.generated.ListPostsInput;
 import com.linkedin.datahub.graphql.generated.ListPostsResult;
 import com.linkedin.entity.Aspect;
@@ -23,11 +26,17 @@ import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.entity.client.EntityClient;
+import com.linkedin.metadata.config.search.EntityIndexConfiguration;
+import com.linkedin.metadata.config.search.EntityIndexVersionConfiguration;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.search.SearchResultMetadata;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.MappingConstants;
+import com.linkedin.metadata.utils.StrictHandling;
+import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.policy.DataHubRoleInfo;
 import com.linkedin.post.PostContent;
 import com.linkedin.post.PostContentType;
@@ -36,6 +45,7 @@ import com.linkedin.post.PostType;
 import graphql.schema.DataFetchingEnvironment;
 import java.net.URISyntaxException;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import org.mockito.ArgumentCaptor;
@@ -210,5 +220,126 @@ public class ListPostsResolverTest {
     Filter passed = filterCaptor.getValue();
     assertEquals(passed.getOr().get(0).getAnd().get(0).getValues().get(0), resourceUrn);
     assertEquals(passed.getOr().get(0).getAnd().get(0).getField(), "target");
+  }
+
+  @Test
+  public void testAuditTimeFiltersMapToSystemFieldsOnlyForSearchV3() throws Exception {
+    ListPostsResolver searchV2Resolver = new ListPostsResolver(_entityClient);
+    assertEquals(filteredField(searchV2Resolver, "lastModified"), "lastModified");
+    assertEquals(filteredField(searchV2Resolver, "created"), "created");
+
+    EntityIndexConfiguration searchV3 =
+        EntityIndexConfiguration.builder()
+            .v2(EntityIndexVersionConfiguration.builder().enabled(false).build())
+            .v3(EntityIndexVersionConfiguration.builder().enabled(true).build())
+            .build();
+    ListPostsResolver searchV3Resolver = new ListPostsResolver(_entityClient, searchV3);
+    assertEquals(
+        filteredField(searchV3Resolver, "lastModified"),
+        MappingConstants.SYSTEM_MODIFIED_TIME_FIELD);
+    assertEquals(
+        filteredField(searchV3Resolver, "created"), MappingConstants.SYSTEM_CREATED_TIME_FIELD);
+  }
+
+  /** Lists posts filtered on the given field and returns the field the search was sent. */
+  private String filteredField(ListPostsResolver resolver, String field) throws Exception {
+    QueryContext mockContext = getMockAllowContext();
+    when(_dataFetchingEnvironment.getContext()).thenReturn(mockContext);
+    when(mockContext.getAuthentication()).thenReturn(_authentication);
+
+    ListPostsInput input = new ListPostsInput();
+    input.setOrFilters(
+        List.of(
+            new AndFilterInput(
+                List.of(
+                    new FacetFilterInput(
+                        field, List.of("1700000000000"), false, FilterOperator.GREATER_THAN)))));
+    when(_dataFetchingEnvironment.getArgument("input")).thenReturn(input);
+
+    clearInvocations(_entityClient);
+    when(_entityClient.search(
+            any(), eq(POST_ENTITY_NAME), any(), any(Filter.class), any(), anyInt(), anyInt()))
+        .thenReturn(
+            new SearchResult()
+                .setMetadata(new SearchResultMetadata())
+                .setFrom(0)
+                .setPageSize(0)
+                .setNumEntities(0)
+                .setEntities(new SearchEntityArray()));
+    when(_entityClient.batchGetV2(any(), eq(POST_ENTITY_NAME), any(), any())).thenReturn(Map.of());
+
+    resolver.get(_dataFetchingEnvironment).join();
+
+    ArgumentCaptor<Filter> filterCaptor = ArgumentCaptor.forClass(Filter.class);
+    verify(_entityClient)
+        .search(
+            any(), eq(POST_ENTITY_NAME), any(), filterCaptor.capture(), any(), anyInt(), anyInt());
+    return filterCaptor.getValue().getOr().get(0).getAnd().get(0).getField();
+  }
+
+  @Test
+  public void testListPostsLeavesOutPostOfTypeFromNewerVersion() throws Exception {
+    QueryContext mockContext = getMockAllowContext();
+    when(_dataFetchingEnvironment.getContext()).thenReturn(mockContext);
+    when(mockContext.getAuthentication()).thenReturn(_authentication);
+    when(_dataFetchingEnvironment.getArgument("input")).thenReturn(new ListPostsInput());
+    final Urn knownUrn = Urn.createFromString("urn:li:post:known");
+    final Urn newerUrn = Urn.createFromString("urn:li:post:newer");
+    final SearchResult searchResult =
+        new SearchResult()
+            .setMetadata(new SearchResultMetadata())
+            .setFrom(0)
+            .setPageSize(10)
+            .setNumEntities(2);
+    searchResult.setEntities(
+        new SearchEntityArray(
+            ImmutableList.of(
+                new SearchEntity().setEntity(knownUrn), new SearchEntity().setEntity(newerUrn))));
+    when(_entityClient.search(
+            any(), eq(POST_ENTITY_NAME), any(), eq(null), any(), anyInt(), anyInt()))
+        .thenReturn(searchResult);
+    final PostInfo newerInfo = postInfo();
+    newerInfo.data().put("type", "POST_TYPE_FROM_NEWER_BUILD");
+    when(_entityClient.batchGetV2(any(), eq(POST_ENTITY_NAME), any(), any()))
+        .thenReturn(
+            ImmutableMap.of(
+                knownUrn,
+                postResponse(knownUrn, postInfo()),
+                newerUrn,
+                postResponse(newerUrn, newerInfo)));
+
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+    try {
+      ListPostsResult result = _resolver.get(_dataFetchingEnvironment).join();
+      assertEquals(result.getPosts().size(), 1);
+      assertEquals(result.getPosts().get(0).getUrn(), knownUrn.toString());
+    } finally {
+      UnknownDataHandlingsForTests.reset();
+    }
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    try {
+      assertThrows(() -> _resolver.get(_dataFetchingEnvironment).join());
+    } finally {
+      UnknownDataHandlingsForTests.reset();
+    }
+  }
+
+  private static PostInfo postInfo() {
+    return new PostInfo()
+        .setType(POST_TYPE)
+        .setContent(POST_CONTENT)
+        .setCreated(0L)
+        .setLastModified(0L);
+  }
+
+  private static EntityResponse postResponse(Urn urn, PostInfo info) {
+    return new EntityResponse()
+        .setUrn(urn)
+        .setEntityName(POST_ENTITY_NAME)
+        .setAspects(
+            new EnvelopedAspectMap(
+                ImmutableMap.of(
+                    POST_INFO_ASPECT_NAME,
+                    new EnvelopedAspect().setValue(new Aspect(info.data())))));
   }
 }

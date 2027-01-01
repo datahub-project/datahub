@@ -242,6 +242,7 @@
                 "Schema Name": "numeric_topic-value"
             },
             "name": "numeric_topic",
+            "qualifiedName": "numeric_topic",
             "tags": []
         }
     },
@@ -386,6 +387,7 @@
                 "Schema Name": "key_value_topic-value"
             },
             "name": "key_value_topic",
+            "qualifiedName": "key_value_topic",
             "description": "Value schema for kafka topic",
             "tags": []
         }
@@ -621,6 +623,7 @@
                 "Schema Name": "value_topic-value"
             },
             "name": "value_topic",
+            "qualifiedName": "value_topic",
             "description": "Value schema for kafka topic",
             "tags": []
         }
@@ -782,6 +785,7 @@
         "json": {
             "customProperties": {},
             "name": "key_value_topic-key",
+            "qualifiedName": "key_value_topic-key",
             "description": "Key schema for kafka topic",
             "tags": []
         }
@@ -1069,6 +1073,7 @@
         "json": {
             "customProperties": {},
             "name": "key_value_topic-value",
+            "qualifiedName": "key_value_topic-value",
             "description": "Value schema for kafka topic",
             "tags": []
         }
@@ -1438,6 +1443,7 @@
         "json": {
             "customProperties": {},
             "name": "numeric_topic-value",
+            "qualifiedName": "numeric_topic-value",
             "tags": []
         }
     },
@@ -1556,6 +1562,7 @@
         "json": {
             "customProperties": {},
             "name": "value_topic-value",
+            "qualifiedName": "value_topic-value",
             "description": "Value schema for kafka topic",
             "tags": []
         }

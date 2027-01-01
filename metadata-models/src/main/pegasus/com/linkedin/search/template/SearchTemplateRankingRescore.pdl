@@ -1,0 +1,82 @@
+namespace com.linkedin.search.template
+
+/**
+ * Engine-stage ranking. Compiled into one rescore that runs inside the search engine on the top
+ * {@code window} hits of each shard, before the hits are fetched. It reads indexed fields only.
+ * The top-level fields of {@code SearchTemplateRanking} are the window stage, which a
+ * {@code postProcess} component may apply to the fetched hits afterwards.
+ *
+ * Merge rules match the top-level ranking fields: {@code signals} unset inherits, an empty list
+ * drops, and a non-empty list replaces. {@code add} and {@code remove} patch the inherited list by
+ * signal name. {@code formula} unset inherits, and an empty string drops it. {@code window},
+ * {@code windowSizer} and {@code tailWeight} unset inherit. An explicitly present empty record
+ * drops the inherited engine stage, a raw {@code rescore} included. Everything that shapes the
+ * ranking is stored here, so a template write changes it at query time without a deployment
+ * change. Capability {@code rankingRescore} is required of a template that sets any value here.
+ *
+ * Signals here differ from the window stage: {@code SYSTEM_TAG} is not supported, a
+ * {@code NON_PRODUCTION_NAME} signal may set {@code keywordMatch} only here, and a {@code SCORE}
+ * signal does not take {@code entityTypes}.
+ */
+record SearchTemplateRankingRescore {
+  /**
+   * How many hits per shard the engine stage rescores. Passed to {@code windowSizer}. Unset is
+   * 100. Raised at search time to at least the window stage's window, and capped by the
+   * deployment's ranking window limit; a write above that limit is rejected.
+   */
+  window: optional int
+
+  /**
+   * How the window size is chosen. {@code fixed} or {@code tokenCurve}. Unset is {@code fixed}.
+   */
+  windowSizer: optional string
+
+  /**
+   * Engine-stage signals. A non-empty list replaces the inherited list. Cannot be combined with
+   * {@code add} or {@code remove}. The resolved list, {@code add} applied, holds at most the
+   * deployment's ranking signal limit.
+   */
+  signals: optional array[RankingSignal]
+
+  /**
+   * Signals merged into the inherited list by {@code name}. A new name is appended. The same name
+   * replaces that signal and keeps its position. Duplicate names in this list are rejected.
+   */
+  add: optional array[RankingSignal]
+
+  /**
+   * Signal names dropped from the inherited list and from inherited {@code add}. A name that is
+   * neither in the resolved list nor in an inherited {@code add} is rejected.
+   */
+  remove: optional array[string]
+
+  /**
+   * Expression over signal contributions, each name meaning {@code pow(normalized, boost)}. Unset
+   * means the product of every contribution. The grammar is {@code +}, {@code *}, {@code pow(x,
+   * number)}, non-negative numbers, parentheses and signal names, so a formula is a sum of terms,
+   * each a number times signals raised to powers. Each term runs as its own native function score
+   * and the terms are summed. The compiler limits the shape, at write time and in selection:
+   * {@code pow} takes a constant exponent; {@code pow} of a sum takes only a whole exponent from 1
+   * to 3; the formula expands to at most 16 terms, a fixed limit; a term whose number is 0 is
+   * dropped, and a formula with no term left is rejected. A {@code SCORE} signal must appear in
+   * every term with the same exponent: it is factored out, its exponent is ignored, and it selects
+   * the multiply mode. A signal the formula does not name contributes nothing. A {@code NONE}
+   * number's power (its boost snapped to 0.5, 1 or 2, times the exponent) must again be 0.5, 1 or
+   * 2.
+   */
+  formula: optional string
+
+  /**
+   * Weight of the first-stage score {@code q} when no signal is {@code SCORE}. It is not only for
+   * hits outside the window: a window hit scores {@code tailWeight * q + 1 + P / Pmax}, where
+   * {@code P} is the signal product and {@code Pmax} its largest value, so the first-stage score
+   * also counts inside the window and can outweigh a small difference in the signals. A hit
+   * outside the window scores {@code tailWeight * q} and stays below every window hit only while
+   * {@code q < 1 / tailWeight}, keeping its first-stage order. A product below about
+   * {@code Pmax * 6e-8} rounds to 1 at float precision. From 1e-12 to 0.001. Unset is 0.00001,
+   * which keeps hits outside the window below the window for first-stage scores up to 100,000.
+   * Ignored when a signal is {@code SCORE}: the first-stage score then multiplies the signals and
+   * hits outside the window keep it unchanged. Unset inherits.
+   */
+  tailWeight: optional double
+}

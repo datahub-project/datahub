@@ -404,3 +404,18 @@ deletion of all entities of a type.
 - JUnit report written to `test-results/junit.xml`.
 - Screenshots and traces captured on failure.
 - Single worker (`workers: 1`) in CI for stable ordering.
+- The `docker-free:playwright` label on a pull request also runs the suite on the Docker-free stack
+  (the Docker-free lane of `.github/workflows/e2e-tests.yml`, in `docker-free-e2e.yml`), in 8 shards. That stack starts with `--job playwright`,
+  which applies the `smoke-test/env` layer and then `env/` in this folder (see `env/README.md`).
+  To reproduce a shard locally: `scripts/dev/datahub-dev.sh start --local --job playwright --no-frontend`,
+  `scripts/dev/datahub-dev.sh frontend --local --preview --build --detach`,
+  `eval "$(scripts/dev/datahub-dev.sh shell-env --tests)"`, then
+  `BASE_URL=$DATAHUB_FRONTEND_URL GMS_URL=$DATAHUB_GMS_URL PLAYWRIGHT_REUSE_SERVER=1 PLAYWRIGHT_API_LOGIN=1 yarn playwright test <specs>`.
+  `PLAYWRIGHT_API_LOGIN=1` makes the login and seeding fixtures log in with `POST /logIn` instead of the
+  login page (`fixtures/api-login.ts`), because the Docker-free frontend never reaches `networkidle`
+  after a UI login. The lane also sets `DATAHUB_GMS_TOKEN` to the admin token from the stack's
+  `stack.json`, which the fixtures reuse instead of minting one.
+  The lane runs with `--grep-invert @requires:`. A test that cannot pass on the Docker-free stack
+  carries a `Requires` tag from `utils/test-tags.ts`, as pytest tests carry `requires(...)`, so it
+  is deselected there and still runs on the Docker lane. `Requires.DockerFreeInvestigation` marks a
+  failure whose cause is not known yet; remove it once the cause is fixed.

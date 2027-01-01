@@ -14,6 +14,7 @@ import { DATAHUB_MENTION_ATTRS } from '@components/components/Editor/extensions/
 import { URL_ATTRIBUTES, isSafeHref, isSafeImageSource, scrubSrcset } from '@components/components/Editor/readOnlyHtml';
 import type { EditorMentionViewProps } from '@components/components/Editor/types';
 import { FileNode } from '@components/components/FileNode/FileNode';
+import { MermaidDiagram } from '@components/components/MermaidDiagram/MermaidDiagram';
 
 import { safeUrl } from '@utils/urlUtils';
 
@@ -315,6 +316,18 @@ function soleFileNode(element: HTMLElement): HTMLElement | null {
     return null;
 }
 
+const MERMAID_LANGUAGE_CLASS = /(?:^|\s)language-mermaid(?:\s|$)/i;
+
+/** The diagram source of a ```mermaid fence, which markdown renders as `<pre><code class="language-mermaid">`. */
+function mermaidSource(element: HTMLElement): string | null {
+    if (element.tagName !== 'PRE') return null;
+    const children = meaningfulChildren(element);
+    const code = children.length === 1 ? children[0] : undefined;
+    if (!(code instanceof HTMLElement) || code.tagName !== 'CODE') return null;
+    if (!MERMAID_LANGUAGE_CLASS.test(code.getAttribute('class') ?? '')) return null;
+    return code.textContent ?? '';
+}
+
 export type ReadOnlyRenderOptions = {
     mentionView?: ComponentType<EditorMentionViewProps>;
 };
@@ -383,7 +396,15 @@ function nodeToReact(
     const children = Array.from(node.childNodes).map((child, index) =>
         nodeToReact(child, `${key}-${index}`, options, mentionUrns, tag),
     );
-    return React.createElement(tag, props, children);
+    const element = React.createElement(tag, props, children);
+
+    // The code block stays as the fallback, so the source shows while mermaid loads
+    // and in place of a diagram that does not parse.
+    const diagram = mermaidSource(node);
+    if (diagram !== null && diagram.trim()) {
+        return <MermaidDiagram key={key} content={diagram} fallback={element} />;
+    }
+    return element;
 }
 
 export type ReadOnlyContent = {

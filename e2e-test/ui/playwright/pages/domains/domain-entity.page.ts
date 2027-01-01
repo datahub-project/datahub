@@ -38,6 +38,8 @@ export class DomainEntityPage extends BasePage {
   readonly sidebarCollapseTab: Locator;
   readonly addOwnersButton: Locator;
   readonly addOwnersSelect: Locator;
+  readonly addOwnersSelectBase: Locator;
+  readonly addOwnersSelectDropdown: Locator;
   readonly dropdownSearchInput: Locator;
   readonly addOwnerConfirmButton: Locator;
   readonly summaryTab: Locator;
@@ -74,6 +76,8 @@ export class DomainEntityPage extends BasePage {
     this.sidebarCollapseTab = page.getByTestId('entity-sidebar-collapse-tab');
     this.addOwnersButton = page.getByTestId('add-owners-button');
     this.addOwnersSelect = page.getByTestId('add-owners-select');
+    this.addOwnersSelectBase = page.getByTestId('add-owners-select-base');
+    this.addOwnersSelectDropdown = page.getByTestId('add-owners-select-dropdown');
     this.dropdownSearchInput = page.getByTestId('dropdown-search-input');
     this.addOwnerConfirmButton = page.getByTestId('modal-add-owner-button');
     this.summaryTab = page.getByTestId('entity-summary-tab');
@@ -217,6 +221,11 @@ export class DomainEntityPage extends BasePage {
     const ownerOption = this.getOwnerOption(displayName);
     await ownerOption.waitFor({ state: 'visible', timeout: TIMEOUTS.MEDIUM });
     await ownerOption.click();
+
+    // The multi-select dropdown stays open after picking an option and can cover the modal footer;
+    // toggle the select to close it before confirming.
+    await this.addOwnersSelectBase.click();
+    await expect(this.addOwnersSelectDropdown).toBeHidden({ timeout: TIMEOUTS.SHORT });
 
     await this.addOwnerConfirmButton.waitFor({ state: 'visible', timeout: TIMEOUTS.SHORT });
     await this.addOwnerConfirmButton.click();

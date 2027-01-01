@@ -10,9 +10,13 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.ByteString;
@@ -22,6 +26,7 @@ import com.linkedin.metadata.dao.producer.KafkaHealthChecker;
 import com.linkedin.metadata.dao.producer.context.outbound.OutboundContextResolver;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
+import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.GenericPayload;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.MetadataChangeProposal;
@@ -30,6 +35,7 @@ import com.linkedin.mxe.PlatformEventHeader;
 import com.linkedin.mxe.TopicConvention;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -38,6 +44,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.stream.Collectors;
 import org.apache.avro.generic.IndexedRecord;
 import org.apache.kafka.clients.producer.Callback;
 import org.apache.kafka.clients.producer.Producer;
@@ -45,6 +52,7 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.TopicPartition;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
@@ -192,6 +200,73 @@ public class KafkaEventProducerTest {
       assertTrue(value instanceof Optional);
       assertTrue(((Optional<?>) value).isEmpty());
     }
+  }
+
+  @Test
+  public void testFailedProposalWithMalformedUrnIsSentAndLoggedWithoutAspectContent() {
+    eventProducer.setWritable(true);
+
+    GenericAspect aspect =
+        new GenericAspect()
+            .setContentType("application/json")
+            .setValue(ByteString.copyString("aspect-content", StandardCharsets.UTF_8));
+    MetadataChangeProposal mcp =
+        new MetadataChangeProposal()
+            .setEntityType(CORP_USER_ENTITY_NAME)
+            .setAspectName("status")
+            .setChangeType(ChangeType.UPSERT)
+            .setAspect(aspect);
+    mcp.data().put("entityUrn", "not-a-urn");
+
+    Logger logger = (Logger) LoggerFactory.getLogger(KafkaEventProducer.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      eventProducer.produceFailedMetadataChangeProposalAsync(
+          opContext, mcp, Set.of(new RuntimeException("Test error")));
+    } finally {
+      logger.detachAppender(appender);
+    }
+
+    ArgumentCaptor<ProducerRecord> recordCaptor = ArgumentCaptor.forClass(ProducerRecord.class);
+    verify(mockProducer).send(recordCaptor.capture(), any(Callback.class));
+    assertEquals(recordCaptor.getValue().topic(), FMCP_TOPIC);
+    assertEquals(recordCaptor.getValue().key(), "not-a-urn");
+
+    String logs =
+        appender.list.stream()
+            .map(ILoggingEvent::getFormattedMessage)
+            .collect(Collectors.joining("\n"));
+    assertTrue(logs.contains("urn=not-a-urn, aspect=status, changeType=UPSERT"), logs);
+    assertTrue(logs.contains("Test error"), logs);
+    assertFalse(logs.contains("aspect-content"), logs);
+  }
+
+  @Test
+  public void testFailedProposalKeyCanonicalizesValidUrn() {
+    eventProducer.setWritable(true);
+
+    GenericAspect aspect =
+        new GenericAspect()
+            .setContentType("application/json")
+            .setValue(ByteString.copyString("aspect-content", StandardCharsets.UTF_8));
+    MetadataChangeProposal mcp =
+        new MetadataChangeProposal()
+            .setEntityType(CORP_USER_ENTITY_NAME)
+            .setAspectName("status")
+            .setChangeType(ChangeType.UPSERT)
+            .setAspect(aspect);
+    // The parenthesized spelling parses, but Urn.toString() drops the parentheses.
+    mcp.data().put("entityUrn", "urn:li:corpuser:(alice)");
+
+    eventProducer.produceFailedMetadataChangeProposalAsync(
+        opContext, mcp, Set.of(new RuntimeException("Test error")));
+
+    ArgumentCaptor<ProducerRecord> recordCaptor = ArgumentCaptor.forClass(ProducerRecord.class);
+    verify(mockProducer).send(recordCaptor.capture(), any(Callback.class));
+    assertEquals(recordCaptor.getValue().topic(), FMCP_TOPIC);
+    assertEquals(recordCaptor.getValue().key(), "urn:li:corpuser:alice");
   }
 
   @Test(dataProvider = "writabilityConfig")

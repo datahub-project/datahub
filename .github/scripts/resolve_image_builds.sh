@@ -82,12 +82,14 @@ PATH_RULES=(
   # The actions image is Python: it pip-installs ../metadata-ingestion at build
   # time and never enters the shared JVM chain, so it is cheap to build alone.
   #
-  # Two snippets feed JVM service images and map to the full set:
-  # setup_java_runtime.sh (gms, frontend, mae, mce, upgrade, actions) and
+  # Three snippets feed JVM service images and map to the full set:
+  # setup_java_runtime.sh (gms, frontend, mae, mce, upgrade, actions),
+  # java_serial_filter.sh (gms, frontend, mae, mce, upgrade) and
   # wait_for_deps.sh (gms, mae, mce, upgrade, ingestion-base). datahub-ai-service
   # uses openssl4_ssl_compat.py and uv/; the rest of docker/snippets/ feeds only
   # the ingestion/actions images.
   "docker/snippets/setup_java_runtime.sh|${EVERYTHING}"
+  "docker/snippets/java_serial_filter.sh|${EVERYTHING}"
   "docker/snippets/wait_for_deps.sh|${EVERYTHING}"
   "docker/snippets/openssl4_ssl_compat.py|${ACTIONS} ${AI_SERVICE}"
   "docker/snippets/uv/|${ACTIONS} ${AI_SERVICE}"

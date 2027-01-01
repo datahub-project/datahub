@@ -1,6 +1,7 @@
 package com.linkedin.metadata.kafka;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -9,9 +10,14 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.linkedin.common.Status;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -21,6 +27,7 @@ import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.metadata.EventUtils;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.client.SystemJavaEntityClient;
 import com.linkedin.metadata.config.cache.client.EntityClientCacheConfig;
 import com.linkedin.metadata.dao.throttle.ThrottleSensor;
@@ -38,6 +45,7 @@ import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
+import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.mxe.Topics;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.SystemTelemetryContext;
@@ -52,12 +60,15 @@ import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import org.apache.avro.generic.GenericRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
+import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
@@ -118,7 +129,7 @@ public class MetadataChangeProposalsProcessorTest {
             .systemTelemetryContext(
                 SystemTelemetryContext.builder()
                     .metricUtils(metricUtils)
-                    .tracer(mock(Tracer.class))
+                    .tracer(mock(Tracer.class, Mockito.RETURNS_DEEP_STUBS))
                     .build())
             .build(opContext.getSystemActorContext().getAuthentication(), false);
 
@@ -216,7 +227,7 @@ public class MetadataChangeProposalsProcessorTest {
     // Create a MCP that will fail with a specific validation exception
     MetadataChangeProposal mcp = new MetadataChangeProposal();
     // Invalid URN to trigger validation
-    Urn entityUrn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,test,INVALID)");
+    Urn entityUrn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,test,invalid)");
     mcp.setEntityUrn(entityUrn);
     mcp.setEntityType("dataset");
     mcp.setAspectName("status");
@@ -225,12 +236,10 @@ public class MetadataChangeProposalsProcessorTest {
 
     // Mock conversion from Avro to Pegasus MCP
     eventUtilsMock.when(() -> EventUtils.avroToPegasusMCP(mockRecord)).thenReturn(mcp);
-    when(mockEntityService.ingestProposal(eq(opContext), any(AspectsBatch.class), eq(false)))
-        .thenThrow(
-            new IllegalArgumentException("ERROR :: /origin :: \"INVALID\" is not an enum symbol"));
 
-    // Execute test
+    // Execute test: the urn fails when the proposal is built, before anything is written
     processor.consume(mockConsumerRecord);
+    verify(mockEntityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
 
     ArgumentCaptor<Throwable> exceptionCaptor = ArgumentCaptor.forClass(Throwable.class);
     verify(mockKafkaProducer)
@@ -243,9 +252,10 @@ public class MetadataChangeProposalsProcessorTest {
 
     // Verify error handling
     Throwable validationException = exceptionCaptor.getValue();
+    assertTrue(validationException instanceof IllegalArgumentException);
+    assertTrue(validationException.getMessage().contains(entityUrn.toString()));
     verify(mockSpan).recordException(validationException);
-    verify(mockSpan)
-        .setStatus(StatusCode.ERROR, "ERROR :: /origin :: \"INVALID\" is not an enum symbol");
+    verify(mockSpan).setStatus(StatusCode.ERROR, validationException.getMessage());
   }
 
   @Test
@@ -315,6 +325,63 @@ public class MetadataChangeProposalsProcessorTest {
   }
 
   @Test
+  public void testFailureLogIdentifiesTheProposalWithoutTheRecord() throws Exception {
+    MetadataChangeProposal mcp = new MetadataChangeProposal();
+    Urn entityUrn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,test,PROD)");
+    mcp.setEntityUrn(entityUrn);
+    mcp.setEntityType("dataset");
+    mcp.setAspectName("INVALID");
+    mcp.setChangeType(ChangeType.UPSERT);
+    mcp.setAspect(GenericRecordUtils.serializeAspect(new Status().setRemoved(false)));
+    when(mockRecord.toString()).thenReturn("aspect-content");
+    eventUtilsMock.when(() -> EventUtils.avroToPegasusMCP(mockRecord)).thenReturn(mcp);
+
+    Logger logger = (Logger) LoggerFactory.getLogger(MetadataChangeProposalConsumer.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      processor.consume(mockConsumerRecord);
+    } finally {
+      logger.detachAppender(appender);
+    }
+
+    String errors =
+        appender.list.stream()
+            .filter(event -> event.getLevel() == Level.ERROR)
+            .map(ILoggingEvent::getFormattedMessage)
+            .collect(Collectors.joining("\n"));
+    assertTrue(errors.contains(entityUrn.toString()), errors);
+    assertFalse(errors.contains("aspect-content"), errors);
+  }
+
+  @Test
+  public void testMalformedUrnIsLoggedAndSentToFailureTopic() throws Exception {
+    MetadataChangeProposal mcp = createSimpleMCP();
+    MetadataChangeProposal malformed = new MetadataChangeProposal(mcp.data().copy());
+    malformed.data().put("entityUrn", "not-a-urn");
+    eventUtilsMock.when(() -> EventUtils.avroToPegasusMCP(mockRecord)).thenReturn(malformed);
+
+    Logger logger = (Logger) LoggerFactory.getLogger(MetadataChangeProposalConsumer.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      processor.consume(mockConsumerRecord);
+    } finally {
+      logger.detachAppender(appender);
+    }
+
+    assertTrue(
+        appender.list.stream()
+            .filter(event -> event.getLevel() == Level.ERROR)
+            .anyMatch(event -> event.getFormattedMessage().contains("urn=not-a-urn")));
+    verify(mockKafkaProducer)
+        .produceFailedMetadataChangeProposal(
+            eq(opContext), eq(List.of(malformed)), any(Throwable.class));
+  }
+
+  @Test
   public void testSuccess() {
     // Create a successful MCP
     MetadataChangeProposal mcp = new MetadataChangeProposal();
@@ -332,6 +399,29 @@ public class MetadataChangeProposalsProcessorTest {
     processor.consume(mockConsumerRecord);
 
     verify(mockEntityService).ingestProposal(eq(opContext), any(AspectsBatch.class), eq(false));
+  }
+
+  @Test
+  public void testSnapshotMarkersFromTheTopicAreStripped() throws Exception {
+    MetadataChangeProposal mcp = new MetadataChangeProposal();
+    Urn entityUrn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,test~1,PROD)");
+    mcp.setEntityUrn(entityUrn);
+    mcp.setEntityType("dataset");
+    mcp.setAspectName("status");
+    mcp.setChangeType(ChangeType.UPSERT);
+    mcp.setAspect(GenericRecordUtils.serializeAspect(new Status().setRemoved(false)));
+    SystemMetadata systemMetadata = VersionSnapshotMarker.mark(new SystemMetadata(), entityUrn);
+    systemMetadata.getProperties().put(VersionSnapshotMarker.HEAD_KEY, "urn:li:dataset:head");
+    mcp.setSystemMetadata(systemMetadata);
+
+    eventUtilsMock.when(() -> EventUtils.avroToPegasusMCP(mockRecord)).thenReturn(mcp);
+
+    processor.consume(mockConsumerRecord);
+
+    assertFalse(VersionSnapshotMarker.hasMarker(mcp.getSystemMetadata()));
+    assertFalse(
+        mcp.getSystemMetadata().getProperties().containsKey(VersionSnapshotMarker.HEAD_KEY));
+    verify(mockEntityService).ingestProposal(eq(opContext), any(), eq(false));
   }
 
   @Test

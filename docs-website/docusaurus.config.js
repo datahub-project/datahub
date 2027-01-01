@@ -1,6 +1,55 @@
 require("dotenv").config();
 const isSaas = process.env.DOCUSAURUS_IS_SAAS === "true";
 
+// Analytics scripts load only on builds that set their IDs, so local and
+// third-party builds of the docs send no analytics.
+const GTM_CONTAINER_ID = process.env.DOCUSAURUS_GTM_CONTAINER_ID;
+const LUCKY_ORANGE_SITE_ID = process.env.DOCUSAURUS_LUCKY_ORANGE_SITE_ID;
+const CLEARBIT_KEY = process.env.DOCUSAURUS_CLEARBIT_KEY;
+const RB2B_KEY = process.env.DOCUSAURUS_RB2B_KEY;
+const REO_CLIENT_ID = process.env.DOCUSAURUS_REO_CLIENT_ID;
+
+const analyticsScripts = [
+  ...(LUCKY_ORANGE_SITE_ID
+    ? [
+        {
+          src: `https://tools.luckyorange.com/core/lo.js?site-id=${encodeURIComponent(LUCKY_ORANGE_SITE_ID)}`,
+          async: true,
+          defer: true,
+        },
+      ]
+    : []),
+  ...(CLEARBIT_KEY
+    ? [
+        {
+          src: `https://tag.clearbitscripts.com/v1/${encodeURIComponent(CLEARBIT_KEY)}/tags.js`,
+          referrerPolicy: "strict-origin-when-cross-origin",
+        },
+      ]
+    : []),
+];
+
+const analyticsHeadTags = [
+  ...(RB2B_KEY
+    ? [
+        {
+          tagName: "script",
+          attributes: {},
+          innerHTML: `!function () {var reb2b = window.reb2b = window.reb2b || [];if (reb2b.invoked) return;reb2b.invoked = true;reb2b.methods = ["identify", "collect"];reb2b.factory = function (method) {return function () {var args = Array.prototype.slice.call(arguments);args.unshift(method);reb2b.push(args);return reb2b;};};for (var i = 0; i < reb2b.methods.length; i++) {var key = reb2b.methods[i];reb2b[key] = reb2b.factory(key);}reb2b.load = function (key) {var script = document.createElement("script");script.type = "text/javascript";script.async = true;script.src = "https://s3-us-west-2.amazonaws.com/b2bjsstore/b/" + key + "/reb2b.js.gz";var first = document.getElementsByTagName("script")[0];first.parentNode.insertBefore(script, first);};reb2b.SNIPPET_VERSION = "1.0.1";reb2b.load(${JSON.stringify(RB2B_KEY)});}();`,
+        },
+      ]
+    : []),
+  ...(REO_CLIENT_ID
+    ? [
+        {
+          tagName: "script",
+          attributes: {},
+          innerHTML: `!function(){var e,t,n;e=${JSON.stringify(REO_CLIENT_ID)},t=function(){Reo.init({clientID:${JSON.stringify(REO_CLIENT_ID)}})},(n=document.createElement("script")).src="https://static.reo.dev/"+e+"/reo.js",n.defer=!0,n.onload=t,document.head.appendChild(n)}();`,
+        },
+      ]
+    : []),
+];
+
 // Archived documentation for legacy versions is hosted separately at
 // archive.docs.datahub.com (see the version dropdown below). Cross-site links
 // open in a new tab; within-site version switching stays in the same tab.
@@ -11,6 +60,7 @@ const EXTERNAL_LINK_ICON =
 // /features page EXCEPT 0.13.1, which has no features page in the archive and
 // so points to its version home instead.
 const ARCHIVED_VERSIONS = [
+  ["1.9.0", "1.9.0/features"],
   ["1.8.0", "1.8.0/features"],
   ["1.7.0", "1.7.0/features"],
   ["1.6.0", "1.6.0/features"],
@@ -51,46 +101,9 @@ module.exports = {
         content: "frame-ancestors 'self' https://*.acryl.io https://acryldata.io http://localhost:*"
       }
     },
+    ...analyticsHeadTags,
   ],
-  scripts: [
-    {
-      src: "https://tools.luckyorange.com/core/lo.js?site-id=28ea8a38",
-      async: true,
-      defer: true,
-    },
-    {
-      src: "/scripts/rb2b.js",
-      async: true,
-      defer: true,
-    },
-    {
-      src: "https://app.revenuehero.io/scheduler.min.js"
-    },
-    {
-      src: "https://tag.clearbitscripts.com/v1/pk_2e321cabe30432a5c44c0424781aa35f/tags.js",
-      referrerPolicy: "strict-origin-when-cross-origin"
-    },
-    {
-      src: "/scripts/reo.js",
-    },
-    {
-      id: "runllm-widget-script",
-      type: "module",
-      src: "https://widget.runllm.com",
-      crossorigin: "true",
-      "runllm-name": "DataHub",
-      "runllm-assistant-id": "81",
-      "runllm-position": "BOTTOM_RIGHT",
-      "runllm-keyboard-shortcut": "Mod+j",
-      "runllm-preset": "docusaurus",
-      "runllm-theme-color": "#1890FF",
-      "runllm-brand-logo": "https://docs.datahub.com/img/datahub-logo-color-mark.svg",
-      "runllm-community-url": "https://datahub.com/slack",
-      "runllm-community-type": "slack",
-      "runllm-disable-ask-a-person": "true",
-      async: true,
-    },
-  ],
+  scripts: analyticsScripts,
   noIndex: isSaas,
   customFields: {
     isSaas: isSaas,
@@ -310,11 +323,12 @@ module.exports = {
     [
       "@docusaurus/preset-classic",
       {
+        sitemap: false, // Registered below so dates are added after the sitemap is written.
         docs: {
           lastVersion: "current",
           versions: {
             current: {
-              label: "1.9.0",
+              label: "1.10.0",
               banner: 'none',
             },
           },
@@ -333,9 +347,12 @@ module.exports = {
             },
           }),
           numberPrefixParser: false,
-          // TODO: make these work correctly with the doc generation
+          // Dates come from generateDocsDir.ts (last_update front matter from each
+          // source file's git history); the footer shows the date, not the author.
+          // Only the production build turns them on (vercel-build.sh). Elsewhere this
+          // stays off, or Docusaurus would run git for every untracked genDocs file.
           showLastUpdateAuthor: false,
-          showLastUpdateTime: false,
+          showLastUpdateTime: process.env.DOCS_LAST_UPDATED === "true",
           // Exclude internal files from public docs
           // Note: We must include Docusaurus defaults since providing exclude overrides them
           exclude: [
@@ -371,13 +388,12 @@ module.exports = {
           path: "src/pages",
           mdxPageComponent: "@theme/MDXPage",
         },
-        googleTagManager: {
-          containerId: 'GTM-5M8T9HNN',
-        },
+        ...(GTM_CONTAINER_ID ? { googleTagManager: { containerId: GTM_CONTAINER_ID } } : {}),
       },
     ],
   ],
   plugins: [
+    ...(process.env.NODE_ENV === "production" ? [require.resolve("./scripts/add-sitemap-lastmod")] : []),
     [
       '@docusaurus/plugin-client-redirects',
       {

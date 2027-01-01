@@ -1,0 +1,36 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: orders-contract
+version: 2.0.0
+status: active
+servers:
+  - server: prod-snowflake
+    type: snowflake
+    account: acme-prod
+    database: ANALYTICS
+    schema: PUBLIC
+slaProperties:
+  - property: retention
+    value: 13
+    unit: months
+    element: orders
+  - property: latency
+    value: 1
+    unit: d
+    element: orders
+schema:
+  - name: orders
+    physicalName: orders
+    properties:
+      - name: order_id
+        physicalName: order_id
+        logicalType: string
+        primaryKey: true
+        quality:
+          - id: order_id_unique
+            metric: duplicateValues
+            mustBe: 0
+      - name: customer_email
+        physicalName: customer_email
+        logicalType: string
+        classification: confidential

@@ -1,5 +1,6 @@
 """search_documents: what it sends to DataHub and what it returns."""
 
+import json
 from typing import Any, Optional, Sequence, cast
 from unittest.mock import MagicMock, patch
 
@@ -336,6 +337,37 @@ def test_hybrid_search_merges_and_dedupes() -> None:
     assert backend.variables(semantic=True)["query"] == "how to deploy"
     assert backend.variables(semantic=True)["start"] == 0
     assert result["total"] == 3
+
+
+def _okf_doc(urn: str) -> dict:
+    hit = _doc(urn)
+    hit["entity"]["okfProperties"] = {
+        "type": "Guide",
+        "status": "draft",
+        "frontmatter": json.dumps({"id": "guide:mau", "timezone": "UTC"}),
+    }
+    return hit
+
+
+@pytest.mark.usefixtures("semantic_on")
+def test_keyword_and_hybrid_search_return_the_same_card() -> None:
+    urn = "urn:li:document:mau"
+
+    keyword = _run(FakeBackend(keyword=[_okf_doc(urn)]), query="mau")
+    hybrid = _run(
+        FakeBackend(keyword=[_okf_doc(urn)], semantic=[_okf_doc(urn)]),
+        query="mau",
+        semantic_query="monthly active users",
+    )
+
+    for result in (keyword, hybrid):
+        entity = result["searchResults"][0]["entity"]
+        assert "okfProperties" not in entity
+        assert entity["card"] == {
+            "type": "Guide",
+            "status": "draft",
+            "facts": {"timezone": "UTC"},
+        }
 
 
 @pytest.mark.usefixtures("semantic_on")

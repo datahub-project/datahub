@@ -1,4 +1,30 @@
+from typing import Dict, List, Set, Tuple
+
+import pytest
+
+from datahub.ingestion.source.fivetran.config import Constant
 from datahub.ingestion.source.fivetran.fivetran_query import FivetranLogQuery
+from tests.unit.fivetran.fivetran_log_duckdb import (
+    LOG_SCHEMA,
+    LogConnector,
+    create_log,
+    run_sql,
+)
+
+WIDE = LogConnector(
+    connection_id="wide_connection_id",
+    connection_name="wide_connection",
+    index=1,
+    num_tables=60,
+    columns_per_table=50,
+)
+NARROW = LogConnector(
+    connection_id="narrow_connection_id",
+    connection_name="narrow_connection",
+    index=2,
+    num_tables=3,
+    columns_per_table=5,
+)
 
 
 class TestFivetranLogQuery:
@@ -18,34 +44,26 @@ class TestFivetranLogQuery:
         assert f"WHERE rn <= {custom_limit}" in sql
 
     def test_table_lineage_query_uses_configured_limit(self):
-        """Test that get_table_lineage_query uses the configured max_table_lineage_per_connector limit."""
-        custom_limit = 333
-        query = FivetranLogQuery(max_table_lineage_per_connector=custom_limit)
-        query.set_schema("test_schema")
+        """The query keeps max_table_lineage_per_connector pairs per connector."""
+        query = FivetranLogQuery(max_table_lineage_per_connector=7)
+        query.set_schema(LOG_SCHEMA)
 
-        sql = query.get_table_lineage_query(
-            connector_ids=["connector1", "connector2"],
+        rows = run_sql(
+            create_log([WIDE]), query.get_table_lineage_query([WIDE.connection_id])
         )
 
-        assert (
-            f"QUALIFY ROW_NUMBER() OVER (PARTITION BY connection_id ORDER BY created_at DESC) <= {custom_limit}"
-            in sql
-        )
+        assert len(rows) == 7
 
     def test_column_lineage_query_uses_configured_limit(self):
-        """Test that get_column_lineage_query uses the configured max_column_lineage_per_connector limit."""
-        custom_limit = 5555
-        query = FivetranLogQuery(max_column_lineage_per_connector=custom_limit)
-        query.set_schema("test_schema")
+        """The query keeps max_column_lineage_per_connector pairs per connector."""
+        query = FivetranLogQuery(max_column_lineage_per_connector=55)
+        query.set_schema(LOG_SCHEMA)
 
-        sql = query.get_column_lineage_query(
-            connector_ids=["connector1", "connector2"],
+        rows = run_sql(
+            create_log([WIDE]), query.get_column_lineage_query([WIDE.connection_id])
         )
 
-        assert (
-            f"QUALIFY ROW_NUMBER() OVER (PARTITION BY connection_id ORDER BY created_at DESC) <= {custom_limit}"
-            in sql
-        )
+        assert len(rows) == 55
 
     def test_is_valid_unquoted_identifier_valid_cases(self):
         """Test _is_valid_unquoted_identifier with valid identifiers."""
@@ -250,3 +268,87 @@ class TestFivetranLogQuery:
         # After setting schema
         query.set_schema("test_schema")
         assert query.schema_clause == '"test_schema".'
+
+
+# The reader sends the Snowflake SQL as is, or transpiled to these dialects.
+@pytest.mark.parametrize("via_dialect", [None, "bigquery", "databricks"])
+def test_lineage_queries_report_each_connectors_total_before_the_limit(via_dialect):
+    """Every row carries its connector's row count from before the limit
+    cut, so truncation and the dropped count are known exactly."""
+    con = create_log([WIDE, NARROW])
+    query = FivetranLogQuery(
+        max_table_lineage_per_connector=40, max_column_lineage_per_connector=1000
+    )
+    query.set_schema(LOG_SCHEMA)
+    connector_ids = [WIDE.connection_id, NARROW.connection_id]
+
+    table_rows = run_sql(con, query.get_table_lineage_query(connector_ids), via_dialect)
+    column_rows = run_sql(
+        con, query.get_column_lineage_query(connector_ids), via_dialect
+    )
+
+    def kept_and_totals(
+        rows: List[Dict], total_key: str
+    ) -> Dict[str, Tuple[int, Set[int]]]:
+        result: Dict[str, Tuple[int, Set[int]]] = {}
+        for row in rows:
+            kept, totals = result.get(row[Constant.CONNECTOR_ID], (0, set()))
+            result[row[Constant.CONNECTOR_ID]] = (kept + 1, totals | {row[total_key]})
+        return result
+
+    assert kept_and_totals(table_rows, Constant.TOTAL_TABLE_LINEAGE_ROWS) == {
+        WIDE.connection_id: (40, {60}),
+        NARROW.connection_id: (3, {3}),
+    }
+    assert kept_and_totals(column_rows, Constant.TOTAL_COLUMN_LINEAGE_ROWS) == {
+        WIDE.connection_id: (1000, {3000}),
+        NARROW.connection_id: (15, {15}),
+    }
+
+
+def test_lineage_limit_keeps_the_same_rows_when_created_at_ties():
+    """With equal created_at, the same log keeps the same rows whatever
+    order the warehouse stores them in."""
+    connector = LogConnector(
+        connection_id="tied_connection_id",
+        connection_name="tied_connection",
+        index=1,
+        num_tables=6,
+        columns_per_table=4,
+    )
+    query = FivetranLogQuery(
+        max_table_lineage_per_connector=3, max_column_lineage_per_connector=7
+    )
+    query.set_schema(LOG_SCHEMA)
+
+    def survivors(reverse_insert_order: bool) -> Tuple[Set, Set]:
+        con = create_log(
+            [connector],
+            tied_created_at=True,
+            reverse_insert_order=reverse_insert_order,
+        )
+        tables = {
+            (r["source_table_id"], r["destination_table_id"])
+            for r in run_sql(
+                con, query.get_table_lineage_query([connector.connection_id])
+            )
+        }
+        columns = {
+            (
+                r["source_table_id"],
+                r["destination_table_id"],
+                r["source_column_name"],
+                r["destination_column_name"],
+            )
+            for r in run_sql(
+                con, query.get_column_lineage_query([connector.connection_id])
+            )
+        }
+        return tables, columns
+
+    forward_tables, forward_columns = survivors(reverse_insert_order=False)
+    reverse_tables, reverse_columns = survivors(reverse_insert_order=True)
+
+    assert len(forward_tables) == 3 and len(forward_columns) == 7
+    assert forward_tables == reverse_tables
+    assert forward_columns == reverse_columns

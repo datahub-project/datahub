@@ -1230,6 +1230,24 @@
     }
 },
 {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,customers_db.public.customers,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "logicalParent",
+    "aspect": {
+        "json": {
+            "parent": {
+                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,00000000-0000-0000-0000-000000000002.customers,PROD)"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_full_v31_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
     "entityType": "dataContract",
     "entityUrn": "urn:li:dataContract:05a70c4b4de4f469a8161ad3668e50e0",
     "changeType": "UPSERT",
@@ -1316,24 +1334,6 @@
         "json": {
             "customProperties": {},
             "state": "ACTIVE"
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1705320000000,
-        "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,customers_db.public.customers,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "logicalParent",
-    "aspect": {
-        "json": {
-            "parent": {
-                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,00000000-0000-0000-0000-000000000002.customers,PROD)"
-            }
         }
     },
     "systemMetadata": {
@@ -1690,22 +1690,6 @@
     }
 },
 {
-    "entityType": "assertion",
-    "entityUrn": "urn:li:assertion:116f7d99f61dcf9105f375072a577de2",
-    "changeType": "UPSERT",
-    "aspectName": "status",
-    "aspect": {
-        "json": {
-            "removed": false
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1705320000000,
-        "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
     "entityType": "dataContract",
     "entityUrn": "urn:li:dataContract:7cc495869a413116a9bf6ac22d0b4db8",
     "changeType": "UPSERT",
@@ -1756,6 +1740,22 @@
         "json": {
             "customProperties": {},
             "state": "ACTIVE"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_full_v31_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "assertion",
+    "entityUrn": "urn:li:assertion:116f7d99f61dcf9105f375072a577de2",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
         }
     },
     "systemMetadata": {

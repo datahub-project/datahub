@@ -255,4 +255,48 @@ public class InProcessCopierTest {
     assertFalse(result.isComplete());
     assertEquals(result.failures(), 1);
   }
+
+  @Test
+  public void testTheScrollOpensAtTheBatchSizeOfItsIndex() throws Exception {
+    source.on("POST", "/src/_search", StubCluster.Reply.ok(page("s1", true, hit("a"))));
+    target.on(
+        "POST", "/_bulk", StubCluster.Reply.ok("{\"items\":[{\"create\":{\"status\":201}}]}"));
+    InProcessCopier byIndex =
+        new InProcessCopier(
+            source.http(),
+            target.http(),
+            name -> "src".equals(name) ? 7 : 1,
+            "5m",
+            1,
+            InProcessCopier.Pacer.NONE);
+
+    byIndex.copy(partition(1), null, checkpoint -> {}, () -> false);
+
+    assertTrue(source.calls("POST", "/src/_search").get(0).body().contains("\"size\":7"));
+  }
+
+  @Test
+  public void testAResumedScrollReadsToTheSourceTotalWhateverTheBatchSize() throws Exception {
+    String twoOfSix = "{\"_scroll_id\":\"s1\",\"hits\":{\"total\":{\"value\":6},\"hits\":[%s,%s]}}";
+    source.on(
+        "POST", "/src/_search", StubCluster.Reply.ok(String.format(twoOfSix, hit("a"), hit("b"))));
+    source.on(
+        "POST",
+        "/_search/scroll",
+        StubCluster.Reply.ok(String.format(twoOfSix, hit("c"), hit("d"))));
+    target.on(
+        "POST",
+        "/_bulk",
+        StubCluster.Reply.ok(
+            "{\"items\":[{\"create\":{\"status\":201}},{\"create\":{\"status\":201}}]}"));
+    List<CrossClusterCopier.Checkpoint> checkpoints = new ArrayList<>();
+    copier(2).copy(partition(6), null, checkpoints::add, () -> true);
+
+    CrossClusterCopier.Result resumed =
+        copier(10).copy(partition(6), checkpoints.get(0), checkpoints::add, () -> false);
+
+    assertTrue(resumed.isComplete());
+    assertEquals(resumed.read(), 6, "a short page at a smaller batch does not end the resume");
+    assertEquals(source.calls("POST", "/_search/scroll").size(), 2);
+  }
 }

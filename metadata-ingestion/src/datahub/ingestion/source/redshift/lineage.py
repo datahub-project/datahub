@@ -17,6 +17,7 @@ from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.aws.s3_util import strip_s3_prefix
 from datahub.ingestion.source.redshift.config import LineageMode, RedshiftConfig
+from datahub.ingestion.source.redshift.exception import redshift_title_and_message
 from datahub.ingestion.source.redshift.query import (
     RedshiftCommonQuery,
     RedshiftProvisionedQuery,
@@ -131,10 +132,13 @@ class RedshiftSqlLineage(Closeable):
         context: PipelineContext,
         database: str,
         redundant_run_skip_handler: Optional[RedundantLineageRunSkipHandler] = None,
+        *,
+        data_dictionary: RedshiftDataDictionary,
     ):
         self.platform = "redshift"
         self.config = config
         self.report = report
+        self.data_dictionary = data_dictionary
         self.context = context
         self.database = database
         self.known_urns: Set[str] = set()  # will be set later
@@ -445,7 +449,7 @@ class RedshiftSqlLineage(Closeable):
             end_time=self.end_time,
         )
 
-        for rename_row in RedshiftDataDictionary.get_alter_table_commands(
+        for rename_row in self.data_dictionary.get_alter_table_commands(
             connection, query
         ):
             query_text = unescape_stl_query_text(rename_row.query_text)
@@ -496,7 +500,7 @@ class RedshiftSqlLineage(Closeable):
 
         logger.debug(f"Temporary table ddl query = {ddl_query}")
 
-        for row in RedshiftDataDictionary.get_temporary_rows(
+        for row in self.data_dictionary.get_temporary_rows(
             conn=connection,
             query=ddl_query,
         ):
@@ -523,11 +527,10 @@ class RedshiftSqlLineage(Closeable):
 
         # Handle all the temp tables up front.
         if self.config.resolve_temp_table_in_lineage:
-            # Drain the temp-table rows into a local cache before feeding them to
-            # the aggregator: add_observed_query parses SQL (slow), and doing that
-            # inline while iterating the live Redshift cursor holds the cursor open
-            # for the whole aggregation, which Redshift can time out on large query
-            # histories. See _populate_lineage_agg for the same pattern.
+            # Read the temp-table rows into a local cache before feeding them to
+            # the aggregator: add_observed_query parses SQL (slow), and caching
+            # first keeps that parsing out of the fetch. See _populate_lineage_agg
+            # for the same pattern.
             with FileBackedList[TempTableRow]() as temp_rows:
                 for temp_row in self.get_temp_tables(connection=connection):
                     temp_rows.append(temp_row)
@@ -678,7 +681,7 @@ class RedshiftSqlLineage(Closeable):
         try:
             with timer, FileBackedList[ObservedQuery]() as observed:
                 with self.report.usage_query_fetch_timer:
-                    cursor = RedshiftDataDictionary.get_query_result(
+                    cursor = self.data_dictionary.get_query_result(
                         conn=connection, query=query, parameters=query_params
                     )
                     field_names = [c[0] for c in cursor.description]
@@ -717,10 +720,15 @@ class RedshiftSqlLineage(Closeable):
             # main SQL-parsed lineage), so a total failure here — e.g. a missing
             # SELECT grant on STL_QUERYTEXT / SYS_QUERY_HISTORY — must surface as a
             # failure, not a warning that still exits successfully.
-            self.report.failure(
-                title="Failed to extract lineage/usage from query history",
-                message="Could not process the unified query history; usage and "
+            title, message = redshift_title_and_message(
+                e,
+                "Failed to extract lineage/usage from query history",
+                "Could not process the unified query history; usage and "
                 "SQL-parsed lineage will be missing for this database.",
+            )
+            self.report.failure(
+                title=title,
+                message=message,
                 context=f"database={self.database}, window={self.start_time}..{self.end_time}",
                 exc=e,
             )
@@ -741,15 +749,13 @@ class RedshiftSqlLineage(Closeable):
                 lineage_type.name, PerfTimer()
             )
             with timer:
-                # Drain the cursor into a local cache first, then process. The
+                # Read every row into a local cache first, then process. The
                 # processors call SqlParsingAggregator.add_observed_query, which
-                # parses SQL and is slow; running it inline while iterating the
-                # live Redshift cursor keeps the cursor open for the entire
-                # aggregation, which Redshift can time out on large query
-                # histories. Draining first releases the cursor quickly, and the
-                # FileBackedList keeps memory bounded for large result sets.
+                # parses SQL and is slow; caching first keeps that parsing out of
+                # the fetch, and the FileBackedList keeps memory bounded for large
+                # result sets.
                 with FileBackedList[LineageRow]() as lineage_rows:
-                    for lineage_row in RedshiftDataDictionary.get_lineage_rows(
+                    for lineage_row in self.data_dictionary.get_lineage_rows(
                         conn=connection, query=query
                     ):
                         lineage_rows.append(lineage_row)
@@ -757,9 +763,12 @@ class RedshiftSqlLineage(Closeable):
                     for lineage_row in lineage_rows:
                         processor(lineage_row)
         except Exception as e:
+            title, message = redshift_title_and_message(
+                e, "Failed to extract some lineage", "Failed to extract lineage"
+            )
             self.report.warning(
-                title="Failed to extract some lineage",
-                message="Failed to extract lineage",
+                title=title,
+                message=message,
                 context=f"type={lineage_type.name}, query='{query}'",
                 exc=e,
             )

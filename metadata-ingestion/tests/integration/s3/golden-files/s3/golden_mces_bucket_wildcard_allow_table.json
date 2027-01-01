@@ -29,6 +29,7 @@
             },
             "externalUrl": "https://s3.console.aws.amazon.com/s3/buckets/my-test-bucket?region=us-east-1&prefix=",
             "name": "my-test-bucket",
+            "qualifiedName": "my-test-bucket",
             "description": "",
             "created": {
                 "time": 1586847800000
@@ -340,6 +341,7 @@
             },
             "externalUrl": "https://s3.console.aws.amazon.com/s3/buckets/my-test-bucket-2?region=us-east-1&prefix=",
             "name": "my-test-bucket-2",
+            "qualifiedName": "my-test-bucket-2",
             "description": "",
             "created": {
                 "time": 1586847800000

@@ -1,0 +1,921 @@
+standard: okf
+checker: okf
+last_checked: '2026-12-07'
+upstream_commit: 527e81aff55992be21507e97004286789126f88c
+repository: https://github.com/open-knowledge-format/open-knowledge-format
+other_repositories:
+- https://github.com/GoogleCloudPlatform/open-knowledge-format
+- https://github.com/GoogleCloudPlatform/knowledge-catalog
+history_sources:
+- https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/8a8ff87bfd3847c34c9ddd4fbfd9296be2aee4a3/README.md
+- https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/62651738dab0b497b0e3fd804c87bcd235f027b8/okf/README.md
+page: docs/standards/okf.md
+catalog:
+  name: Open Knowledge Format (OKF)
+  current_version: '0.3'
+  context: Explanations, decisions, sources, reviews, and freshness
+  group: format
+  steward: OKF contributors (Google Cloud origin); no foundation or written governance
+  status: Released, untagged.
+snapshots: []
+versions:
+- label: '0.1'
+  use: "Migrate existing bundles."
+  period: '2026-06-11'
+  status: Historical draft
+  reason: First text, labeled Draft.
+  repository: https://github.com/GoogleCloudPlatform/knowledge-catalog
+  commits:
+  - ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a
+  changes:
+  - commit: ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a
+    summary: First Markdown bundle format, type, timestamp, and body citations.
+  sources:
+  - https://github.com/GoogleCloudPlatform/knowledge-catalog/commit/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a
+- label: 0.2, amended August 2026 to require full datetimes
+  use: "For tools that require 0.2."
+  period: '2026-07-24'
+  status: Historical final text
+  reason: Draft suffix removed 36 seconds after introduction; amended in August without a version bump.
+  repository: https://github.com/GoogleCloudPlatform/knowledge-catalog
+  commits:
+  - 780fe9d30b5bbca8931256edf1d0290d6bda5462
+  - 3fcbb9f828c2f23d109c855ee403c3a4c81f3a96
+  - 3dc3029168d2f98e331feeb4ca05c9178973a9b9
+  changes:
+  - commit: 780fe9d30b5bbca8931256edf1d0290d6bda5462
+    summary: 'Breaking: generated.at replaces timestamp.'
+  - commit: 780fe9d30b5bbca8931256edf1d0290d6bda5462
+    summary: 'Breaking: sources replaces body Citations.'
+  - commit: 780fe9d30b5bbca8931256edf1d0290d6bda5462
+    summary: Add trust, lifecycle, actors, and attested computations.
+  - commit: 3dc3029168d2f98e331feeb4ca05c9178973a9b9
+    summary: 'Breaking: every timestamp now requires a datetime with an offset.'
+  sources:
+  - https://github.com/GoogleCloudPlatform/knowledge-catalog/commit/780fe9d30b5bbca8931256edf1d0290d6bda5462
+  - https://github.com/GoogleCloudPlatform/knowledge-catalog/commit/3fcbb9f828c2f23d109c855ee403c3a4c81f3a96
+  - https://github.com/GoogleCloudPlatform/open-knowledge-format/commit/3dc3029168d2f98e331feeb4ca05c9178973a9b9
+  - https://github.com/GoogleCloudPlatform/knowledge-catalog/commit/62432a095456147ee71e70ac6e4dc0d2dea3ac30
+- label: '0.3'
+  use: "Use for new bundles."
+  period: '2026-11-18'
+  status: Current final text
+  reason: Draft suffix removed; same-day final text at 527e81a.
+  repository: https://github.com/open-knowledge-format/open-knowledge-format
+  commits:
+  - 9506f310ed17c4f7c4ec942fb5a4aadce6152629
+  - f097ae8ef309be3fafbe5cd2db21f135ac2d6bd1
+  - 527e81aff55992be21507e97004286789126f88c
+  changes:
+  - commit: 9506f310ed17c4f7c4ec942fb5a4aadce6152629
+    summary: 'Breaking: bare path fields resolve from the containing file.'
+  - commit: 9506f310ed17c4f7c4ec942fb5a4aadce6152629
+    summary: 'Breaking: only current verifications count toward trust.'
+  - commit: 9506f310ed17c4f7c4ec942fb5a4aadce6152629
+    summary: Add superseded_by, bundle metadata, and extension-key rules.
+  - commit: f097ae8ef309be3fafbe5cd2db21f135ac2d6bd1
+    summary: Remove draft suffix.
+  - commit: 527e81aff55992be21507e97004286789126f88c
+    summary: Remove the RFC 2119 binding sentence.
+  sources:
+  - https://github.com/open-knowledge-format/open-knowledge-format/commit/9506f310ed17c4f7c4ec942fb5a4aadce6152629
+  - https://github.com/open-knowledge-format/open-knowledge-format/commit/f097ae8ef309be3fafbe5cd2db21f135ac2d6bd1
+  - https://github.com/open-knowledge-format/open-knowledge-format/commit/527e81aff55992be21507e97004286789126f88c
+rulesets:
+- id: '0.1'
+  label: '0.1'
+  source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L341-L358
+- id: 0.2-original
+  label: 0.2 July text
+  source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/3fcbb9f828c2f23d109c855ee403c3a4c81f3a96/okf/SPEC.md#L421-L433
+- id: 0.2-offset
+  label: 0.2 offset edit
+  source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L284-L285
+- id: '0.3'
+  label: 0.3 final
+  source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L654-L692
+fields:
+- name: type
+  states:
+    '0.1':
+      status: Required, non-empty text
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L138-L146
+    '0.2':
+      status: Required, non-empty text
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L177-L194
+    '0.3':
+      status: Required for a concept. Files without it are non-concepts.
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L112-L157
+  changes:
+    '0.3':
+      kind: Added or clarified
+      summary: A Markdown file without type no longer breaks bundle conformance.
+- name: title
+  states:
+    '0.1':
+      status: Optional
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L150-L151
+    '0.2':
+      status: Optional
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L192-L193
+    '0.3':
+      status: Optional
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L161
+- name: description
+  states:
+    '0.1':
+      status: Optional
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L152-L153
+    '0.2':
+      status: Optional
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L194-L195
+    '0.3':
+      status: Optional
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L162
+- name: resource
+  states:
+    '0.1':
+      status: Optional
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L154-L156
+    '0.2':
+      status: Optional
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L196-L198
+    '0.3':
+      status: Optional
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L163
+- name: tags
+  states:
+    '0.1':
+      status: Optional
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L157
+    '0.2':
+      status: Optional
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L199
+    '0.3':
+      status: Optional. Scalar tags mean one tag, never comma-split.
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L164
+  changes:
+    '0.3':
+      kind: Added or clarified
+      summary: Accept a single tag as one list item, without comma splitting.
+- name: timestamp
+  states:
+    '0.1':
+      status: Optional ISO 8601 datetime
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L158
+    '0.2':
+      status: Replaced by generated.at
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L802-L805
+    '0.3':
+      status: Legacy fallback only
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L929-L937
+  changes:
+    '0.2':
+      kind: Breaking
+      summary: Replace timestamp with generated.at and identify the producer in generated.by.
+- name: 'Body # Citations'
+  states:
+    '0.1':
+      status: Conventional provenance list
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L322-L337
+    '0.2':
+      status: Replaced by sources
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L806-L811
+    '0.3':
+      status: Legacy fallback only
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L929-L937
+  changes:
+    '0.2':
+      kind: Breaking
+      summary: Move provenance into sources. Footnote labels match sources[].id.
+- name: sources
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Optional list
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L302-L313
+    '0.3':
+      status: Optional list
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L267-L274
+  changes:
+    '0.2':
+      kind: Added or clarified
+      summary: Optional list.
+- name: sources[].resource
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Required within each source
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L302-L308
+    '0.3':
+      status: Required within each source
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L269-L271
+  changes:
+    '0.2':
+      kind: Added or clarified
+      summary: Required within each source.
+- name: sources[].id
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Optional claim-attribution key
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L309-L310
+    '0.3':
+      status: Optional claim-attribution key
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L272
+  changes:
+    '0.2':
+      kind: Added or clarified
+      summary: Optional claim-attribution key.
+- name: sources[].title
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Optional label
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L311
+    '0.3':
+      status: Optional label
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L273
+  changes:
+    '0.2':
+      kind: Added or clarified
+      summary: Optional label.
+- name: sources[].author
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Optional actor
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L322-L323
+    '0.3':
+      status: Optional actor
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L278
+  changes:
+    '0.2':
+      kind: Added or clarified
+      summary: Optional actor.
+- name: sources[].usage_count
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Optional use count, not a credibility score
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L324-L328
+    '0.3':
+      status: Optional use count, not a credibility score
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L279-L283
+  changes:
+    '0.2':
+      kind: Added or clarified
+      summary: Optional use count, not a credibility score.
+- name: sources[].last_modified
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Optional source-change timestamp
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L329-L331
+    '0.3':
+      status: Optional source-change timestamp
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L280
+  changes:
+    '0.2':
+      kind: Added or clarified
+      summary: Optional source-change timestamp.
+- name: usage_window
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Optional shared from/to range
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L332-L334
+    '0.3':
+      status: Optional shared from/to range
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L281
+  changes:
+    '0.2':
+      kind: Added or clarified
+      summary: Optional shared from/to range.
+- name: sources[].usage_window
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Optional override for this source
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L332-L334
+    '0.3':
+      status: Optional override for this source
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L281
+  changes:
+    '0.2':
+      kind: Added or clarified
+      summary: Optional override for this source.
+- name: usage_window.from
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Timestamp in the range
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L332-L334
+    '0.3':
+      status: Timestamp in the range
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L242-L249
+- name: sources[].usage_window.from
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Per-source timestamp in the range
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L332-L334
+    '0.3':
+      status: Per-source timestamp in the range
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L242-L281
+- name: usage_window.to
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Timestamp in the range
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L332-L334
+    '0.3':
+      status: Timestamp in the range
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L242-L249
+- name: sources[].usage_window.to
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Per-source timestamp in the range
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L332-L334
+    '0.3':
+      status: Per-source timestamp in the range
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L242-L281
+- name: generated
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Optional producer mapping
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L368-L380
+    '0.3':
+      status: Optional producer mapping
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L299-L306
+  changes:
+    '0.2':
+      kind: Added or clarified
+      summary: Record who made the current content.
+- name: generated.by
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Required in generated
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L377
+    '0.3':
+      status: Required in generated
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L305
+- name: generated.at
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Optional last meaningful change
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L378-L380
+    '0.3':
+      status: Optional last meaningful change. Trivial edits do not advance it.
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L306
+  changes:
+    '0.3':
+      kind: Added or clarified
+      summary: Use the last meaningful content change, not formatting or link repair.
+- name: verified
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Optional event or list of events
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L388-L398
+    '0.3':
+      status: Optional event or list of events
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L314-L318
+  changes:
+    '0.2':
+      kind: Added or clarified
+      summary: Record confirmations separately from generation.
+- name: verified[].by
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Event actor
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L388-L395
+    '0.3':
+      status: Required in an event. Ignore events missing by or at.
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L314
+- name: verified[].at
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Event timestamp
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L388-L395
+    '0.3':
+      status: Required in an event. Ignore events missing by or at.
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L314
+- name: Trust tier
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Any human verification gives human-reviewed
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L403-L410
+    '0.3':
+      status: 'Only current events count: at >= generated.at, or generated absent.'
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L325-L335
+  changes:
+    '0.3':
+      kind: Breaking
+      summary: Exclude verifications older than generated.at when calculating trust.
+- name: status
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Optional draft, stable, or deprecated. Absent means stable.
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L412-L422
+    '0.3':
+      status: Same vocabulary. Unknown values are kept, excluded from current knowledge.
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L343-L347
+  changes:
+    '0.2':
+      kind: Added or clarified
+      summary: Add lifecycle state with stable as the default.
+    '0.3':
+      kind: Added or clarified
+      summary: An unknown status does not mean stable.
+- name: superseded_by
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L164
+    '0.2':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L412-L422
+    '0.3':
+      status: Optional replacement path, meaningful only when deprecated.
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L349-L356
+  changes:
+    '0.3':
+      kind: Added or clarified
+      summary: Point deprecated concepts to their replacements.
+- name: stale_after
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: 'Optional. July text: date. Offset edit: datetime with offset.'
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L284-L285
+    '0.3':
+      status: Optional date (00:00 UTC) or offset datetime. Null/empty means absent. Malformed never means fresh.
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L242-L250
+  changes:
+    '0.2':
+      kind: Added or clarified
+      summary: Add a review deadline. The August edit narrowed dates to offset datetimes.
+    '0.3':
+      kind: Added or clarified
+      summary: Accept bare dates again with a defined UTC meaning.
+- name: Actors
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: 'producer/version, human:, process:'
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L489-L501
+    '0.3':
+      status: 'Also scheme:id and team:. Only human: gives human-reviewed.'
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L423-L436
+  changes:
+    '0.2':
+      kind: Added or clarified
+      summary: Add a producer and verifier identity convention.
+    '0.3':
+      kind: Added or clarified
+      summary: 'Accept team: and other schemes as non-human actors.'
+- name: 'type: Attested Computation'
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Conventional computation concept type
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L567-L568
+    '0.3':
+      status: Conventional computation concept type
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L506-L520
+- name: runtime
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Required for Attested Computation
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L590-L593
+    '0.3':
+      status: Required for Attested Computation
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L520
+  changes:
+    '0.2':
+      kind: Added or clarified
+      summary: Required for Attested Computation.
+- name: parameters
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Optional list of typed parameters
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L594-L595
+    '0.3':
+      status: Optional list of typed parameters
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L521
+- name: parameters[].name
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Parameter entry contains name. Required status not explicit.
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L594-L595
+    '0.3':
+      status: Required within a parameter
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L521
+  changes:
+    '0.3':
+      kind: Added or clarified
+      summary: Explicitly require name in each parameter entry.
+- name: parameters[].type
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Parameter entry contains type. Required status not explicit.
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L594-L595
+    '0.3':
+      status: Required within a parameter
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L521
+  changes:
+    '0.3':
+      kind: Added or clarified
+      summary: Explicitly require type in each parameter entry.
+- name: parameters[].required
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Parameter entry may declare required. Default not explicit.
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L594-L595
+    '0.3':
+      status: Optional, defaults to false
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L521
+  changes:
+    '0.3':
+      kind: Added or clarified
+      summary: Specify false as the default for required.
+- name: computation
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Optional path to computation file
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L596-L598
+    '0.3':
+      status: Optional path to computation file
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L522
+  changes:
+    '0.2':
+      kind: Added or clarified
+      summary: Optional path to computation file.
+- name: executor
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Optional execution contract
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L599-L603
+    '0.3':
+      status: Optional execution contract
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L523
+  changes:
+    '0.2':
+      kind: Added or clarified
+      summary: Optional execution contract.
+- name: executor.resource
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Path to run instructions or code
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L599-L603
+    '0.3':
+      status: Path to run instructions or code
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L523
+- name: executor.receipt
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: List of evidence fields a run must return
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L599-L603
+    '0.3':
+      status: List of evidence fields a run must return
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L523
+- name: attester
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Optional deterministic verification contract
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L604-L605
+    '0.3':
+      status: Optional deterministic verification contract
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L524
+  changes:
+    '0.2':
+      kind: Added or clarified
+      summary: Optional deterministic verification contract.
+- name: attester.resource
+  states:
+    '0.1':
+      status: Not defined
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L162
+    '0.2':
+      status: Path to deterministic code
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L604-L605
+    '0.3':
+      status: Path to deterministic code
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L524
+- name: Path fields
+  states:
+    '0.1':
+      status: Not defined separately
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L235-L267
+    '0.2':
+      status: Ambiguous in practice. Samples used root-relative bare paths.
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L460-L481
+    '0.3':
+      status: Bare paths resolve from the containing file. / starts at bundle root.
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L377-L406
+  changes:
+    '0.3':
+      kind: Breaking
+      summary: Rewrite root-relative bare paths as /root paths or file-relative paths.
+- name: 'index.md: okf_version'
+  states:
+    '0.1':
+      status: Optional at bundle root
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L392-L396
+    '0.2':
+      status: Optional at bundle root
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L776-L780
+    '0.3':
+      status: Optional quoted version at bundle root
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L461-L479
+- name: 'index.md: title'
+  states:
+    '0.1':
+      status: Not permitted
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L392-L394
+    '0.2':
+      status: Not permitted
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L776-L778
+    '0.3':
+      status: Optional bundle metadata
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L473
+  changes:
+    '0.3':
+      kind: Added or clarified
+      summary: Allow title in the root index frontmatter.
+- name: 'index.md: description'
+  states:
+    '0.1':
+      status: Not permitted
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L392-L394
+    '0.2':
+      status: Not permitted
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L776-L778
+    '0.3':
+      status: Optional bundle metadata
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L474
+  changes:
+    '0.3':
+      kind: Added or clarified
+      summary: Allow description in the root index frontmatter.
+- name: 'index.md: license'
+  states:
+    '0.1':
+      status: Not permitted
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L392-L394
+    '0.2':
+      status: Not permitted
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L776-L778
+    '0.3':
+      status: Optional bundle metadata. SPDX expression or license-file path.
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L475
+  changes:
+    '0.3':
+      kind: Added or clarified
+      summary: Allow license in the root index frontmatter.
+- name: Nested index.md
+  states:
+    '0.1':
+      status: No frontmatter
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L278
+    '0.2':
+      status: No frontmatter
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L512-L514
+    '0.3':
+      status: No frontmatter
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L444
+- name: log.md
+  states:
+    '0.1':
+      status: Optional dated prose
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L298-L318
+    '0.2':
+      status: Optional dated prose
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L533-L552
+    '0.3':
+      status: No frontmatter. Date headings use YYYY-MM-DD.
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L498-L500
+  changes:
+    '0.3':
+      kind: Added or clarified
+      summary: Explicitly exclude frontmatter from log.md.
+- name: Extension keys
+  states:
+    '0.1':
+      status: Allowed
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L160-L164
+    '0.2':
+      status: Allowed, preserve recommended
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L205-L207
+    '0.3':
+      status: Allowed at every level. Preserve unknown keys on rewrite. x- reserved for producers.
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L168
+  changes:
+    '0.3':
+      kind: Added or clarified
+      summary: Keep unknown nested keys on rewrite. Prefer x-producer-name.
+- name: YAML dialect
+  states:
+    '0.1':
+      status: Unspecified
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L118-L120
+    '0.2':
+      status: Unspecified
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L157-L159
+    '0.3':
+      status: YAML 1.2 core mapping. No duplicate keys.
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L127-L135
+  changes:
+    '0.3':
+      kind: Added or clarified
+      summary: Specify parsing, duplicate keys, quoting, and unchanged-value preservation.
+- name: Body dialect
+  states:
+    '0.1':
+      status: Standard Markdown
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L169-L186
+    '0.2':
+      status: Standard Markdown
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L211-L224
+    '0.3':
+      status: CommonMark, GFM tables, and footnotes
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L172
+- name: Versioning
+  states:
+    '0.1':
+      status: Minor versions additive
+      source: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L382-L396
+    '0.2':
+      status: Minor versions additive despite two listed breaks
+      source: https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L766-L780
+    '0.3':
+      status: Before 1.0, minor versions may break. Released normative text needs a new version.
+      source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L695-L704
+  changes:
+    '0.3':
+      kind: Added or clarified
+      summary: Document pre-1.0 breaks and their consumer fallbacks.
+examples:
+- file: examples/okf/minimal
+  rules: '0.3'
+  marker: minimal
+- file: examples/okf/legacy-0.1
+  rules: '0.1'
+- file: examples/okf/bare-date-0.2
+  rules: 0.2-original
+- file: examples/okf/offset-0.2
+  rules: 0.2-offset
+- file: examples/okf/metadata-0.3
+  rules: '0.3'
+  expected_paths:
+    tables/orders.md:resource: references/orders.json
+    tables/orders.md:sources[0].resource: references/orders.json
+    tables/orders.md:sources[1].resource: references/order policy.json
+commit_metadata:
+  f097ae8ef309be3fafbe5cd2db21f135ac2d6bd1:
+    date: '2026-11-18'
+    subject: Update SPEC.md
+  527e81aff55992be21507e97004286789126f88c:
+    date: '2026-11-18'
+    subject: Update SPEC.md
+  9506f310ed17c4f7c4ec942fb5a4aadce6152629:
+    date: '2026-10-23'
+    subject: 'Update to OKF v0.3: spec, example bundles, and tooling'
+  3dc3029168d2f98e331feeb4ca05c9178973a9b9:
+    date: '2026-08-21'
+    subject: make every timestamp an ISO 8601 datetime with an explicit offset
+  ad30107c31c06aec8a7d5636e0d1058118604e6f:
+    date: '2026-08-21'
+    subject: 'Merge pull request #6 from GoogleCloudPlatform/okf-iso-datetimes'
+  81f368976c33e9732ebdb3ba070096e8f3302543:
+    date: '2026-08-14'
+    subject: Initial commit
+  8a8ff87bfd3847c34c9ddd4fbfd9296be2aee4a3:
+    date: '2026-11-18'
+    subject: Mark the repository as deprecated (#63)
+  25461dbcdd5b2f3fc9aef99c19fb7d8a94ef6149:
+    date: '2026-08-14'
+    subject: Restore the full repository contents
+  ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a:
+    date: '2026-06-11'
+    subject: Import Open Knowledge Format reference enrichment agent (#28)
+  780fe9d30b5bbca8931256edf1d0290d6bda5462:
+    date: '2026-07-24'
+    subject: 'okf: migrate format and tooling to Open Knowledge Format v0.2 (#227)'
+  3fcbb9f828c2f23d109c855ee403c3a4c81f3a96:
+    date: '2026-07-24'
+    subject: Update SPEC.md
+  62651738dab0b497b0e3fd804c87bcd235f027b8:
+    date: '2026-08-21'
+    subject: 'okf: point readers at the dedicated OKF repository (#324)'
+  62432a095456147ee71e70ac6e4dc0d2dea3ac30:
+    date: '2026-08-20'
+    subject: 'okf: make every timestamp an ISO 8601 datetime with an explicit offset (#323)'
+checks:
+- rule: Frontmatter parses as a mapping; delimiters; no duplicate keys in 0.3
+  source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L127-L135
+- rule: type required for concepts; non-concept files allowed in 0.3
+  source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L112-L157
+- rule: 'Timestamp forms: July 0.2 dates or datetimes by field, edited 0.2 offset, 0.3 either'
+  sources:
+  - https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/3fcbb9f828c2f23d109c855ee403c3a4c81f3a96/okf/SPEC.md#L421-L433
+  - https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L284-L285
+  - https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L242-L250
+- rule: Root-index exception and nested-index frontmatter prohibition
+  sources:
+  - https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/ee67a5ca27044ebe7c38385f5b6cffc2305a9c1a/okf/SPEC.md#L392-L396
+  - https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L512-L514
+  - https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L444-L479
+- rule: log.md has no frontmatter in 0.3 and uses date headings
+  source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L498-L500
+- rule: Path fields resolve from their file; do not read outside root
+  source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L377-L406
+- rule: 'Docs-site fixture policy: require root okf_version (the spec says producers SHOULD declare it)'
+  source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L460-L481

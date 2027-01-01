@@ -20,6 +20,11 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.graphql.QueryContext;
+import com.linkedin.datahub.graphql.generated.Container;
+import com.linkedin.datahub.graphql.generated.ContainerProperties;
+import com.linkedin.datahub.graphql.generated.DataPlatform;
+import com.linkedin.datahub.graphql.generated.EntityType;
+import com.linkedin.datahub.graphql.generated.SchemaFieldEntity;
 import com.linkedin.datahub.graphql.generated.ViewProperties;
 import com.linkedin.knowledge.DocumentInfo;
 import com.linkedin.metadata.aspect.AspectRetriever;
@@ -54,6 +59,23 @@ public class AuthorizationUtilsTest {
   private static final Urn TEST_STRUCTURED_PROPERTY_URN =
       UrnUtils.getUrn("urn:li:structuredProperty:test.property");
 
+  // Container implements HasProperties, so the generated class carries a covariant bridge
+  // getProperties() returning EntityProperties next to the concrete one. Which of the two a
+  // reflective lookup returns depends on JVM method order, so assert the lookup contract directly
+  // and also exercise restrictEntity end to end.
+  @Test
+  public void testRestrictEntityResolvesConcreteGetterNotBridge() throws Exception {
+    assertEquals(
+        AuthorizationUtils.findGetter(Container.class, "properties").getReturnType(),
+        ContainerProperties.class);
+
+    Container container = new Container();
+    container.setUrn("urn:li:container:abc");
+    container.setProperties(new ContainerProperties());
+    Container restricted = AuthorizationUtils.restrictEntity(container, Container.class);
+    assertEquals(restricted.getUrn(), "urn:li:container:abc");
+  }
+
   @Test
   public void testRestrictedViewProperties() {
     // provides a test of primitive boolean
@@ -76,6 +98,40 @@ public class AuthorizationUtilsTest {
     assertEquals(
         AuthorizationUtils.restrictEntity(viewProperties, ViewProperties.class).toString(),
         expected);
+  }
+
+  @Test
+  public void testRestrictEntityBuildsNestedFieldsFromTheirRuntimeClass() {
+    // Nested fields are restricted recursively. A field typed as an interface declares that
+    // interface as its getter's return type: SchemaFieldEntity.getParent() returns Entity, which
+    // cannot be constructed, so the restricted copy must be built from the nested value's own
+    // class.
+    Container container =
+        Container.builder()
+            .setUrn("urn:li:container:my_schema")
+            .setType(EntityType.CONTAINER)
+            .setPlatform(
+                DataPlatform.builder()
+                    .setUrn("urn:li:dataPlatform:hive")
+                    .setType(EntityType.DATA_PLATFORM)
+                    .setName("hive")
+                    .build())
+            .setProperties(ContainerProperties.builder().setName("my_schema").build())
+            .build();
+    SchemaFieldEntity schemaField =
+        SchemaFieldEntity.builder()
+            .setUrn("urn:li:schemaField:(urn:li:container:my_schema,col_a)")
+            .setType(EntityType.SCHEMA_FIELD)
+            .setFieldPath("col_a")
+            .setParent(container)
+            .build();
+
+    SchemaFieldEntity restricted =
+        AuthorizationUtils.restrictEntity(schemaField, SchemaFieldEntity.class);
+
+    Container restrictedParent = (Container) restricted.getParent();
+    assertEquals(restrictedParent.getUrn(), "urn:li:container:my_schema");
+    assertEquals(restrictedParent.getProperties().getName(), "my_schema");
   }
 
   @Test

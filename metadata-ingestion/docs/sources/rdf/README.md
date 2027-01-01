@@ -8,10 +8,10 @@ The RDF ingestion source processes RDF/OWL ontologies in various formats (Turtle
 
 This ingestion source maps the following Source System Concepts to DataHub Concepts:
 
-| Source Concept                   | DataHub Concept                                                                           | Notes                                        |
-| -------------------------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------- |
-| `"rdf"`                          | [Data Platform](https://docs.datahub.com/docs/generated/metamodel/entities/dataplatform/) |                                              |
-| `skos:Concept`                   | [GlossaryTerm](https://docs.datahub.com/docs/generated/metamodel/entities/glossaryterm/)  | SKOS concepts become glossary terms          |
-| `owl:Class`                      | [GlossaryTerm](https://docs.datahub.com/docs/generated/metamodel/entities/glossaryterm/)  | OWL classes become glossary terms            |
-| IRI path hierarchy               | [GlossaryNode](https://docs.datahub.com/docs/generated/metamodel/entities/glossarynode/)  | Path segments create glossary node hierarchy |
-| `skos:broader` / `skos:narrower` | `isRelatedTerms` relationship                                                             | Term relationships                           |
+| Source Concept                   | DataHub Concept                                                        | Notes                                                                                              |
+| -------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `skos:Concept`                   | [Glossary Term](../../metamodel/entities/glossaryTerm.md) (subtype: —) | With the `default` and `generic` dialects. Definition from `skos:definition`, else `rdfs:comment`. |
+| `owl:Class`                      | [Glossary Term](../../metamodel/entities/glossaryTerm.md) (subtype: —) | With the `fibo` and `generic` dialects.                                                            |
+| IRI path hierarchy               | [Glossary Node](../../metamodel/entities/glossaryNode.md) (subtype: —) | Path segments create the glossary node hierarchy.                                                  |
+| `parent_glossary_node`           | [Glossary Node](../../metamodel/entities/glossaryNode.md) (subtype: —) | Opt-in parent node for the whole hierarchy; created when given as a name (default `None`).         |
+| `skos:broader` / `skos:narrower` | `glossaryRelatedTerms` (`isRelatedTerms`)                              | Both are written child → parent on the narrower term.                                              |

@@ -19,7 +19,7 @@ export function RotatingTriangle({
             ghost
             size="small"
             deg={isOpen ? 90 : 0}
-            icon={<CaretRight size={24} style={{ color: theme.colors.icon }} />}
+            icon={<CaretRight size={16} style={{ color: theme.colors.icon }} />}
             onClick={onClick}
             data-testid={dataTestId}
         />

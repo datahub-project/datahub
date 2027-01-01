@@ -30,11 +30,28 @@ import LineageTransformationNode, {
 } from '@app/lineageV3/LineageTransformationNode/LineageTransformationNode';
 import LineageVisualizationContext from '@app/lineageV3/LineageVisualizationContext';
 import { LineageDisplayContext, LineageNodesContext, TRANSITION_DURATION_MS } from '@app/lineageV3/common';
-import LineageControls from '@app/lineageV3/controls/LineageControls';
-import SearchControl from '@app/lineageV3/controls/SearchControl';
-import ZoomControls from '@app/lineageV3/controls/ZoomControls';
+import LineageToolbar from '@app/lineageV3/controls/LineageToolbar';
+import LineageViewControls from '@app/lineageV3/controls/LineageViewControls';
+import LineageControls from '@app/lineageV3/controls/legacy/LineageControls';
+import SearchControl from '@app/lineageV3/controls/legacy/SearchControl';
+import ZoomControls from '@app/lineageV3/controls/legacy/ZoomControls';
 import LineageSVGs from '@app/lineageV3/lineageSVGs';
 import { LineageVisualizationNode } from '@app/lineageV3/useComputeGraph/NodeBuilder';
+import { useAppConfig } from '@app/useAppConfig';
+
+const Layout = styled.div`
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+`;
+
+const Canvas = styled.div`
+    position: relative;
+    flex: 1;
+    min-height: 0;
+`;
 
 const StyledReactFlow = styled(ReactFlow)<{ isDraggingBoundingBox: boolean; $edgesOnTop: boolean }>`
     ${({ isDraggingBoundingBox }) =>
@@ -74,6 +91,10 @@ const StyledReactFlow = styled(ReactFlow)<{ isDraggingBoundingBox: boolean; $edg
 //         z-index: -1 !important;
 //     }`}
 
+// Smaller than React Flow's 200x150 default, so it covers less of the graph.
+const MINIMAP_WIDTH_PX = 120;
+const MINIMAP_HEIGHT_PX = 80;
+
 const nodeTypes: NodeTypes = {
     [LINEAGE_ENTITY_NODE_NAME]: LineageEntityNode,
     [LINEAGE_TRANSFORMATION_NODE_NAME]: LineageTransformationNode,
@@ -109,6 +130,66 @@ function LineageVisualization({ initialNodes, initialEdges }: Props) {
     useFitView(searchedEntity);
     useHandleKeyboardDeselect(setSelectedColumn);
     const { isModuleView } = useContext(LineageGraphContext);
+    const { lineageToolbarEnabled } = useAppConfig().config.featureFlags;
+    // Keyboard shortcuts stay on while the toolbar's search, outside the graph, has focus
+    const focusHandlers = { onFocus: () => setIsFocused(true), onBlur: () => setIsFocused(false) };
+
+    const graph = (
+        <StyledReactFlow
+            isDraggingBoundingBox={isDraggingBoundingBox}
+            defaultNodes={initialNodes}
+            defaultEdges={initialEdges}
+            // Selection change event does not get emitted without timeout
+            onPaneClick={() => setTimeout(() => setSelectedColumn(null), 0)}
+            onClick={() => setDisplayedMenuNode(null)}
+            onNodeDragStart={(_e, node) => {
+                // eslint-disable-next-line no-param-reassign
+                node.data.dragged = true;
+            }}
+            nodeTypes={nodeTypes}
+            edgeTypes={edgeTypes}
+            proOptions={{ hideAttribution: true }}
+            nodesDraggable
+            nodeDragThreshold={3}
+            selectNodesOnDrag={false}
+            nodesConnectable={false}
+            minZoom={0.3}
+            maxZoom={5}
+            fitView
+            fitViewOptions={{ maxZoom: 1, duration: 0 }}
+            $edgesOnTop={!!highlightedEdges.size}
+            tabIndex={0} // Allow focus for keyboard shortcuts
+            {...(lineageToolbarEnabled ? {} : focusHandlers)}
+        >
+            {/* Background and MiniMap take their colors as props rather than CSS, and
+                both default to fixed light values. */}
+            <Background variant={BackgroundVariant.Dots} color={theme.colors.lineageBackgroundDot} />
+            {!isModuleView && (
+                <>
+                    {!lineageToolbarEnabled && (
+                        <>
+                            <ZoomControls />
+                            <SearchControl />
+                            <LineageControls />
+                        </>
+                    )}
+                    <LineageEmptyGraphNudgePanel />
+                    <MiniMap
+                        position="bottom-right"
+                        ariaLabel={null}
+                        pannable
+                        zoomable
+                        style={{
+                            backgroundColor: theme.colors.bgSurface,
+                            ...(lineageToolbarEnabled && { width: MINIMAP_WIDTH_PX, height: MINIMAP_HEIGHT_PX }),
+                        }}
+                        nodeColor={theme.colors.border}
+                        maskColor={theme.colors.overlayMedium}
+                    />
+                </>
+            )}
+        </StyledReactFlow>
+    );
 
     return (
         <LineageVisualizationContext.Provider
@@ -123,54 +204,18 @@ function LineageVisualization({ initialNodes, initialEdges }: Props) {
             }}
         >
             <LineageSVGs />
-            <StyledReactFlow
-                isDraggingBoundingBox={isDraggingBoundingBox}
-                defaultNodes={initialNodes}
-                defaultEdges={initialEdges}
-                // Selection change event does not get emitted without timeout
-                onPaneClick={() => setTimeout(() => setSelectedColumn(null), 0)}
-                onClick={() => setDisplayedMenuNode(null)}
-                onNodeDragStart={(_e, node) => {
-                    // eslint-disable-next-line no-param-reassign
-                    node.data.dragged = true;
-                }}
-                nodeTypes={nodeTypes}
-                edgeTypes={edgeTypes}
-                proOptions={{ hideAttribution: true }}
-                nodesDraggable
-                nodeDragThreshold={3}
-                selectNodesOnDrag={false}
-                nodesConnectable={false}
-                minZoom={0.3}
-                maxZoom={5}
-                fitView
-                fitViewOptions={{ maxZoom: 1, duration: 0 }}
-                $edgesOnTop={!!highlightedEdges.size}
-                tabIndex={0} // Allow focus for keyboard shortcuts
-                onFocus={() => setIsFocused(true)}
-                onBlur={() => setIsFocused(false)}
-            >
-                {/* Background and MiniMap take their colors as props rather than CSS, and
-                    both default to fixed light values. */}
-                <Background variant={BackgroundVariant.Dots} color={theme.colors.lineageBackgroundDot} />
-                {!isModuleView && (
-                    <>
-                        <ZoomControls />
-                        <SearchControl />
-                        <LineageControls />
-                        <LineageEmptyGraphNudgePanel />
-                        <MiniMap
-                            position="bottom-right"
-                            ariaLabel={null}
-                            pannable
-                            zoomable
-                            style={{ backgroundColor: theme.colors.bgSurface }}
-                            nodeColor={theme.colors.border}
-                            maskColor={theme.colors.overlayMedium}
-                        />
-                    </>
-                )}
-            </StyledReactFlow>
+            {lineageToolbarEnabled ? (
+                <Layout {...focusHandlers}>
+                    {!isModuleView && <LineageToolbar />}
+                    <Canvas>
+                        {graph}
+                        {/* Outside React Flow so the alchemy ActionsBar positions against the canvas */}
+                        {!isModuleView && <LineageViewControls />}
+                    </Canvas>
+                </Layout>
+            ) : (
+                graph
+            )}
         </LineageVisualizationContext.Provider>
     );
 }

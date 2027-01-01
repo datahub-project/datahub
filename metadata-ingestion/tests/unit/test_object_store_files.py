@@ -447,6 +447,32 @@ def test_read_file_as_bytes_s3_capped_read_when_size_undeclared():
             "https://my_user@host.example/dbt/manifest.json", {}, id="user_only"
         ),
         pytest.param(
+            "https://ghp_aB3dE5gH7jK9mN1p%40Q@host.example/dbt/manifest.json",
+            {
+                "f.userinfo_token.verbatim": "ghp_aB3dE5gH7jK9mN1p%40Q",
+                "f.userinfo_token": "ghp_aB3dE5gH7jK9mN1p@Q",
+            },
+            id="token_as_user_name",
+        ),
+        pytest.param(
+            "https://a-long-example-token:@host.example/dbt/manifest.json",
+            {
+                "f.userinfo_token.verbatim": "a-long-example-token",
+                "f.userinfo_token": "a-long-example-token",
+            },
+            id="token_with_empty_password",
+        ),
+        pytest.param(
+            "https://a-long-example-token:x-oauth-basic@host.example/manifest.json",
+            {
+                "f.userinfo_password.verbatim": "x-oauth-basic",
+                "f.userinfo_password": "x-oauth-basic",
+                "f.userinfo_token.verbatim": "a-long-example-token",
+                "f.userinfo_token": "a-long-example-token",
+            },
+            id="token_with_placeholder_password",
+        ),
+        pytest.param(
             "https://my_user:my%40password@host.example:8443/dbt/manifest.json",
             {
                 "f.userinfo_password.verbatim": "my%40password",

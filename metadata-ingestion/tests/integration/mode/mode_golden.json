@@ -106,6 +106,7 @@
             },
             "externalUrl": "https://app.mode.com/acryl/reports/9d2da37fa91e/details/queries/6e26a9f3d4e2",
             "name": "Customer and staff",
+            "qualifiedName": "AcrylTest/Report 1/Customer and staff",
             "tags": []
         }
     },
@@ -1029,6 +1030,7 @@
             },
             "externalUrl": "https://app.mode.com/acryl/datasets/24f66e1701b6",
             "name": "Dataset 1",
+            "qualifiedName": "AcrylTest/Dataset 1",
             "tags": []
         }
     },

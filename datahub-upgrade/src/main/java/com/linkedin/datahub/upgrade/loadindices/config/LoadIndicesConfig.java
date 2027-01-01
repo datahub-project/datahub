@@ -4,6 +4,7 @@ import com.linkedin.datahub.upgrade.config.AspectIndexLoaderConfig;
 import com.linkedin.datahub.upgrade.loadindices.AspectIndexLoader;
 import com.linkedin.datahub.upgrade.loadindices.LoadIndices;
 import com.linkedin.datahub.upgrade.loadindices.LoadIndicesIndexManager;
+import com.linkedin.datahub.upgrade.shared.ElasticSearchUpgradeUtils;
 import com.linkedin.gms.factory.auth.SystemAuthenticationFactory;
 import com.linkedin.gms.factory.search.SearchClusterRegistry;
 import com.linkedin.metadata.entity.AspectDao;
@@ -37,12 +38,18 @@ public class LoadIndicesConfig {
       @Qualifier("systemOperationContext") final OperationContext systemOperationContext,
       @Qualifier("searchClientShim") SearchClientShim<?> searchClient,
       @Qualifier("elasticSearchIndexBuilder") final ESIndexBuilder indexBuilder,
-      SearchClusterRegistry searchClusterRegistry)
+      SearchClusterRegistry searchClusterRegistry,
+      final GraphService graphService,
+      final EntitySearchService entitySearchService,
+      final SystemMetadataService systemMetadataService,
+      final TimeseriesAspectService timeseriesAspectService)
       throws Exception {
     return new LoadIndicesIndexManager(
         searchClient,
         systemOperationContext.getSearchContext().getIndexConvention(),
         indexBuilder,
+        ElasticSearchUpgradeUtils.createElasticSearchIndexedServices(
+            graphService, entitySearchService, systemMetadataService, timeseriesAspectService),
         searchClusterRegistry);
   }
 

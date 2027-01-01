@@ -1302,12 +1302,12 @@
                 }
             },
             "chartUrl": "https://acme.omniapp.co/dashboards/doc-dashboard-1?queryPresentationId=tile-revenue",
-            "inputs": [
+            "inputEdges": [
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:omni,shared-model-1.topic.customers,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:omni,shared-model-1.topic.customers,PROD)"
                 },
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:omni,shared-model-1.topic.orders,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:omni,shared-model-1.topic.orders,PROD)"
                 }
             ]
         }
@@ -1384,12 +1384,12 @@
                 }
             },
             "chartUrl": "https://acme.omniapp.co/dashboards/doc-dashboard-1?queryPresentationId=tile-customers",
-            "inputs": [
+            "inputEdges": [
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:omni,shared-model-1.topic.customers,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:omni,shared-model-1.topic.customers,PROD)"
                 },
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:omni,shared-model-1.topic.orders,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:omni,shared-model-1.topic.orders,PROD)"
                 }
             ]
         }

@@ -296,6 +296,13 @@ This works similarly to domain and container-based policies, automatically cover
 
 **Example**: A policy targeting the "Sensitive Data" term group will apply to all assets tagged with child terms like "PII", "PHI", or any terms in nested groups, without requiring policy updates when new terms are added to the hierarchy.
 
+##### Version Snapshots
+
+When entity snapshotting is on, a version snapshot, its column copies and its version set are
+authorized as the set's HEAD, the live entity. A policy matches them when it matches HEAD. So a
+policy that grants **Delete Entity** on HEAD also lets that actor delete the version set and all
+of its snapshots.
+
 #### Privileges
 
 Check out the list of
@@ -522,6 +529,7 @@ These privileges are for DataHub operators to access & manage the administrative
 | Manage Ownership Types          | Allow actor to create, update and delete Ownership Types.                                                                                                                                                                             |
 | Create Business Attribute       | Allow actor to create new Business Attribute.                                                                                                                                                                                         |
 | Manage Structured Properties    | Manage structured properties in your instance.                                                                                                                                                                                        |
+| Manage Environments             | Create, edit, deprecate and delete custom environments.                                                                                                                                                                               |
 | View Tests                      | View Asset Tests.                                                                                                                                                                                                                     |
 | Manage Tests[^1]                | Allow actor to create and remove Asset Tests.                                                                                                                                                                                         |
 | View Metadata Proposals[^1]     | Allow actor to view the requests tab for viewing metadata proposals.                                                                                                                                                                  |
@@ -612,6 +620,8 @@ These privileges are to view & modify any entity within DataHub.
 | Propose Dataset Column Structured Properties[^1]  | Allow actor to propose a structured property to a dataset schema column (field).                |
 | Propose Create Glossary Term[^1]                  | Allow actor to propose creation of a new glossary term.                                         |
 | Propose Create Glossary Node[^1]                  | Allow actor to propose creation of a new glossary node.                                         |
+| Propose Create Domain[^1]                         | Allow actor to propose creation of a new Domain.                                                |
+| Propose Create Data Product[^1]                   | Allow actor to propose creation of a new Data Product.                                          |
 | Manage Tag Proposals[^1]                          | Allow actor to manage a proposal to add a tag to an asset.                                      |
 | Manage Glossary Term Proposals[^1]                | Allow actor to manage a proposal to add a glossary term to an asset.                            |
 | Manage Domain Proposals[^1]                       | Allow actor to manage a proposal to add a domain to an asset.                                   |
@@ -651,10 +661,33 @@ can always delete their own documents.
 | Add/remove Data Product from asset profile                                                          | **Edit Data Product**                                                                              | Target **asset**                                |
 | Rename Data Product (`updateName`)                                                                  | **Manage Data Products** on any Domain **or** **Edit Entity** on the Data Product                  | Domains and/or product URN                      |
 | Set, change or remove the Domain of a Data Product (`setDomain` / `batchSetDomain` / `unsetDomain`) | **Edit Domain** or **Edit Entity** on the product, or **Manage All Data Products**                 | Product URN / Platform                          |
+| Propose a new Data Product (`proposeCreateDataProduct`)[^1]                                         | **Propose Create Data Product**                                                                    | Platform                                        |
 
 Domain URNs are read from the product's `domains` aspect, preferring `domainAssociations` and falling back to the legacy `domains` array. Duplicate entries are deduplicated. **Manage All Data Products** is a platform privilege that allows the product-side operations above (create, update, rename, delete, and changing a product's assets from the product page) on any Data Product, with or without a Domain. It does not affect the asset-profile row, which still requires **Edit Data Product** on the asset. Without it, products with no Domain associations are denied for product-side manage operations, except that **Edit Entity** on the product or **Manage Domains** also allows managing a product that has no Domain. Product and asset Domains do not need to match — authorization succeeds when either product-side manage or asset-side edit checks pass.
 
 **Known issue:** Domain alignment is not enforced after membership is written. Changing a product's or asset's `domains` aspect does not re-validate or prune existing `assets` links.
+
+The UI disables or hides the create, edit, move, delete and add-assets actions for users who fail these checks. The create buttons stay enabled for users with **Propose Create Data Product**, so they can propose.[^1] See [Data Products](../dataproducts.md#what-users-see-without-a-privilege).
+
+#### Glossary Terms and Term Groups
+
+| Operation                                                  | Privilege evaluated              | Resource |
+| ---------------------------------------------------------- | -------------------------------- | -------- |
+| Propose a new Term (`proposeCreateGlossaryTerm`)[^1]       | **Propose Create Glossary Term** | Platform |
+| Propose a new Term Group (`proposeCreateGlossaryNode`)[^1] | **Propose Create Glossary Node** | Platform |
+
+**Add Term** and **Add Term Group** are disabled, or hidden on an empty Glossary or Term Group, for users who cannot create there. Users who can propose there keep them enabled.[^1] See [Business Glossary](../glossary/business-glossary.md#privileges).
+
+#### Data Contracts
+
+| Operation                                           | Privilege evaluated                          | Resource    |
+| --------------------------------------------------- | -------------------------------------------- | ----------- |
+| Create or edit a data contract                      | **Edit Data Contract** or **Edit Entity**    | The dataset |
+| Propose a data contract (`proposeDataContract`)[^1] | **Propose Data Contract** or **Edit Entity** | The dataset |
+
+On a dataset's Contract tab, **Create**, **Edit** and the contract builder's **Save** are disabled for users who can't edit the contract, and so is an assertion's **Add to contract** / **Remove from contract** action. Their tooltip says the permission is missing. By default Admins, Editors and the asset's owners can edit contracts.
+
+On DataHub Cloud, users who can propose a contract can still open the builder and **Propose**, and all default roles, Readers included, can propose contracts.[^1]
 
 #### Query entities
 
@@ -744,7 +777,7 @@ These privileges are not generalizable.
 | Dataset      | Create erModelRelationship                | Allow actor to add erModelRelationship on a dataset.                                                                                                                                                                                                                                                                                                                                                                             |
 | Dataset      | Edit Monitors[^1]                         | Allow actor to edit monitors for the entity.                                                                                                                                                                                                                                                                                                                                                                                     |
 | Dataset      | Edit SQL Assertion Monitors[^1]           | Allow actor to edit custom SQL assertion monitors for the entity. Note that this gives read query access to users with through the Custom SQL assertion builder. Grant with care.                                                                                                                                                                                                                                                |
-| Dataset      | Edit Data Contract[^1]                    | Allow actor to edit the Data Contract for an entity.                                                                                                                                                                                                                                                                                                                                                                             |
+| Dataset      | Edit Data Contract                        | Allow actor to edit the Data Contract for an entity.                                                                                                                                                                                                                                                                                                                                                                             |
 | Dataset      | Manage Data Contract Proposals[^1]        | Allow actor to manage a proposal for a Data Contract                                                                                                                                                                                                                                                                                                                                                                             |
 | Tag          | Edit Tag Color                            | Allow actor to change the color of a Tag.                                                                                                                                                                                                                                                                                                                                                                                        |
 | Domain       | Manage Data Products                      | Allow actor to create, update, and delete Data Products scoped to a Domain, including changing a product's `assets` membership from the product side when the actor has this privilege on at least one Domain associated with the product.                                                                                                                                                                                       |

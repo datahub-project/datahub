@@ -105,5 +105,20 @@ query getRelatedDocuments($urn: String!, $input: RelatedDocumentsInput!) {
                 ...relatedDocumentsFields
             }
         }
+        ... on SchemaFieldEntity {
+            relatedDocuments(input: $input) {
+                ...relatedDocumentsFields
+            }
+        }
+        ... on Metric { #[since oss=1.11.0]
+            relatedDocuments(input: $input) {
+                ...relatedDocumentsFields
+            }
+        }
+        ... on SemanticModel { #[since oss=1.11.0]
+            relatedDocuments(input: $input) {
+                ...relatedDocumentsFields
+            }
+        }
     }
 }

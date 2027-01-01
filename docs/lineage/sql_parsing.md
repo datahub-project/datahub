@@ -25,7 +25,7 @@ Our SDK provides a [`DataHubGraph.parse_sql_lineage()`](../../python-sdk/clients
 
 The resulting object contains a `sql_parsing_result.debug_info.confidence_score` field, which is a 0-1 value indicating the confidence of the parser.
 
-There are also a number of utilities in the `datahub.sql_parsing` module. The `SqlParsingAggregator` is particularly useful, as it can also resolve lineage across temp tables and table renames/swaps.
+There are also a number of utilities in the `datahub.sql_parsing` module. The `SqlParsingAggregator` is particularly useful, as it can also resolve lineage across temp tables and table renames/swaps. When several definitions write into the same table, each one gets its own Query.
 Note that these utilities are not officially part of the DataHub SDK and hence do not have the same level of stability and support as the rest of the SDK.
 
 ## Capabilities
@@ -37,6 +37,7 @@ Note that these utilities are not officially part of the DataHub SDK and hence d
 - Subqueries
 - CTEs
 - `UNION ALL` constructs - will merge lineage across the clauses of the `UNION`
+- Several definitions writing into the same table (for example ClickHouse materialized views with `TO`) each keep their own column-level lineage into that table.
 - `SELECT *` and similar expressions will automatically be expanded with the table schemas registered in DataHub. This includes support for platform instances.
 - Automatic handling for systems where table and column names are case insensitive. Generally requires that `convert_urns_to_lowercase` is enabled when the corresponding table schemas were ingested into DataHub.
   - Specifically, we'll do fuzzy matching against the table names and schemas to resolve the correct URNs. We do not support having multiple tables/columns that only differ in casing.
@@ -63,6 +64,10 @@ Note that these utilities are not officially part of the DataHub SDK and hence d
 - We sometimes trip over BigQuery queries that use the `_partitiontime` and `_partitiondate` pseudo-columns with a table name prefix e.g. `my_table._partitiontime` fails. However, unqualified references like `_partitiontime` and `_partitiondate` will be fine.
 - We do not consider columns referenced in filtering or organizational clauses such as `WHERE`, `GROUP BY`, `ORDER BY`, `JOIN`, `HAVING`, or `PARTITION BY` to be part of lineage. For example, `SELECT col1, col2 FROM upstream_table WHERE col3 = 3` will not generate any lineage related to `col3`.
 - We generally only analyze static table references. For example, this Snowflake query will not generate any lineage: `SELECT * FROM identifier('my_db.my_schema.my_table')`, since the `identifier` function is resolved at SQL runtime.
+
+### Deeply nested queries
+
+Queries nested more than 200 levels deep are not parsed. Nested brackets, subqueries and `CASE` expressions count towards the limit, and so do chains such as `NOT NOT NOT a` and joins that are still waiting for their `ON`. They are reported as a parse failure, because parsing them can overflow the stack and crash the ingestion process. Set `DATAHUB_SQL_PARSE_MAX_NESTING_DEPTH` to change the limit, or to `0` to remove it.
 
 ### Disabling the native sqlglot extensions
 

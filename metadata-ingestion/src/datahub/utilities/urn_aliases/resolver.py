@@ -5,9 +5,9 @@ from datahub.metadata.schema_classes import (
     DataHubUpgradeResultClass,
     DataHubUpgradeStateClass,
 )
-from datahub.metadata.urns import DataHubUpgradeUrn, DatasetUrn
+from datahub.metadata.urns import DataHubUpgradeUrn
 from datahub.utilities.file_backed_collections import FileBackedDict
-from datahub.utilities.urns.error import InvalidUrnError
+from datahub.utilities.urns.urn import lowercased_urn
 
 if TYPE_CHECKING:
     from datahub.ingestion.graph.client import DataHubGraph
@@ -19,19 +19,6 @@ _TABLE = "urn_aliases"
 # Tracks AliasesUtils.DATASET_ALIASES_BACKFILL_UPGRADE_ID; the `-vN` suffix is the
 # lowercasing-rule version.
 _ALIASES_BACKFILL_URN = str(DataHubUpgradeUrn("dataset-aliases-v1"))
-
-
-def lowercased_urn(urn: str) -> Optional[str]:
-    """`urn` with the dataset name lowercased, or None for a non-dataset URN."""
-    # Mirrors AliasesUtils.lowercaseDatasetUrn, the value GMS indexes in `aliases`.
-    try:
-        dataset = DatasetUrn.from_string(urn)
-    except InvalidUrnError:
-        return None
-    lowercased = dataset.name.lower()
-    if lowercased == dataset.name:
-        return urn
-    return str(DatasetUrn(platform=dataset.platform, name=lowercased, env=dataset.env))
 
 
 class UrnAliasResolver:

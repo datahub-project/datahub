@@ -99,8 +99,8 @@ test.describe.skip('Manage Ingestion and Secret Privileges', () => {
     await page.goto('/settings/identities/users');
     await expect(page.getByText('Invite Users')).toBeVisible({ timeout: 15000 });
     await page.getByText('Invite Users').click();
-    await expect(page.getByText(/signup\?invite_token=\w{32}/)).toBeVisible({ timeout: 15000 });
-    const inviteLink = (await page.getByText(/signup\?invite_token=\w{32}/).textContent()) ?? '';
+    await expect(page.getByText(/signup#invite_token=\w{32}/)).toBeVisible({ timeout: 15000 });
+    const inviteLink = (await page.getByText(/signup#invite_token=\w{32}/).textContent()) ?? '';
 
     await page.goto('/settings/identities/users');
     await page.getByTestId('manage-account-menu').click();

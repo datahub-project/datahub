@@ -10,6 +10,9 @@ import { AssertionListFilter } from '@app/entityV2/shared/tabs/Dataset/Validatio
 import { extractFilterOptionsFromFacets } from '@app/entityV2/shared/tabs/Dataset/Validations/AssertionList/utils';
 import { Assertion, FacetMetadata } from '@src/types.generated';
 
+// Custom types are filtered from the Summary cards, not from this menu.
+const MENU_EXCLUDED_CATEGORIES = ['category'];
+
 interface FilterItem {
     name: string;
     category: string;
@@ -106,6 +109,13 @@ export const AcrylAssertionListFilters: React.FC<AcrylAssertionListFiltersProps>
         [appliedRecommendedFilters],
     );
 
+    // The menu has no Category group; a custom type applied elsewhere (e.g. from a Summary card) is kept
+    // through menu changes and removed with its chip.
+    const appliedCategoryFilters = appliedRecommendedFilters.filter((filter) => filter.category === 'category');
+    const menuSelectedOptions = initialSelectedOptions.filter((option) => option.parentValue !== 'category');
+    const handleMenuFilterChange = (updatedFilters: FilterItem[]) =>
+        handleFilterOptionChange([...updatedFilters, ...appliedCategoryFilters]);
+
     // set the filter if there is any url filter object presents
     useSetFilterFromURLParams(selectedFilters, setSelectedFilters);
 
@@ -126,9 +136,10 @@ export const AcrylAssertionListFilters: React.FC<AcrylAssertionListFiltersProps>
                 <FiltersContainer>
                     <StyledFilterContainer>
                         <FilterSelect
-                            filterOptions={filterOptions?.filterGroupOptions || []}
-                            onFilterChange={handleFilterOptionChange}
-                            initialSelectedOptions={initialSelectedOptions}
+                            filterOptions={filterOptions.filterGroupOptions}
+                            onFilterChange={handleMenuFilterChange}
+                            excludedCategories={MENU_EXCLUDED_CATEGORIES}
+                            initialSelectedOptions={menuSelectedOptions}
                         />
                     </StyledFilterContainer>
                 </FiltersContainer>

@@ -121,4 +121,32 @@ public class RemoteReindexCopierTest {
     assertEquals(result.isComplete(), false);
     assertEquals(result.failures(), 2);
   }
+
+  @Test
+  public void testTheReindexBatchFollowsTheSourceIndex() throws Exception {
+    target.on("POST", "/_reindex", StubCluster.Reply.ok("{\"task\":\"n1:9\"}"));
+    target.on(
+        "GET",
+        "/_tasks/n1:9",
+        StubCluster.Reply.ok(
+            "{\"completed\":true,\"response\":{\"total\":0,\"created\":0,\"version_conflicts\":0,\"noops\":0,\"failures\":[]}}"));
+    RemoteReindexCopier.Source source =
+        RemoteReindexCopier.Source.of(
+            "https://source:443", null, null, RemoteCopySettings.builder().build());
+    RemoteReindexCopier byIndex =
+        new RemoteReindexCopier(
+            target.http(),
+            source,
+            "clustermigration|graph",
+            name -> "datajob_x".equals(name) ? 10 : 500,
+            -1);
+
+    byIndex.copy(
+        new CopyPartition(0, "datajob_x", "tgt", "datajob_x", null, 0, null),
+        null,
+        checkpoint -> {},
+        () -> false);
+
+    assertTrue(target.calls("POST", "/_reindex").get(0).body().contains("\"size\":10"));
+  }
 }

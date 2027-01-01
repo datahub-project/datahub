@@ -6,7 +6,13 @@ from typing import Dict, List, Optional, Tuple
 import pytest
 
 import datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes as powerbi_data_classes
+from datahub.configuration.common import ConfigurationWarning
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.source.common.m_query import parser
+from datahub.ingestion.source.common.m_query.data_classes import (
+    DataPlatformTable,
+    Lineage,
+)
 from datahub.ingestion.source.powerbi.config import (
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
@@ -14,11 +20,6 @@ from datahub.ingestion.source.powerbi.config import (
 from datahub.ingestion.source.powerbi.dataplatform_instance_resolver import (
     AbstractDataPlatformInstanceResolver,
     create_dataplatform_instance_resolver,
-)
-from datahub.ingestion.source.powerbi.m_query import parser
-from datahub.ingestion.source.powerbi.m_query.data_classes import (
-    DataPlatformTable,
-    Lineage,
 )
 
 
@@ -978,32 +979,21 @@ def test_odbc_query_database_table_platform_two_part_value_matches_navigation(
 
 
 @pytest.mark.parametrize(
-    "sql, metastore, expected_name",
+    "sql, expected_name",
     [
         pytest.param(
             "SELECT * FROM main.sales.orders",
-            "my_ms",
-            "dbx.my_ms.main.sales.orders",
+            "dbx.main.sales.orders",
             id="catalog-schema-table",
         ),
-        # Lowercased like the rest of the name, as make_urn does for navigation.
-        pytest.param(
-            "SELECT * FROM main.sales.orders",
-            "My_MS",
-            "dbx.my_ms.main.sales.orders",
-            id="mixed-case-metastore",
-        ),
-        # Without a catalog there is nothing to put the metastore in front of.
-        pytest.param(
-            "SELECT * FROM sales.orders", "my_ms", "dbx.sales.orders", id="no-catalog"
-        ),
+        pytest.param("SELECT * FROM sales.orders", "dbx.sales.orders", id="no-catalog"),
     ],
 )
-def test_odbc_query_databricks_prefixes_metastore(
-    sql: str, metastore: str, expected_name: str
+def test_odbc_query_databricks_ignores_removed_metastore(
+    sql: str, expected_name: str
 ) -> None:
-    """Odbc.Query must emit the same Databricks URN as ODBC navigation, which
-    prefixes a configured metastore like Databricks.Catalogs."""
+    """A recipe that still sets the removed Databricks `metastore` warns, and
+    Odbc.Query emits the same name as without it."""
     expression = (
         'let\n    Source = Odbc.Query("driver={Simba Spark ODBC Driver};'
         f'host=adb-1.azuredatabricks.net;dsn=spark_dsn", "{sql}")\nin\n    Source'
@@ -1011,16 +1001,17 @@ def test_odbc_query_databricks_prefixes_metastore(
     table = powerbi_data_classes.Table(
         columns=[], measures=[], expression=expression, name="t", full_name="t"
     )
-    ctx, config, platform_instance_resolver = get_default_instances(
-        {
-            "server_to_platform_instance": {
-                "adb-1.azuredatabricks.net": {
-                    "platform_instance": "dbx",
-                    "metastore": metastore,
+    with pytest.warns(ConfigurationWarning, match="metastore"):
+        ctx, config, platform_instance_resolver = get_default_instances(
+            {
+                "server_to_platform_instance": {
+                    "adb-1.azuredatabricks.net": {
+                        "platform_instance": "dbx",
+                        "metastore": "my_ms",
+                    }
                 }
             }
-        }
-    )
+        )
 
     lineages = parser.get_upstream_tables(
         table,

@@ -131,13 +131,13 @@ source:
 
 Without matching `platform_instance` values, lineage will create separate dataset entities instead of connecting to your existing ingested datasets.
 
-**Step 3: Databricks Catalog and Metastore**
+**Step 3: Databricks Catalog**
 
-ADF's own API never exposes a Databricks table's catalog or Unity Catalog metastore — only its schema and table name. To fill this gap:
+ADF's own API never exposes a Databricks table's catalog, only its schema and table name. Databricks references use the Unity Catalog source's `catalog.schema.table` shape. To fill this gap:
 
-- **`platform_instance`** is left unset for Databricks by default, matching a default Unity Catalog recipe. When a `databricks_catalog_map` entry sets `metastore` (your Unity Catalog source uses `include_metastore`), it's derived from the linked service's workspace URL (e.g. `adb-1234567890123456`), as that source does. Use `platform_instance_map` if your Databricks recipe sets its own `platform_instance` or `workspace_name`; an empty value turns the derived one off.
+- **`platform_instance`** is left unset for Databricks by default, matching a default Unity Catalog recipe. If your Unity Catalog recipe sets `platform_instance`, set the same value for the Databricks linked service in `platform_instance_map`.
 - **`databricks_default_catalog`** fully qualifies every Databricks reference with a single catalog name, for tenants with one workspace/catalog.
-- **`databricks_catalog_map`** maps individual linked service names to their own catalog (and optionally Unity Catalog metastore name), for tenants with multiple Databricks workspaces that don't share a catalog:
+- **`databricks_catalog_map`** maps individual linked service names to their own catalog, for tenants with multiple Databricks workspaces that don't share a catalog:
 
 ```yaml
 source:
@@ -148,9 +148,6 @@ source:
       # Key: Your ADF linked service name (exact match required)
       "MyDatabricksLS":
         catalog: "prod_catalog"
-        # Only set metastore if your Unity Catalog source was ingested
-        # with include_metastore enabled.
-        metastore: "prod_metastore"
 ```
 
 Without one of these set, Databricks references are left as `schema.table` rather than guessing a catalog that may not match reality.

@@ -4,8 +4,14 @@ from unittest.mock import Mock
 
 import pytest
 
+from datahub.metadata.schema_classes import DomainPropertiesClass, StatusClass
 from datahub_agent_context.context import DataHubContext
-from datahub_agent_context.mcp_tools.domains import remove_domains, set_domains
+from datahub_agent_context.mcp_tools.domains import (
+    create_domain,
+    move_domain,
+    remove_domains,
+    set_domains,
+)
 
 
 @pytest.fixture
@@ -283,3 +289,458 @@ def test_set_domains_validation_exception(mock_client):
     with pytest.raises(ValueError, match="Failed to validate domain URN"):
         with DataHubContext(mock_client):
             set_domains(domain_urn=domain_urn, entity_urns=entity_urns)
+
+
+PARENT_URN = "urn:li:domain:marketing"
+
+MARKETING_URN = "urn:li:domain:6951cef0-4b26-59f4-9f86-9422039c1b87"
+MARKETING_SLOT_1_URN = "urn:li:domain:bf3bb55b-a05f-5031-a1b3-b4f46ebd5286"
+CAMPAIGNS_UNDER_PARENT_URN = "urn:li:domain:305c73e9-f194-531c-9fef-92562c4358c2"
+
+
+class FakeDomainServer:
+    def __init__(self, mock_client):
+        self.domains = {}
+        self.listed = []
+        self.create_error = None
+        self.move_error = None
+        self.created_ids = []
+        self.hidden = set()
+        self.deleted = set()
+        mock_client._graph.get_aspect.side_effect = self.get_aspect
+        mock_client._graph.execute_graphql.side_effect = self.execute_graphql
+
+    def add(self, urn, name, parent=None):
+        self.domains[urn] = DomainPropertiesClass(name=name, parentDomain=parent)
+
+    def get_aspect(self, urn, aspect_class):
+        if aspect_class is StatusClass:
+            return StatusClass(removed=urn in self.deleted)
+        assert aspect_class is DomainPropertiesClass
+        return self.domains.get(urn)
+
+    def execute_graphql(self, **kwargs):
+        op = kwargs["operation_name"]
+        variables = kwargs.get("variables") or {}
+        if op == "getDomain":
+            props = self.domains.get(variables["urn"])
+            if props is None:
+                return {"entity": None}
+            return {
+                "entity": {
+                    "urn": variables["urn"],
+                    "type": "DOMAIN",
+                    "properties": {"name": props.name},
+                }
+            }
+        if op == "getDomainWithParent":
+            props = self.domains.get(variables["urn"])
+            if props is None:
+                return {"entity": None}
+            parents = []
+            current = props.parentDomain
+            while current is not None:
+                if current not in self.hidden:
+                    parents.append({"urn": current})
+                current = self.domains[current].parentDomain
+            return {
+                "entity": {
+                    "urn": variables["urn"],
+                    "type": "DOMAIN",
+                    "properties": {"name": props.name},
+                    "parentDomains": {"domains": parents},
+                }
+            }
+        if op == "listDomainsByName":
+            return {
+                "listDomains": {
+                    "domains": [
+                        {"urn": urn, "properties": {"name": name}}
+                        for urn, name in self.listed
+                    ]
+                }
+            }
+        if op == "createDomain":
+            if self.create_error is not None:
+                raise self.create_error
+            domain_input = variables["input"]
+            urn = f"urn:li:domain:{domain_input['id']}"
+            self.created_ids.append(domain_input["id"])
+            self.add(urn, domain_input["name"], domain_input["parentDomain"])
+            return {"createDomain": urn}
+        if op == "moveDomain":
+            if self.move_error is not None:
+                raise self.move_error
+            return {"moveDomain": True}
+        raise AssertionError(f"unexpected operation {op}")
+
+
+@pytest.fixture
+def server(mock_client):
+    return FakeDomainServer(mock_client)
+
+
+def _calls(mock_client, operation_name):
+    return [
+        call
+        for call in mock_client._graph.execute_graphql.call_args_list
+        if call.kwargs["operation_name"] == operation_name
+    ]
+
+
+def test_create_domain_creates_with_deterministic_id(mock_client, server):
+    with DataHubContext(mock_client):
+        result = create_domain(name="Marketing", description="Marketing assets")
+
+    assert result == {"success": True, "domain_urn": MARKETING_URN, "created": True}
+    create_input = _calls(mock_client, "createDomain")[0].kwargs["variables"]["input"]
+    assert create_input["name"] == "Marketing"
+    assert create_input["description"] == "Marketing assets"
+    assert create_input["parentDomain"] is None
+
+
+def test_create_domain_derived_urns_are_pinned(mock_client, server):
+    server.add(PARENT_URN, "Marketing")
+
+    with DataHubContext(mock_client):
+        top = create_domain(name="Marketing")
+        nested = create_domain(name="Campaigns", parent_domain_urn=PARENT_URN)
+
+    assert top["domain_urn"] == MARKETING_URN
+    assert nested["domain_urn"] == CAMPAIGNS_UNDER_PARENT_URN
+
+
+def test_create_domain_repeat_returns_existing_without_creating(mock_client, server):
+    with DataHubContext(mock_client):
+        first = create_domain(name="Marketing")
+        second = create_domain(name="Marketing")
+
+    assert first["created"] is True
+    assert second["created"] is False
+    assert second["domain_urn"] == MARKETING_URN
+    assert "note" in second
+    assert len(_calls(mock_client, "createDomain")) == 1
+
+
+def test_create_domain_skips_slot_held_by_renamed_domain(mock_client, server):
+    server.add(MARKETING_URN, "Marketing (old)")
+
+    with DataHubContext(mock_client):
+        result = create_domain(name="Marketing")
+
+    assert result["created"] is True
+    assert result["domain_urn"] == MARKETING_SLOT_1_URN
+
+
+def test_create_domain_skips_slot_held_by_moved_domain(mock_client, server):
+    server.add(PARENT_URN, "Parent")
+    server.add(MARKETING_URN, "Marketing", parent=PARENT_URN)
+
+    with DataHubContext(mock_client):
+        result = create_domain(name="Marketing")
+
+    assert result["created"] is True
+    assert result["domain_urn"] == MARKETING_SLOT_1_URN
+
+
+def test_create_domain_returns_domain_found_in_later_slot(mock_client, server):
+    server.add(MARKETING_URN, "Marketing (old)")
+    server.add(MARKETING_SLOT_1_URN, "Marketing")
+
+    with DataHubContext(mock_client):
+        result = create_domain(name="Marketing")
+
+    assert result["created"] is False
+    assert result["domain_urn"] == MARKETING_SLOT_1_URN
+
+
+def test_create_domain_nested_under_hidden_parent_is_found(mock_client, server):
+    server.add(PARENT_URN, "Marketing")
+    server.add(CAMPAIGNS_UNDER_PARENT_URN, "Campaigns", parent=PARENT_URN)
+    server.hidden = {PARENT_URN}
+
+    with DataHubContext(mock_client):
+        result = create_domain(name="Campaigns", parent_domain_urn=PARENT_URN)
+
+    assert result["created"] is False
+    assert result["domain_urn"] == CAMPAIGNS_UNDER_PARENT_URN
+    assert _calls(mock_client, "createDomain") == []
+
+
+def test_create_domain_all_slots_taken(mock_client):
+    mock_client._graph.get_aspect.side_effect = lambda urn, cls: (
+        StatusClass(removed=False)
+        if cls is StatusClass
+        else DomainPropertiesClass(name="Renamed")
+    )
+
+    with DataHubContext(mock_client):
+        with pytest.raises(ValueError, match="renamed, moved or deleted"):
+            create_domain(name="Marketing")
+    properties_reads = [
+        call
+        for call in mock_client._graph.get_aspect.call_args_list
+        if call.args[1] is DomainPropertiesClass
+    ]
+    assert len(properties_reads) == 10
+    assert _calls(mock_client, "createDomain") == []
+
+
+def test_create_domain_skips_slot_held_by_deleted_domain(mock_client, server):
+    server.add(MARKETING_URN, "Marketing")
+    server.deleted = {MARKETING_URN}
+
+    with DataHubContext(mock_client):
+        result = create_domain(name="Marketing")
+
+    assert result["created"] is True
+    assert result["domain_urn"] == MARKETING_SLOT_1_URN
+
+
+def test_create_domain_ignores_deleted_same_name_domain_from_search(
+    mock_client, server
+):
+    server.add("urn:li:domain:ui-made", "Marketing")
+    server.deleted = {"urn:li:domain:ui-made"}
+    server.listed = [("urn:li:domain:ui-made", "Marketing")]
+
+    with DataHubContext(mock_client):
+        result = create_domain(name="Marketing")
+
+    assert result["created"] is True
+    assert result["domain_urn"] == MARKETING_URN
+
+
+def test_create_domain_under_deleted_parent_is_refused(mock_client, server):
+    server.add(PARENT_URN, "Marketing")
+    server.deleted = {PARENT_URN}
+
+    with DataHubContext(mock_client):
+        with pytest.raises(ValueError, match="deleted"):
+            create_domain(name="Campaigns", parent_domain_urn=PARENT_URN)
+    assert _calls(mock_client, "createDomain") == []
+
+
+def test_create_domain_id_is_stable_and_scoped_by_parent(mock_client, server):
+    server.add(PARENT_URN, "Marketing")
+
+    with DataHubContext(mock_client):
+        create_domain(name="Campaigns")
+        server.domains.pop(f"urn:li:domain:{server.created_ids[0]}")
+        create_domain(name="Campaigns")
+        create_domain(name="Campaigns", parent_domain_urn=PARENT_URN)
+
+    ids = server.created_ids
+    assert ids[0] == ids[1]
+    assert ids[0] != ids[2]
+
+
+def test_create_domain_returns_existing_domain_found_by_exact_name(mock_client, server):
+    server.add("urn:li:domain:other", "marketing")
+    server.add("urn:li:domain:ui-made", "Marketing")
+    server.listed = [
+        ("urn:li:domain:other", "marketing"),
+        ("urn:li:domain:ui-made", "Marketing"),
+    ]
+
+    with DataHubContext(mock_client):
+        result = create_domain(name="Marketing")
+
+    assert result["created"] is False
+    assert result["domain_urn"] == "urn:li:domain:ui-made"
+    assert _calls(mock_client, "createDomain") == []
+
+
+def test_create_domain_name_match_under_other_parent_is_not_reused(mock_client, server):
+    server.add(PARENT_URN, "Parent")
+    server.add("urn:li:domain:moved", "Marketing", parent=PARENT_URN)
+    server.listed = [("urn:li:domain:moved", "Marketing")]
+
+    with DataHubContext(mock_client):
+        result = create_domain(name="Marketing")
+
+    assert result["created"] is True
+    assert result["domain_urn"] == MARKETING_URN
+
+
+def test_create_domain_ignores_partial_name_matches(mock_client, server):
+    server.add("urn:li:domain:ops", "Marketing Ops")
+    server.listed = [("urn:li:domain:ops", "Marketing Ops")]
+
+    with DataHubContext(mock_client):
+        result = create_domain(name="Marketing")
+
+    assert result["created"] is True
+    assert result["domain_urn"] == MARKETING_URN
+
+
+def test_create_domain_resolves_race_with_concurrent_create(mock_client, server):
+
+    def create_then_fail(**kwargs):
+        if kwargs["operation_name"] == "createDomain":
+            server.add(MARKETING_URN, "Marketing")
+            raise Exception("This Domain already exists!")
+        return FakeDomainServer.execute_graphql(server, **kwargs)
+
+    mock_client._graph.execute_graphql.side_effect = create_then_fail
+
+    with DataHubContext(mock_client):
+        result = create_domain(name="Marketing")
+
+    assert result["created"] is False
+    assert result["domain_urn"] == MARKETING_URN
+
+
+def test_create_domain_raises_when_create_fails(mock_client, server):
+    server.create_error = Exception("Unauthorized")
+
+    with DataHubContext(mock_client):
+        with pytest.raises(RuntimeError, match="Unauthorized"):
+            create_domain(name="Marketing")
+
+
+def test_create_domain_empty_name(mock_client, server):
+    with DataHubContext(mock_client):
+        with pytest.raises(ValueError):
+            create_domain(name="   ")
+    mock_client._graph.execute_graphql.assert_not_called()
+
+
+def test_create_domain_missing_parent(mock_client, server):
+    with DataHubContext(mock_client):
+        with pytest.raises(ValueError, match="does not exist"):
+            create_domain(name="Campaigns", parent_domain_urn=PARENT_URN)
+    assert _calls(mock_client, "createDomain") == []
+
+
+CHILD_URN = "urn:li:domain:campaigns"
+GRANDCHILD_URN = "urn:li:domain:campaigns-emea"
+OTHER_PARENT_URN = "urn:li:domain:sales"
+
+
+@pytest.fixture
+def tree(server):
+    server.add(PARENT_URN, "Marketing")
+    server.add(CHILD_URN, "Campaigns", parent=PARENT_URN)
+    server.add(GRANDCHILD_URN, "EMEA", parent=CHILD_URN)
+    server.add(OTHER_PARENT_URN, "Sales")
+    return server
+
+
+def test_move_domain_under_new_parent(mock_client, tree):
+    with DataHubContext(mock_client):
+        result = move_domain(domain_urn=CHILD_URN, parent_domain_urn=OTHER_PARENT_URN)
+
+    assert result["success"] is True
+    move_input = _calls(mock_client, "moveDomain")[0].kwargs["variables"]["input"]
+    assert move_input == {"resourceUrn": CHILD_URN, "parentDomain": OTHER_PARENT_URN}
+
+
+def test_move_domain_to_top_level(mock_client, tree):
+    with DataHubContext(mock_client):
+        result = move_domain(domain_urn=CHILD_URN)
+
+    assert result["success"] is True
+    move_input = _calls(mock_client, "moveDomain")[0].kwargs["variables"]["input"]
+    assert move_input["parentDomain"] is None
+
+
+def test_move_domain_already_under_parent_is_noop(mock_client, tree):
+    with DataHubContext(mock_client):
+        result = move_domain(domain_urn=CHILD_URN, parent_domain_urn=PARENT_URN)
+
+    assert result["success"] is True
+    assert _calls(mock_client, "moveDomain") == []
+
+
+def test_move_domain_already_top_level_is_noop(mock_client, tree):
+    with DataHubContext(mock_client):
+        result = move_domain(domain_urn=PARENT_URN, parent_domain_urn=None)
+
+    assert result["success"] is True
+    assert _calls(mock_client, "moveDomain") == []
+
+
+def test_move_domain_with_hidden_parent_to_top_level_still_moves(mock_client, tree):
+    tree.hidden = {PARENT_URN, CHILD_URN}
+    with DataHubContext(mock_client):
+        move_domain(domain_urn=GRANDCHILD_URN, parent_domain_urn=None)
+
+    assert len(_calls(mock_client, "moveDomain")) == 1
+
+
+def test_move_domain_to_grandparent_is_not_a_noop(mock_client, tree):
+    tree.hidden = {CHILD_URN}
+    with DataHubContext(mock_client):
+        move_domain(domain_urn=GRANDCHILD_URN, parent_domain_urn=PARENT_URN)
+
+    move_input = _calls(mock_client, "moveDomain")[0].kwargs["variables"]["input"]
+    assert move_input["parentDomain"] == PARENT_URN
+
+
+def test_move_domain_under_own_descendant_is_refused(mock_client, tree):
+    with DataHubContext(mock_client):
+        with pytest.raises(ValueError, match="nested inside"):
+            move_domain(domain_urn=PARENT_URN, parent_domain_urn=GRANDCHILD_URN)
+    assert _calls(mock_client, "moveDomain") == []
+
+
+def test_move_domain_descendant_walk_stops_on_cycle(mock_client, tree):
+    tree.add(OTHER_PARENT_URN, "Sales", parent="urn:li:domain:loop")
+    tree.add("urn:li:domain:loop", "Loop", parent=OTHER_PARENT_URN)
+
+    with DataHubContext(mock_client):
+        result = move_domain(domain_urn=CHILD_URN, parent_domain_urn=OTHER_PARENT_URN)
+
+    assert result["success"] is True
+
+
+def test_move_deleted_domain_is_refused(mock_client, tree):
+    tree.deleted = {CHILD_URN}
+
+    with DataHubContext(mock_client):
+        with pytest.raises(ValueError, match="deleted"):
+            move_domain(domain_urn=CHILD_URN, parent_domain_urn=OTHER_PARENT_URN)
+    assert _calls(mock_client, "moveDomain") == []
+
+
+def test_move_domain_under_deleted_parent_is_refused(mock_client, tree):
+    tree.deleted = {OTHER_PARENT_URN}
+
+    with DataHubContext(mock_client):
+        with pytest.raises(ValueError, match="deleted"):
+            move_domain(domain_urn=CHILD_URN, parent_domain_urn=OTHER_PARENT_URN)
+    assert _calls(mock_client, "moveDomain") == []
+
+
+def test_move_domain_descendant_walk_stops_at_deleted_ancestor(mock_client, tree):
+    tree.add(OTHER_PARENT_URN, "Sales", parent="urn:li:domain:gone")
+    tree.add("urn:li:domain:gone", "Gone", parent=CHILD_URN)
+    tree.deleted = {"urn:li:domain:gone"}
+
+    with DataHubContext(mock_client):
+        result = move_domain(domain_urn=CHILD_URN, parent_domain_urn=OTHER_PARENT_URN)
+
+    assert result["success"] is True
+    assert len(_calls(mock_client, "moveDomain")) == 1
+
+
+def test_move_domain_surfaces_server_rejection(mock_client, tree):
+    tree.move_error = Exception('"Campaigns" already exists in the destination')
+
+    with DataHubContext(mock_client):
+        with pytest.raises(RuntimeError, match="already exists"):
+            move_domain(domain_urn=CHILD_URN, parent_domain_urn=OTHER_PARENT_URN)
+
+
+def test_move_domain_under_itself(mock_client, tree):
+    with DataHubContext(mock_client):
+        with pytest.raises(ValueError):
+            move_domain(domain_urn=CHILD_URN, parent_domain_urn=CHILD_URN)
+    mock_client._graph.execute_graphql.assert_not_called()
+
+
+def test_move_domain_nonexistent_domain(mock_client, server):
+    with DataHubContext(mock_client):
+        with pytest.raises(ValueError, match="does not exist"):
+            move_domain(domain_urn=CHILD_URN, parent_domain_urn=PARENT_URN)

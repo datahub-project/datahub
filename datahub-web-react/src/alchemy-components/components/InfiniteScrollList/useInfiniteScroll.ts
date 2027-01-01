@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+// How long to wait before re-checking a sentinel whose list wasn't laid out yet.
+const LAYOUT_RECHECK_MS = 250;
+
 interface Props<T> {
     fetchData: (start: number, count: number) => Promise<T[]>;
     pageSize?: number;
@@ -154,19 +157,34 @@ export function useInfiniteScroll<T>({
     useEffect(() => {
         if (!observerRef.current || !hasMore) return undefined;
 
+        const currentObserverRef = observerRef.current;
+        let recheckTimer: number | undefined;
         const observer = new IntersectionObserver(
             (entries) => {
-                if (entries[0].isIntersecting && !loadingRef.current) {
+                const entry = entries[0];
+                // A list with no height isn't laid out (collapsed, hidden, or a dropdown still
+                // scaling in): its sentinel always reads as "in view" there, and would load page
+                // after page. Look again once the list has had a moment to settle.
+                const list = entry.target.parentElement;
+                if (entry.isIntersecting && list && list.getBoundingClientRect().height === 0) {
+                    window.clearTimeout(recheckTimer);
+                    recheckTimer = window.setTimeout(() => {
+                        observer.unobserve(currentObserverRef);
+                        observer.observe(currentObserverRef);
+                    }, LAYOUT_RECHECK_MS);
+                    return;
+                }
+                if (entry.isIntersecting && !loadingRef.current) {
                     loadMore();
                 }
             },
             { threshold: 0.1 },
         );
 
-        const currentObserverRef = observerRef.current;
         observer.observe(currentObserverRef);
 
         return () => {
+            window.clearTimeout(recheckTimer);
             observer.unobserve(currentObserverRef);
             observer.disconnect();
         };

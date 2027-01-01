@@ -26,8 +26,23 @@ public class OperationContextConfigTest {
 
     OperationContextConfig config =
         OperationContextConfig.builder().viewAuthorizationConfiguration(viewAuth).build();
+    OperationContextConfig same =
+        OperationContextConfig.builder()
+            .viewAuthorizationConfiguration(
+                ViewAuthorizationConfiguration.builder().enabled(false).build())
+            .build();
+    OperationContextConfig enabled =
+        OperationContextConfig.builder()
+            .viewAuthorizationConfiguration(
+                ViewAuthorizationConfiguration.builder().enabled(true).build())
+            .build();
 
-    assertEquals(config.getCacheKeyComponent().orElseThrow(), Integer.valueOf(viewAuth.hashCode()));
+    assertEquals(config.getCacheKeyComponent(), same.getCacheKeyComponent());
+    assertNotEquals(config.getCacheKeyComponent(), enabled.getCacheKeyComponent());
+    // A system session's access depends on whether system authentication is allowed
+    assertNotEquals(
+        config.getCacheKeyComponent(),
+        config.toBuilder().allowSystemAuthentication(true).build().getCacheKeyComponent());
   }
 
   @Test

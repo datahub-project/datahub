@@ -2567,29 +2567,28 @@ def test_adf_source_databricks_catalog_unset_by_default(tmp_path):
         ),
         pytest.param(
             {
-                "databricks_catalog_map": {
-                    "DatabricksLS": {
-                        "catalog": "prod_catalog",
-                        "metastore": "prod_metastore",
-                    }
-                },
+                "databricks_catalog_map": {"DatabricksLS": {"catalog": "prod_catalog"}},
+                "platform_instance_map": {"DatabricksLS": "dbx_prod"},
+            },
+            "urn:li:dataset:(urn:li:dataPlatform:databricks,dbx_prod.prod_catalog.sales.orders_table,DEV)",
+            id="platform_instance_map_entry_sets_instance",
+        ),
+        pytest.param(
+            {
+                "databricks_catalog_map": {"DatabricksLS": {"catalog": "prod_catalog"}},
                 "platform_instance_map": {"DatabricksLS": ""},
             },
-            "urn:li:dataset:(urn:li:dataPlatform:databricks,prod_metastore.prod_catalog.sales.orders_table,DEV)",
+            "urn:li:dataset:(urn:li:dataPlatform:databricks,prod_catalog.sales.orders_table,DEV)",
             id="empty_platform_instance_map_entry_opts_out",
         ),
     ],
 )
-def test_adf_source_databricks_platform_instance_not_derived_without_metastore(
+def test_adf_source_databricks_platform_instance_comes_from_platform_instance_map(
     tmp_path, extra_config, expected_urn
 ):
-    """Regression test: the Unity Catalog source sets no platform_instance
-    by default - it only folds a workspace-derived one into its URNs when
-    ingested with include_metastore. So a default recipe must not derive
-    "adb-<workspace id>" from the workspace URL (lineage would point at
-    datasets that don't exist), and an explicit, empty
-    platform_instance_map entry opts a linked service out even when a
-    metastore is configured."""
+    """The Databricks platform_instance comes only from the linked service's
+    platform_instance_map entry, as for every other platform; it is never
+    derived from the workspace URL ("adb-<workspace id>")."""
     output_file = tmp_path / "adf_databricks_platform_instance_events.json"
 
     factory_name = "platform-instance-test-factory"
@@ -2731,13 +2730,11 @@ def test_adf_source_databricks_platform_instance_not_derived_without_metastore(
 
 @time_machine.travel(FROZEN_TIME, tick=False)
 @pytest.mark.integration
-def test_adf_source_databricks_catalog_map_full_urn(tmp_path):
-    """End-to-end regression test: with an explicit databricks_catalog_map
-    entry supplying both catalog and metastore for a linked service, the
-    emitted URN should fold platform_instance (auto-derived workspace ID)
-    and metastore.catalog.schema.table together into the same shape
-    DataHub's own Unity Catalog source produces when ingested with
-    include_metastore enabled."""
+def test_adf_source_databricks_catalog_map_ignores_removed_metastore(tmp_path):
+    """A recipe that still sets the removed databricks_catalog_map metastore
+    runs, and the URN is catalog.schema.table with no metastore prefix and
+    no workspace-derived platform_instance, matching the Unity Catalog
+    source."""
     output_file = tmp_path / "adf_databricks_catalog_map_events.json"
 
     factory_name = "catalog-map-test-factory"
@@ -2878,11 +2875,11 @@ def test_adf_source_databricks_catalog_map_full_urn(tmp_path):
     aspect = lineage_aspects[-1]["aspect"]["json"]
     input_datasets = aspect["inputDatasets"]
 
-    assert any(
-        d == "urn:li:dataset:(urn:li:dataPlatform:databricks,"
-        "adb-1234567890123456.prod_metastore.prod_catalog.sales.orders_table,DEV)"
-        for d in input_datasets
+    assert (
+        "urn:li:dataset:(urn:li:dataPlatform:databricks,"
+        "prod_catalog.sales.orders_table,DEV)" in input_datasets
     )
+    assert not any("prod_metastore" in d or "adb-" in d for d in input_datasets)
 
 
 @time_machine.travel(FROZEN_TIME, tick=False)

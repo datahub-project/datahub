@@ -1,3 +1,4 @@
+import json
 import logging
 from dataclasses import dataclass
 from http import HTTPStatus
@@ -19,6 +20,7 @@ from datahub.ingestion.source.cube.constants import (
     API_ENDPOINT_ENTITIES_ALL,
     API_ENDPOINT_META,
     API_ENDPOINT_REPORTS,
+    API_ENDPOINT_SQL,
     API_ENDPOINT_WORKBOOKS,
     CONTROL_PLANE_META_SYNC_TOKEN_PATH,
     HTTP_CONTENT_TYPE_JSON,
@@ -44,8 +46,10 @@ from datahub.ingestion.source.cube.models import (
     CloudWorkbooksResponse,
     CoreMetaResponse,
     CubeEntity,
+    CubeMember,
     CubeReport,
     CubeWorkbook,
+    SqlResponse,
     merge_entities,
 )
 
@@ -272,22 +276,43 @@ class CubeAPIClient:
             )
             return self._get_cloud_entities(include_private=False)
 
-    def get_data_sources(self) -> List[CloudDataSource]:
+    def get_data_sources(self, warn_on_failure: bool = True) -> List[CloudDataSource]:
         if self.config.deployment_type != CubeDeploymentType.CLOUD:
             return []
         try:
             raw = self._request(HTTP_METHOD_GET, API_ENDPOINT_DATA_SOURCES, bearer=True)
             return CloudDataSourcesResponse.model_validate(raw).data.data_sources
         except (requests.RequestException, ValueError) as e:
+            if not warn_on_failure:
+                logger.info(f"Could not list Cube data sources: {e}")
+                return []
             self.report.warning(
                 title="Could not list Cube data sources",
                 message=(
-                    "Warehouse platform/database auto-detection was skipped; set "
-                    "warehouse_platform explicitly if warehouse lineage is missing."
+                    "Warehouse platform/database auto-detection and per-data-source "
+                    "lineage were skipped. Set `warehouse_platform` if it is not set, "
+                    "and set `platform` under `data_source_warehouses` for each "
+                    "non-default data source, or set `resolve_data_sources: false` "
+                    "if all cubes use one data source."
                 ),
                 exc=e,
             )
             return []
+
+    def get_query_data_source(
+        self, cube_name: str, member: CubeMember
+    ) -> Optional[str]:
+        # Cube picks a query's data source from its cubes, and /v1/sql reports
+        # it without running the query against the warehouse.
+        key = "measures" if member.is_measure else "dimensions"
+        query = json.dumps({key: [f"{cube_name}.{member.name}"]})
+        raw: object = self._request(
+            HTTP_METHOD_GET, API_ENDPOINT_SQL, params={"query": query}
+        )
+        # A multi-query (e.g. compare date range) answers with a list.
+        if isinstance(raw, list):
+            raw = raw[0] if raw else {}
+        return SqlResponse.model_validate(raw).resolved_data_source
 
     def _can_use_platform_api(self) -> bool:
         # The Platform API (reports/workbooks) is Cube Cloud only and is

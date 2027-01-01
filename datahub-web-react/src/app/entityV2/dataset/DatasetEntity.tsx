@@ -207,7 +207,7 @@ export class DatasetEntity implements Entity<Dataset> {
                 path: EntityTabPath.COLUMNS,
                 component: SchemaTab,
                 icon: Layout,
-                getCount: useGetColumnTabCount,
+                getCountWithTooltip: useGetColumnTabCount,
             },
             {
                 name: i18next.t('entity.types:dataset.viewDefinitionTab'),

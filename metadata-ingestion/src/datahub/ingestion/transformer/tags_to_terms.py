@@ -9,6 +9,7 @@ from datahub.emitter.mce_builder import Aspect, make_term_urn
 from datahub.ingestion.api.common import PipelineContext, RecordEnvelope
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.transformer.dataset_transformer import (
+    AddsTermsByPatch,
     DatasetSchemaMetadataTransformer,
     TagsToTermTransformer,
 )
@@ -101,7 +102,7 @@ class _ColumnTagsToTerms(DatasetSchemaMetadataTransformer):
         return cast(Aspect, schema)
 
 
-class TagsToTermMapper(TagsToTermTransformer):
+class TagsToTermMapper(TagsToTermTransformer, AddsTermsByPatch):
     """Maps configured tags to glossary terms with the same name.
 
     A tag on the dataset or container becomes a term on the dataset or container,
@@ -157,6 +158,28 @@ class TagsToTermMapper(TagsToTermTransformer):
 
         return {tag_assoc.tag for tag_assoc in global_tags.tags}
 
+    def terms_to_add(self, entity_urn: str) -> List[GlossaryTermAssociationClass]:
+        """Terms for the configured tags on the entity. Removes those tags from the
+        entity on the server, since they are replaced by the terms."""
+        assert self.ctx.graph
+        entity_tags = TagsToTermMapper.get_tags_from_global_tags(
+            self.ctx.graph.get_tags(entity_urn)
+        )
+
+        tag_set = set(self.config.tags)
+        term_urns: Set[str] = set()
+        tags_to_delete: Set[str] = set()
+        for full_tag in entity_tags:
+            name = _tag_name(full_tag)
+            if name in tag_set:
+                term_urns.add(make_term_urn(name))
+                tags_to_delete.add(full_tag)
+
+        for tag_urn in tags_to_delete:
+            self.ctx.graph.remove_tag(tag_urn=tag_urn, resource_urn=entity_urn)
+
+        return [GlossaryTermAssociationClass(urn=urn) for urn in sorted(term_urns)]
+
     def transform_aspect(
         self, entity_urn: str, aspect_name: str, aspect: Optional[Aspect]
     ) -> Optional[Aspect]:
@@ -164,29 +187,16 @@ class TagsToTermMapper(TagsToTermTransformer):
             Optional[GlossaryTermsClass], aspect
         )
 
-        assert self.ctx.graph
-        entity_tags = TagsToTermMapper.get_tags_from_global_tags(
-            self.ctx.graph.get_tags(entity_urn)
-        )
-
-        tag_set = set(self.config.tags)
-        terms_to_add: Set[str] = set()
-        tags_to_delete: Set[str] = set()
-        for full_tag in entity_tags:
-            name = _tag_name(full_tag)
-            if name in tag_set:
-                terms_to_add.add(make_term_urn(name))
-                tags_to_delete.add(full_tag)
-
+        terms_to_add = self.terms_to_add(entity_urn)
         if not terms_to_add:
             return cast(Aspect, in_glossary_terms)  # No new terms to add
 
-        for tag_urn in tags_to_delete:
-            self.ctx.graph.remove_tag(tag_urn=tag_urn, resource_urn=entity_urn)
-
         # Keep terms emitted earlier in this run, e.g. by dbt meta_mapping.
-        out_glossary_terms = _merge_terms(in_glossary_terms, sorted(terms_to_add))
+        out_glossary_terms = _merge_terms(
+            in_glossary_terms, (term.urn for term in terms_to_add)
+        )
 
+        assert self.ctx.graph
         if self.config.semantics == TransformerSemantics.PATCH:
             patch_glossary_terms: Optional[GlossaryTermsClass] = (
                 TagsToTermMapper._merge_with_server_glossary_terms(

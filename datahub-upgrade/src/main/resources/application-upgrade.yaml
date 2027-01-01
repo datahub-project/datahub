@@ -24,6 +24,10 @@ datahub:
         enabled: ${RATE_LIMITS_ENDPOINT_ENABLED:false}
       scoped:
         enabled: ${RATE_LIMITS_SCOPED_ENABLED:false}
+# Upgrade jobs have no caller to time out, so a dropped connection would hang them forever.
+# SqlSetup removes this default because its DDL can be silent for longer.
+ebean:
+  socketTimeoutSeconds: ${EBEAN_SOCKET_TIMEOUT_SECONDS:3600}
 searchService:
   cacheImplementation: ${SEARCH_SERVICE_CACHE_IMPLEMENTATION:caffeine}
 elasticsearch:

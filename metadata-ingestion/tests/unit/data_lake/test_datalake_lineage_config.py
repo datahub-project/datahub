@@ -2,6 +2,7 @@ import pytest
 
 from datahub.ingestion.source.data_lake_common.config import (
     DataLakeLineageProviderConfig,
+    LineageUrnOutcome,
     PathMode,
 )
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
@@ -422,4 +423,94 @@ class TestDegenerateAndUnsupportedUrls:
                 url, ENV, mode=PathMode.DIRECTORY
             )
             is None
+        )
+
+
+DIR_SPEC = PathSpec(include="s3://my-bucket/{table}/*/*.parquet")
+PARTITION_DIR = "s3://my-bucket/events/dt=2024-01-01"
+EVENTS_URN = "urn:li:dataset:(urn:li:dataPlatform:s3,my-bucket/events,PROD)"
+
+
+class TestResolveUrnForLineage:
+    def test_platform_instance_is_stamped_on_s3_urn(self) -> None:
+        config = DataLakeLineageProviderConfig(path_specs=[DIR_SPEC])
+
+        resolution = config.resolve_urn_for_lineage(
+            PARTITION_DIR, ENV, mode=PathMode.DIRECTORY, platform_instance="lake"
+        )
+
+        assert resolution.urn == (
+            "urn:li:dataset:(urn:li:dataPlatform:s3,lake.my-bucket/events,PROD)"
+        )
+        assert resolution.outcome is LineageUrnOutcome.FOLDED
+
+    @pytest.mark.parametrize("scheme", ["s3a", "s3n"])
+    def test_hadoop_s3_schemes_match_s3_path_specs(self, scheme: str) -> None:
+        config = DataLakeLineageProviderConfig(path_specs=[DIR_SPEC])
+
+        resolution = config.resolve_urn_for_lineage(
+            f"{scheme}://my-bucket/events/dt=2024-01-01", ENV, mode=PathMode.DIRECTORY
+        )
+
+        assert resolution.urn == EVENTS_URN
+        assert resolution.outcome is LineageUrnOutcome.FOLDED
+
+    def test_raw_outcome_when_no_spec_matches(self) -> None:
+        config = DataLakeLineageProviderConfig(path_specs=[DIR_SPEC])
+
+        resolution = config.resolve_urn_for_lineage(
+            "s3://other-bucket/events/dt=2024-01-01/", ENV, mode=PathMode.DIRECTORY
+        )
+
+        assert resolution.urn == (
+            "urn:li:dataset:(urn:li:dataPlatform:s3,other-bucket/events/dt=2024-01-01,PROD)"
+        )
+        assert resolution.outcome is LineageUrnOutcome.RAW
+
+    def test_denied_outcome_when_spec_excludes_path(self) -> None:
+        config = DataLakeLineageProviderConfig(
+            path_specs=[
+                PathSpec(include=DIR_SPEC.include, exclude=["**/events/**"]),
+            ]
+        )
+
+        resolution = config.resolve_urn_for_lineage(
+            PARTITION_DIR, ENV, mode=PathMode.DIRECTORY
+        )
+
+        assert resolution.urn is None
+        assert resolution.outcome is LineageUrnOutcome.DENIED
+
+    def test_unmatched_outcome_when_ignoring_unmatched(self) -> None:
+        config = DataLakeLineageProviderConfig(
+            path_specs=[DIR_SPEC], ignore_non_path_spec_path=True
+        )
+
+        resolution = config.resolve_urn_for_lineage(
+            "s3://other-bucket/x", ENV, mode=PathMode.DIRECTORY
+        )
+
+        assert resolution.urn is None
+        assert resolution.outcome is LineageUrnOutcome.UNMATCHED
+
+    @pytest.mark.parametrize("url", ["s3://", "s3a:///", "gcs://"])
+    def test_empty_outcome_when_no_object_path(self, url: str) -> None:
+        config = DataLakeLineageProviderConfig()
+
+        resolution = config.resolve_urn_for_lineage(url, ENV, mode=PathMode.DIRECTORY)
+
+        assert resolution.urn is None
+        assert resolution.outcome is LineageUrnOutcome.EMPTY
+
+    def test_file_mode_outcomes(self) -> None:
+        config = _config_with_spec()
+
+        folded = config.resolve_urn_for_lineage(PARTITIONED_FILE, ENV)
+        raw = config.resolve_urn_for_lineage("s3://other-bucket/random/file.csv", ENV)
+
+        assert folded.outcome is LineageUrnOutcome.FOLDED
+        assert folded.urn == EVENTS_URN
+        assert raw.outcome is LineageUrnOutcome.RAW
+        assert raw.urn == (
+            "urn:li:dataset:(urn:li:dataPlatform:s3,other-bucket/random,PROD)"
         )

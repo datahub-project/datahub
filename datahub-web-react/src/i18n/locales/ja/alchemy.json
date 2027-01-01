@@ -68,6 +68,7 @@
     "pagination.nextPage": "次のページ",
     "pagination.pageSize": "{{size}}件 / ページ",
     "pagination.previousPage": "前のページ",
+    "pill.beta": "ベータ",
     "radio.label": "ラベル",
     "resizablePills.moreHiddenCount_other": "他に{{count}}件が非表示",
     "search.placeholder": "検索...",

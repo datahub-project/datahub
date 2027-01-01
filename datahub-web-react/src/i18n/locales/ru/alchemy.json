@@ -59,6 +59,7 @@
     "pagination.nextPage": "Следующая страница",
     "pagination.pageSize": "{{size}} / стр.",
     "pagination.previousPage": "Предыдущая страница",
+    "pill.beta": "Бета",
     "radio.label": "Метка",
     "resizablePills.moreHiddenCount_one": "Скрыт ещё {{count}} элемент",
     "resizablePills.moreHiddenCount_few": "Скрыто ещё {{count}} элемента",

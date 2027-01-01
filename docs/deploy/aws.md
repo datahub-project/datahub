@@ -319,7 +319,7 @@ in datahub to point to the specific ES instance -
       file. Sample command for that is
       - `datahub docker quickstart --quickstart-compose-file docker/quickstart/docker-compose.quickstart-profile.yml`
 2. If you are not using quickstart recipes, you can modify environment variable in GMS to point to the ES instance. The
-   env files for datahub-gms are located [here](../../docker/datahub-gms/env/).
+   base env file for datahub-gms is [here](../../env/docker/gms.env).
 
 Further, you can find a list of properties supported to work with a custom ES
 instance [here](../../metadata-service/factories/src/main/java/com/linkedin/gms/factory/common/ElasticsearchSSLContextFactory.java)

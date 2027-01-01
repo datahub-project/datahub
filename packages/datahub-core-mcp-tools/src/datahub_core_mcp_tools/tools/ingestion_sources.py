@@ -25,6 +25,7 @@ from .ingestion_recipes import (
     literal_secret_paths,
     recipe_source_type,
     require_secret_references,
+    uri_has_literal_password,
 )
 
 JsonObject = dict[str, JsonValue]
@@ -105,8 +106,11 @@ def _masked_env(env: dict) -> dict:
     return {
         name: _MASKED
         if isinstance(value, str)
-        and _SECRET_ENV_NAME_RE.search(str(name))
-        and not is_secret_reference(value)
+        and (
+            (_SECRET_ENV_NAME_RE.search(str(name)) and not is_secret_reference(value))
+            # DATABASE_URL=postgresql://reader:pw@db/app, whatever its name.
+            or uri_has_literal_password(value)
+        )
         else value
         for name, value in env.items()
     }

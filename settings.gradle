@@ -81,15 +81,10 @@ gradle.ext['resolveUvProfileFile'] = { String profile, boolean allowCustom = fal
   return f.absolutePath
 }
 
+apply from: 'repositories.gradle'
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.PREFER_PROJECT)
-    repositories {
-        gradlePluginPortal()
-        mavenLocal()
-        maven { url mavenCentralUrl }
-        maven { url confluentUrl }
-        maven { url linkedinUrl }
-    }
+    gradle.ext.configureDataHubRepositories(repositories)
 }
 
 include 'datahub-web-react'

@@ -30,6 +30,20 @@ export enum DomainTag {
   PlatformInternal = '@domain:platform_internal',
 }
 
+/**
+ * What a test needs beyond the Docker-free stack (`datahub-dev.sh start --local`), as the pytest
+ * `requires(...)` marker does (smoke-test/utilities/backends.py; values after `@requires:` match its
+ * Capability names). The Docker-free lane runs with `--grep-invert @requires:`, so a tagged test is
+ * deselected there and still runs on the Docker lane.
+ */
+export enum Requires {
+  /**
+   * Passes on Docker, fails on the Docker-free stack for a reason still under investigation.
+   * Remove the tag once the cause is fixed or given a real capability.
+   */
+  DockerFreeInvestigation = '@requires:docker_free_investigation',
+}
+
 /** `annotation.type` values for test metadata (not --grep-filterable). */
 export enum AnnotationType {
   /**

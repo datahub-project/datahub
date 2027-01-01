@@ -1,12 +1,12 @@
-"""create_domain, set_domains and remove_domains."""
+"""create_domain, move_domain, set_domains and remove_domains."""
 
 from typing import Iterator, cast
 from unittest.mock import MagicMock
 
 import pytest
 import requests
-from datahub.configuration.common import GraphError
-from datahub.metadata.schema_classes import DomainPropertiesClass
+from datahub.configuration.common import GraphError, OperationalError
+from datahub.metadata.schema_classes import DomainPropertiesClass, StatusClass
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 
@@ -17,6 +17,7 @@ from datahub_core_mcp_tools.tool_context import ToolContext
 from datahub_core_mcp_tools.tool_groups import groups_for_tags
 from datahub_core_mcp_tools.tools.domains import (
     create_domain,
+    move_domain,
     remove_domains,
     set_domains,
 )
@@ -116,6 +117,21 @@ def test_a_write_without_a_reply_has_an_unknown_outcome(graph: MagicMock) -> Non
     assert graph.execute_graphql.call_count == 1
 
 
+def test_a_5xx_write_has_an_unknown_outcome(graph: MagicMock) -> None:
+    # The SDK raises an HTTP failure as OperationalError, a GraphError subclass.
+    response = requests.Response()
+    response.status_code = 502
+    error = OperationalError("Unable to get metadata from DataHub", {})
+    error.__cause__ = requests.HTTPError("bad gateway", response=response)
+    graph.execute_graphql.side_effect = error
+
+    with pytest.raises(ToolError) as raised:
+        set_domains(domain_urn=MARKETING, entity_urns=[USERS])
+
+    assert "may or may not have been applied" in str(raised.value)
+    assert "rejected" not in str(raised.value)
+
+
 def test_an_unknown_remove_says_why_a_retry_is_safe(graph: MagicMock) -> None:
     graph.execute_graphql.side_effect = requests.ConnectionError("reset")
 
@@ -128,8 +144,8 @@ def test_an_unknown_remove_says_why_a_retry_is_safe(graph: MagicMock) -> None:
 
 def test_the_domain_is_checked_through_the_bound_backend() -> None:
     client = MagicMock()
-    backend = MagicMock(spec=["exists"])
-    backend.exists.return_value = False
+    backend = MagicMock(spec=["aspects"])
+    backend.aspects.return_value = None
 
     with with_datahub_client(
         client,
@@ -138,7 +154,7 @@ def test_the_domain_is_checked_through_the_bound_backend() -> None:
         with pytest.raises(ToolError, match="does not exist"):
             set_domains(domain_urn=MARKETING, entity_urns=[USERS])
 
-    backend.exists.assert_called_once_with(MARKETING)
+    backend.aspects.assert_called_once_with(MARKETING)
     client._graph.execute_graphql.assert_not_called()
 
 
@@ -200,7 +216,8 @@ def test_create_a_domain_under_a_parent(graph: MagicMock) -> None:
     )
 
     sent = graph.execute_graphql.call_args.kwargs["variables"]["input"]
-    assert result == {"urn": f"urn:li:domain:{sent['id']}", "created": True}
+    made = f"urn:li:domain:{sent['id']}"
+    assert result == {"success": True, "domain_urn": made, "urn": made, "created": True}
     assert sent["name"] == "Campaigns"
     assert sent["description"] == "Campaign data"
     assert sent["parentDomain"] == MARKETING
@@ -222,7 +239,12 @@ def test_a_repeated_create_finds_the_domain_by_its_id(graph: MagicMock) -> None:
 
     second = create_domain(name="Campaigns", parent_domain=MARKETING)
 
-    assert second == {"urn": first["urn"], "created": False}
+    assert second == {
+        "success": True,
+        "domain_urn": first["urn"],
+        "urn": first["urn"],
+        "created": False,
+    }
     assert graph.execute_graphql.call_count == 1
     graph.get_entity_semityped.assert_called_with(first["urn"])
 
@@ -285,7 +307,7 @@ def test_a_retry_after_a_moved_domain_returns_the_domain_it_made(
 
     retry = create_domain(name="Campaigns", parent_domain=MARKETING)
 
-    assert retry == {"urn": made, "created": False}
+    assert retry == {"success": True, "domain_urn": made, "urn": made, "created": False}
     assert graph.execute_graphql.call_count == calls
 
 
@@ -319,7 +341,12 @@ def test_a_refused_id_holding_this_domain_returns_it(graph: MagicMock) -> None:
 
     result = create_domain(name="Campaigns", parent_domain=MARKETING)
 
-    assert result == {"urn": sent[0], "created": False}
+    assert result == {
+        "success": True,
+        "domain_urn": sent[0],
+        "urn": sent[0],
+        "created": False,
+    }
 
 
 def test_a_refused_id_holding_another_domain_is_an_error(graph: MagicMock) -> None:
@@ -338,6 +365,13 @@ def test_a_duplicate_under_the_same_parent_returns_the_existing_domain(
     graph: MagicMock,
 ) -> None:
     existing = "urn:li:domain:campaigns"
+    _domains_at(
+        graph,
+        {
+            "urn:li:domain:campaigns-eu": ("Campaigns EU", MARKETING),
+            existing: ("Campaigns", MARKETING),
+        },
+    )
     graph.execute_graphql.side_effect = [
         CONFLICT,
         _listed(
@@ -361,11 +395,17 @@ def test_a_duplicate_under_the_same_parent_returns_the_existing_domain(
 def test_a_top_level_duplicate_is_looked_up_among_top_level_domains(
     graph: MagicMock,
 ) -> None:
+    _domains_at(graph, {MARKETING: ("Marketing", None)})
     graph.execute_graphql.side_effect = [CONFLICT, _listed((MARKETING, "Marketing"))]
 
     result = create_domain(name="Marketing")
 
-    assert result == {"urn": MARKETING, "created": False}
+    assert result == {
+        "success": True,
+        "domain_urn": MARKETING,
+        "urn": MARKETING,
+        "created": False,
+    }
     lookup = graph.execute_graphql.call_args_list[1].kwargs["variables"]
     assert lookup["parentDomain"] is None
 
@@ -376,7 +416,12 @@ def test_the_same_name_under_another_parent_is_a_new_domain(graph: MagicMock) ->
 
     result = create_domain(name="Campaigns", parent_domain="urn:li:domain:finance")
 
-    assert result == {"urn": "urn:li:domain:new", "created": True}
+    assert result == {
+        "success": True,
+        "domain_urn": "urn:li:domain:new",
+        "urn": "urn:li:domain:new",
+        "created": True,
+    }
     assert graph.execute_graphql.call_count == 1
 
 
@@ -443,3 +488,290 @@ async def test_create_domain_is_a_safe_write() -> None:
     assert tool.annotations.idempotent_hint is True
     assert groups_for_tags(tool.meta["fastmcp"]["tags"]) == ["write_metadata"]
     assert "create_domain" in (tools["set_domains"].description or "")
+
+
+CAMPAIGNS = "urn:li:domain:campaigns"
+FINANCE = "urn:li:domain:finance"
+EMAIL = "urn:li:domain:email"
+
+
+def _hierarchy(
+    graph: MagicMock, parents: dict[str, str | None], deleted: frozenset = frozenset()
+) -> None:
+    graph.exists.side_effect = lambda urn: urn in parents
+    graph.get_entity_semityped.side_effect = lambda urn: {
+        "domainProperties": DomainPropertiesClass(
+            name=urn.rsplit(":", 1)[-1], parentDomain=parents[urn]
+        ),
+        "status": StatusClass(removed=urn in deleted),
+    }
+
+
+def _moves(graph: MagicMock) -> list[dict]:
+    return [
+        c.kwargs["variables"]["input"]
+        for c in graph.execute_graphql.call_args_list
+        if c.kwargs["operation_name"] == "moveDomain"
+    ]
+
+
+def test_move_a_domain_under_another_parent(graph: MagicMock) -> None:
+    _hierarchy(graph, {CAMPAIGNS: MARKETING, MARKETING: None, FINANCE: None})
+    graph.execute_graphql.return_value = {"moveDomain": True}
+
+    result = move_domain(domain_urn=CAMPAIGNS, parent_domain_urn=f" {FINANCE} ")
+
+    assert result["success"] is True
+    assert FINANCE in result["message"]
+    assert _moves(graph) == [{"resourceUrn": CAMPAIGNS, "parentDomain": FINANCE}]
+
+
+def test_move_a_domain_to_the_top_level(graph: MagicMock) -> None:
+    _hierarchy(graph, {CAMPAIGNS: MARKETING, MARKETING: None})
+    graph.execute_graphql.return_value = {"moveDomain": True}
+
+    result = move_domain(domain_urn=CAMPAIGNS)
+
+    assert result["success"] is True
+    assert "top level" in result["message"]
+    assert _moves(graph) == [{"resourceUrn": CAMPAIGNS, "parentDomain": None}]
+
+
+@pytest.mark.parametrize(
+    ("parents", "parent"),
+    [
+        ({CAMPAIGNS: MARKETING, MARKETING: None}, MARKETING),
+        ({CAMPAIGNS: None}, None),
+    ],
+)
+def test_a_domain_already_under_the_parent_is_left_alone(
+    graph: MagicMock, parents: dict[str, str | None], parent: str | None
+) -> None:
+    _hierarchy(graph, parents)
+
+    result = move_domain(domain_urn=CAMPAIGNS, parent_domain_urn=parent)
+
+    assert result["success"] is True
+    assert "already" in result["message"]
+    graph.execute_graphql.assert_not_called()
+
+
+@pytest.mark.parametrize("parent", [CAMPAIGNS, EMAIL])
+def test_a_domain_cannot_move_under_itself_or_a_descendant(
+    graph: MagicMock, parent: str
+) -> None:
+    _hierarchy(graph, {CAMPAIGNS: MARKETING, MARKETING: None, EMAIL: CAMPAIGNS})
+
+    with pytest.raises(ToolError, match="own sub-domains"):
+        move_domain(domain_urn=CAMPAIGNS, parent_domain_urn=parent)
+
+    graph.execute_graphql.assert_not_called()
+
+
+def test_gms_refusing_a_descendant_is_a_clear_error(graph: MagicMock) -> None:
+    _hierarchy(graph, {CAMPAIGNS: MARKETING, MARKETING: None, FINANCE: None})
+    graph.execute_graphql.side_effect = GraphError(
+        [
+            {
+                "message": "Cannot move a domain under one of its own descendants.",
+                "extensions": {"code": 400, "type": "BAD_REQUEST"},
+            }
+        ]
+    )
+
+    with pytest.raises(ToolError, match="one of its own sub-domains"):
+        move_domain(domain_urn=CAMPAIGNS, parent_domain_urn=FINANCE)
+
+
+@pytest.mark.parametrize(
+    ("domain", "parent", "error"),
+    [
+        ("urn:li:tag:campaigns", None, "must be a domain URN"),
+        ("urn:li:domain:gone", None, "does not exist"),
+        (CAMPAIGNS, "urn:li:domain:gone", "does not exist"),
+    ],
+)
+def test_invalid_moves_write_nothing(
+    graph: MagicMock, domain: str, parent: str | None, error: str
+) -> None:
+    _hierarchy(graph, {CAMPAIGNS: MARKETING, MARKETING: None})
+
+    with pytest.raises(ToolError, match=error):
+        move_domain(domain_urn=domain, parent_domain_urn=parent)
+
+    graph.execute_graphql.assert_not_called()
+
+
+def test_a_move_without_a_reply_says_a_retry_is_safe(graph: MagicMock) -> None:
+    _hierarchy(graph, {CAMPAIGNS: MARKETING, MARKETING: None, FINANCE: None})
+    graph.execute_graphql.side_effect = requests.ConnectionError("reset")
+
+    with pytest.raises(ToolError) as raised:
+        move_domain(domain_urn=CAMPAIGNS, parent_domain_urn=FINANCE)
+
+    assert "may or may not have been applied" in str(raised.value)
+    assert "again is also safe" in str(raised.value)
+
+
+def test_a_soft_deleted_domain_is_not_found(graph: MagicMock) -> None:
+    _hierarchy(graph, {CAMPAIGNS: None, FINANCE: None}, deleted=frozenset({FINANCE}))
+
+    with pytest.raises(ToolError, match="has been deleted"):
+        set_domains(domain_urn=FINANCE, entity_urns=[USERS])
+    with pytest.raises(ToolError, match="has been deleted"):
+        move_domain(domain_urn=CAMPAIGNS, parent_domain_urn=FINANCE)
+    with pytest.raises(ToolError, match="has been deleted"):
+        move_domain(domain_urn=FINANCE)
+    with pytest.raises(ToolError, match="has been deleted"):
+        create_domain(name="Campaigns", parent_domain=FINANCE)
+
+    graph.execute_graphql.assert_not_called()
+
+
+def test_a_soft_deleted_domain_at_the_derived_id_is_not_returned(
+    graph: MagicMock,
+) -> None:
+    _creates(graph)
+    first = create_domain(name="Campaigns", parent_domain=MARKETING)["urn"]
+    graph.get_entity_semityped.side_effect = lambda urn: (
+        {
+            "domainProperties": DomainPropertiesClass(
+                name="Campaigns", parentDomain=MARKETING
+            ),
+            "status": StatusClass(removed=True),
+        }
+        if urn == first
+        else {}
+    )
+
+    second = create_domain(name="Campaigns", parent_domain=MARKETING)
+
+    assert second["created"] is True
+    assert second["urn"] != first
+
+
+def test_a_soft_deleted_namesake_is_not_the_conflicting_domain(
+    graph: MagicMock,
+) -> None:
+    deleted = "urn:li:domain:campaigns"
+    graph.get_entity_semityped.side_effect = lambda urn: (
+        {
+            "domainProperties": DomainPropertiesClass(
+                name="Campaigns", parentDomain=MARKETING
+            ),
+            "status": StatusClass(removed=True),
+        }
+        if urn == deleted
+        else {}
+    )
+    graph.execute_graphql.side_effect = [CONFLICT, _listed((deleted, "Campaigns"))]
+
+    with pytest.raises(ToolError, match="not found"):
+        create_domain(name="Campaigns", parent_domain=MARKETING)
+
+
+def test_a_soft_deleted_ancestor_ends_the_descendant_walk(graph: MagicMock) -> None:
+    old = "urn:li:domain:old"
+    _hierarchy(
+        graph,
+        {CAMPAIGNS: None, EMAIL: old, old: CAMPAIGNS},
+        deleted=frozenset({old}),
+    )
+    graph.execute_graphql.return_value = {"moveDomain": True}
+
+    result = move_domain(domain_urn=CAMPAIGNS, parent_domain_urn=EMAIL)
+
+    assert result["success"] is True
+    assert _moves(graph) == [{"resourceUrn": CAMPAIGNS, "parentDomain": EMAIL}]
+
+
+MOVE_CONFLICT = GraphError(
+    [
+        {
+            "message": '"campaigns" already exists in the destination domain. Please '
+            "pick a unique name.",
+            "extensions": {"code": 409, "type": "CONFLICT"},
+        }
+    ]
+)
+
+
+def test_a_move_refused_over_the_domains_own_stale_listing_says_to_retry(
+    graph: MagicMock,
+) -> None:
+    _hierarchy(graph, {CAMPAIGNS: MARKETING, MARKETING: None})
+    graph.execute_graphql.side_effect = [
+        MOVE_CONFLICT,
+        _listed((CAMPAIGNS, "campaigns")),
+    ]
+
+    with pytest.raises(ToolError, match="again in a few seconds"):
+        move_domain(domain_urn=CAMPAIGNS)
+
+    lookup = graph.execute_graphql.call_args_list[1].kwargs
+    assert lookup["operation_name"] == "findDomainsByName"
+    assert lookup["variables"]["parentDomain"] is None
+
+
+def test_a_move_onto_another_domains_name_names_that_domain(graph: MagicMock) -> None:
+    other = "urn:li:domain:eu:campaigns"
+    _hierarchy(graph, {CAMPAIGNS: MARKETING, MARKETING: None, other: None})
+    graph.execute_graphql.side_effect = [MOVE_CONFLICT, _listed((other, "campaigns"))]
+
+    with pytest.raises(ToolError, match=f"{other} is already named"):
+        move_domain(domain_urn=CAMPAIGNS)
+
+
+def test_a_namesake_listed_at_the_destination_but_stored_elsewhere_says_to_retry(
+    graph: MagicMock,
+) -> None:
+    moved_away = "urn:li:domain:eu:campaigns"
+    _hierarchy(
+        graph,
+        {CAMPAIGNS: MARKETING, MARKETING: None, FINANCE: None, moved_away: FINANCE},
+    )
+    graph.execute_graphql.side_effect = [
+        MOVE_CONFLICT,
+        _listed((moved_away, "campaigns")),
+    ]
+
+    with pytest.raises(ToolError, match="again in a few seconds"):
+        move_domain(domain_urn=CAMPAIGNS)
+
+
+def test_create_skips_a_namesake_listed_under_the_parent_but_stored_elsewhere(
+    graph: MagicMock,
+) -> None:
+    moved_away = "urn:li:domain:campaigns"
+    _domains_at(graph, {moved_away: ("Campaigns", FINANCE)})
+    graph.execute_graphql.side_effect = [CONFLICT, _listed((moved_away, "Campaigns"))]
+
+    with pytest.raises(ToolError, match="not found"):
+        create_domain(name="Campaigns", parent_domain=MARKETING)
+
+
+def test_an_older_namesake_behind_the_domains_own_listing_is_a_real_clash(
+    graph: MagicMock,
+) -> None:
+    older = "urn:li:domain:older:campaigns"
+    _hierarchy(graph, {CAMPAIGNS: MARKETING, MARKETING: None, older: None})
+    graph.execute_graphql.side_effect = [
+        MOVE_CONFLICT,
+        _listed((CAMPAIGNS, "campaigns"), (older, "campaigns")),
+    ]
+
+    with pytest.raises(ToolError) as raised:
+        move_domain(domain_urn=CAMPAIGNS)
+
+    assert older in str(raised.value)
+    assert "a few seconds" not in str(raised.value)
+
+
+def test_a_move_refused_with_no_namesake_listed_says_to_retry(
+    graph: MagicMock,
+) -> None:
+    _hierarchy(graph, {CAMPAIGNS: MARKETING, MARKETING: None})
+    graph.execute_graphql.side_effect = [MOVE_CONFLICT, _listed()]
+
+    with pytest.raises(ToolError, match="again in a few seconds"):
+        move_domain(domain_urn=CAMPAIGNS)

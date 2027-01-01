@@ -34,15 +34,15 @@ public class PrimaryStorageContext implements ContextInterface {
   }
 
   @Override
-  public Optional<Integer> getCacheKeyComponent() {
+  public Optional<String> getCacheKeyComponent() {
     if (!includeReadPreferenceInEntityCacheKey) {
       return Optional.empty();
     }
-    int key = readPreference.hashCode();
-    if (storageTargetOverride != null) {
-      key = 31 * key + storageTargetOverride.hashCode();
-    }
-    return Optional.of(key);
+    // Enum names, not enum hash codes, which differ between JVMs
+    return Optional.of(
+        storageTargetOverride == null
+            ? readPreference.name()
+            : readPreference.name() + "/" + storageTargetOverride.name());
   }
 
   @Nonnull

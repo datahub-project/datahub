@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
+import java.util.function.ToIntFunction;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
@@ -57,7 +58,7 @@ public final class RemoteReindexCopier implements CrossClusterCopier {
   private final ClusterHttp target;
   private final Source source;
   private final String opaqueIdPrefix;
-  private final int batchSize;
+  private final ToIntFunction<String> batchSizes;
   private final int requestsPerSecond;
 
   /**
@@ -70,10 +71,22 @@ public final class RemoteReindexCopier implements CrossClusterCopier {
       @Nonnull final String opaqueIdPrefix,
       final int batchSize,
       final int requestsPerSecond) {
+    this(target, source, opaqueIdPrefix, indexName -> batchSize, requestsPerSecond);
+  }
+
+  /**
+   * @param batchSizes the reindex scroll batch for a partition's source index, by index name
+   */
+  public RemoteReindexCopier(
+      @Nonnull final ClusterHttp target,
+      @Nonnull final Source source,
+      @Nonnull final String opaqueIdPrefix,
+      @Nonnull final ToIntFunction<String> batchSizes,
+      final int requestsPerSecond) {
     this.target = target;
     this.source = source;
     this.opaqueIdPrefix = opaqueIdPrefix;
-    this.batchSize = Math.max(1, batchSize);
+    this.batchSizes = batchSizes;
     this.requestsPerSecond = requestsPerSecond;
   }
 
@@ -163,6 +176,8 @@ public final class RemoteReindexCopier implements CrossClusterCopier {
     remote.put("socket_timeout", source.socketTimeout());
     remote.put("connect_timeout", source.connectTimeout());
     sourceNode.put("index", partition.sourceIndex());
+    final int batchSize = Math.max(1, batchSizes.applyAsInt(partition.sourceIndex()));
+    log.info("Remote reindex of {} with batch size {}", partition.label(), batchSize);
     sourceNode.put("size", batchSize);
     if (partition.filter() != null) {
       sourceNode.set("query", partition.filter());

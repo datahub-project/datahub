@@ -6,10 +6,12 @@ The DataHub integration for SAP Analytics Cloud covers BI entities such as dashb
 
 ## Concept Mapping
 
-| SAP Analytics Cloud | DataHub     |
-| ------------------- | ----------- |
-| `Story`             | `Dashboard` |
-| `Application`       | `Dashboard` |
-| `Live Data Model`   | `Dataset`   |
-| `Import Data Model` | `Dataset`   |
-| `Model`             | `Dataset`   |
+| Source Concept                                                   | DataHub Concept                                                               | Notes                                                                                                                                                                                                                                               |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Story`                                                          | [Dashboard](../../metamodel/entities/dashboard.md) (subtype: `Story`)         | Links to the models it uses. Requires `ingest_stories` (default `true`)                                                                                                                                                                             |
+| `Application`                                                    | [Dashboard](../../metamodel/entities/dashboard.md) (subtype: `Application`)   | Links to the models it uses. Requires `ingest_applications` (default `true`)                                                                                                                                                                        |
+| `Live Data Model`                                                | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Live Data Model`)   | Model on a live connection (BW, HANA, S/4HANA, SAP Datasphere or a `system_type_mapping` entry)                                                                                                                                                     |
+| `Import Data Model`                                              | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Import Data Model`) | Schema fields via `ingest_import_data_model_schema_metadata` (default `true`)                                                                                                                                                                       |
+| `Model` (other acquired model)                                   | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Model`)             | Schema fields from the Data Export Service via `ingest_acquired_data_model_schema_metadata` (default `false`)                                                                                                                                       |
+| Live model source (BW query, HANA view, S/4HANA, SAP Datasphere) | [Dataset](../../metamodel/entities/dataset.md) (subtype: —)                   | Referenced as the model's upstream; only its key aspect is written, its subtype is set by that platform's own source. SAP Datasphere sources require `resolve_datasphere_lineage` (default `true`) and a `datasphere_space` in `connection_mapping` |
+| Model lineage                                                    | Upstream lineage (`upstreamLineage`)                                          | Live Data Model to its source; column-level (`fineGrainedLineages`) for SAP Datasphere sources with `resolve_datasphere_column_lineage` (default `true`), which also mirrors the upstream schema onto the model                                     |

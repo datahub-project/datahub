@@ -10,6 +10,9 @@ from pathlib import Path
 
 import click
 
+from datahub_agent_context.snowflake.udfs.add_assets_to_data_product import (
+    generate_add_assets_to_data_product_udf,
+)
 from datahub_agent_context.snowflake.udfs.add_glossary_terms import (
     generate_add_glossary_terms_udf,
 )
@@ -22,6 +25,12 @@ from datahub_agent_context.snowflake.udfs.add_tags import generate_add_tags_udf
 # Cloud-only UDF generators
 from datahub_agent_context.snowflake.udfs.ask_datahub_chat import (
     generate_ask_datahub_chat_udf,
+)
+from datahub_agent_context.snowflake.udfs.create_data_product import (
+    generate_create_data_product_udf,
+)
+from datahub_agent_context.snowflake.udfs.create_domain import (
+    generate_create_domain_udf,
 )
 from datahub_agent_context.snowflake.udfs.get_datahub_chat import (
     generate_get_datahub_chat_udf,
@@ -43,6 +52,10 @@ from datahub_agent_context.snowflake.udfs.grep_documents import (
 )
 from datahub_agent_context.snowflake.udfs.list_schema_fields import (
     generate_list_schema_fields_udf,
+)
+from datahub_agent_context.snowflake.udfs.move_domain import generate_move_domain_udf
+from datahub_agent_context.snowflake.udfs.remove_assets_from_data_product import (
+    generate_remove_assets_from_data_product_udf,
 )
 from datahub_agent_context.snowflake.udfs.remove_domains import (
     generate_remove_domains_udf,
@@ -160,6 +173,11 @@ def generate_all_udfs(
                 # Domain management tools
                 "SET_DOMAINS": generate_set_domains_udf(),
                 "REMOVE_DOMAINS": generate_remove_domains_udf(),
+                "CREATE_DOMAIN": generate_create_domain_udf(),
+                "MOVE_DOMAIN": generate_move_domain_udf(),
+                "CREATE_DATA_PRODUCT": generate_create_data_product_udf(),
+                "ADD_ASSETS_TO_DATA_PRODUCT": generate_add_assets_to_data_product_udf(),
+                "REMOVE_ASSETS_FROM_DATA_PRODUCT": generate_remove_assets_from_data_product_udf(),
                 # Owner management tools
                 "ADD_OWNERS": generate_add_owners_udf(),
                 "REMOVE_OWNERS": generate_remove_owners_udf(),
@@ -236,7 +254,9 @@ def generate_datahub_udfs_sql(
 -- Write Operations ({write_ops_count}):
 --   - ADD_TAGS, REMOVE_TAGS: Tag management
 --   - UPDATE_DESCRIPTION: Description management
---   - SET_DOMAINS, REMOVE_DOMAINS: Domain management
+--   - SET_DOMAINS, REMOVE_DOMAINS: Domain assignment
+--   - CREATE_DOMAIN, MOVE_DOMAIN: Domain management
+--   - CREATE_DATA_PRODUCT, ADD_ASSETS_TO_DATA_PRODUCT, REMOVE_ASSETS_FROM_DATA_PRODUCT: Data product management
 --   - ADD_OWNERS, REMOVE_OWNERS: Owner management
 --   - ADD_GLOSSARY_TERMS, REMOVE_GLOSSARY_TERMS: Glossary term management
 --   - ADD_STRUCTURED_PROPERTIES, REMOVE_STRUCTURED_PROPERTIES: Structured property management

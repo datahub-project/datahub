@@ -1,8 +1,10 @@
 namespace com.linkedin.search.template
 
 /**
- * When a keyword signal is true. At least one of {@code values}, {@code excludedValues}, or
- * {@code presence} is set.
+ * When a keyword signal is true. At least one of {@code values}, {@code valuesList},
+ * {@code excludedValues}, {@code excludedValuesList}, or {@code presence} is set. A list name is
+ * resolved against the merged template's {@code lists} when the template loads; a ranking read
+ * through {@code ranking.template} resolves against the lists of the template it names.
  */
 record RankingKeywordMatch {
   /**
@@ -13,18 +15,32 @@ record RankingKeywordMatch {
 
   /**
    * Tokens that count. At least one when set. {@code OR} matches any token. {@code AND} matches
-   * every token.
+   * every token. Cannot be combined with {@code valuesList}.
    */
   values: optional array[string]
 
   /**
+   * Name of a template word list whose words count, read as {@code values}. Cannot be combined
+   * with {@code values}. A name the merged template has no list for fails the template.
+   */
+  valuesList: optional string
+
+  /**
    * Tokens that do not count. At least one when set. A stored token from this list fails the
-   * value clause. A token also listed in {@code values} is rejected.
+   * value clause. A token also listed in {@code values} is rejected. Cannot be combined with
+   * {@code excludedValuesList}.
    */
   excludedValues: optional array[string]
 
   /**
-   * Presence clause. {@code AND} of {@code NOT_EXISTS} with either token list is rejected.
+   * Name of a template word list whose words do not count, read as {@code excludedValues}. Cannot
+   * be combined with {@code excludedValues}.
+   */
+  excludedValuesList: optional string
+
+  /**
+   * Presence clause. {@code AND} of {@code NOT_EXISTS} with either side, inline words or a list,
+   * is rejected.
    */
   presence: optional RankingKeywordPresence
 }

@@ -23,7 +23,12 @@ from datahub.emitter.generic_emitter import (
     Emitter,
     warn_mce_deprecated,
 )
-from datahub.emitter.mcp import MetadataChangeProposalWrapper, mcps_from_mce
+from datahub.emitter.mcp import (
+    MetadataChangeProposalWrapper,
+    mcps_from_mce,
+    validate_emitted_mce,
+    validate_emitted_mcp,
+)
 from datahub.errors import DataHubDeprecationWarning
 from datahub.ingestion.api.closeable import Closeable
 from datahub.metadata.schema_classes import (
@@ -31,6 +36,7 @@ from datahub.metadata.schema_classes import (
     MetadataChangeProposalClass as MetadataChangeProposal,
 )
 from datahub.metadata.schemas import getMetadataChangeProposalSchema
+from datahub.utilities.deprecation import find_stack_level
 
 logger = logging.getLogger(__name__)
 
@@ -211,7 +217,9 @@ class DatahubKafkaEmitter(Closeable, Emitter):
             return self.emit_mcp_async(item, callback or _error_reporting_callback)
         else:
             warnings.warn(
-                MCE_DEPRECATION_MESSAGE, DataHubDeprecationWarning, stacklevel=2
+                MCE_DEPRECATION_MESSAGE,
+                DataHubDeprecationWarning,
+                stacklevel=find_stack_level(),
             )
             return self._emit_mce(item, callback or _error_reporting_callback)
 
@@ -311,6 +319,7 @@ class DatahubKafkaEmitter(Closeable, Emitter):
         ``callback`` never fires after the raise, but may already have fired with an earlier aspect's error.
         """
         warn_mce_deprecated()
+        validate_emitted_mce(mce)
         # The MCP topic is consumed by every GMS that consumes the MCE topic.
         mcps = list(mcps_from_mce(mce))
         if not mcps:
@@ -330,6 +339,7 @@ class DatahubKafkaEmitter(Closeable, Emitter):
         mcp: Union[MetadataChangeProposal, MetadataChangeProposalWrapper],
         callback: KafkaOnDelivery,
     ) -> None:
+        validate_emitted_mcp(mcp)
         # Call poll to trigger any callbacks on success / failure of previous writes
         producer: SerializingProducer = self.producers[MCP_KEY]
         producer.poll(0)

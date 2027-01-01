@@ -10,6 +10,7 @@ glossary.py.
 
 from typing import Annotated, Dict, Optional
 
+from datahub.metadata.urns import VersionSetUrn
 from fastmcp.exceptions import ToolError
 from pydantic import Field
 
@@ -28,8 +29,9 @@ from .glossary import new_term_id, require_parent_node, require_term_urn
 VERSIONING_MIN_OSS = "1.10.0"
 VERSIONING_MIN_CLOUD = "0.3.16"
 
-# One page of versions; a concept with more is not expected.
-_MAX_VERSIONS = 50
+_VERSIONS_PAGE_SIZE = 50
+# Bounds one call's reply; a concept with more versions is not expected.
+_MAX_VERSIONS = 1000
 
 _TERM_PREFIX = "urn:li:glossaryTerm:"
 _VERSION_SET_PREFIX = "urn:li:versionSet:"
@@ -118,6 +120,7 @@ def get_glossary_term_versions(
         - total: Total number of versions
         - versions: List of dicts, each with urn, name, definition, version_tag,
                     is_latest, comment, created_timestamp_ms
+        - note: Only when the set has more versions than one call lists
 
     Examples:
         # By term URN — looks up its version set automatically
@@ -133,6 +136,16 @@ def get_glossary_term_versions(
             f"{tool}: unsupported URN type {urn!r}. Provide a GlossaryTerm or "
             "VersionSet URN."
         )
+    if urn.startswith(_VERSION_SET_PREFIX):
+        try:
+            entity_type: Optional[str] = VersionSetUrn.from_string(urn).entity_type
+        except Exception:
+            entity_type = None
+        if entity_type != "glossaryTerm":
+            raise ToolError(
+                f"{tool}: {urn!r} is not a version set of glossary terms. Provide a "
+                "GlossaryTerm URN or a urn:li:versionSet:(<id>,glossaryTerm) URN."
+            )
 
     backend = get_read_backend()
     # A URN GMS has never seen would otherwise read as "not versioned" or as a
@@ -151,18 +164,35 @@ def get_glossary_term_versions(
             )
         version_set_urn = version_set["urn"]
 
-    history: dict = backend.version_set_history(version_set_urn, 0, _MAX_VERSIONS) or {}
-    versions_search = history.get("versionsSearch") or {}
-    versions = [
-        _format_version_entry(item["entity"])
-        for item in versions_search.get("searchResults") or []
-        if item.get("entity")
-    ]
-    return {
+    versions: list[dict] = []
+    total = 0
+    start = 0
+    while start < _MAX_VERSIONS:
+        history: dict = (
+            backend.version_set_history(version_set_urn, start, _VERSIONS_PAGE_SIZE)
+            or {}
+        )
+        page = history.get("versionsSearch") or {}
+        results = page.get("searchResults") or []
+        total = page.get("total") or 0
+        versions.extend(
+            _format_version_entry(item["entity"])
+            for item in results
+            if item.get("entity")
+        )
+        start += len(results)
+        if not results or start >= total:
+            break
+    response: dict = {
         "version_set_urn": version_set_urn,
-        "total": versions_search.get("total", len(versions)),
+        "total": max(total, len(versions)),
         "versions": versions,
     }
+    if start < total:
+        response["note"] = (
+            f"Only the newest {len(versions)} of {total} versions are listed."
+        )
+    return response
 
 
 @read_only

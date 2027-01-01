@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
 
+/** Steps can add lines from several threads (RestoreBackup reads backup files in parallel). */
 @Slf4j
 public class DefaultUpgradeReport implements UpgradeReport {
 
@@ -14,19 +15,25 @@ public class DefaultUpgradeReport implements UpgradeReport {
   @Override
   public void addLine(String line) {
     log.info(line);
-    reportLines.add(line);
+    synchronized (reportLines) {
+      reportLines.add(line);
+    }
   }
 
   @Override
   public void addLine(String line, Exception e) {
     log.error(line, e);
-    reportLines.add(line + String.format(": %s", e));
-    reportLines.add(
-        String.format("Exception stack trace: %s", Throwables.getStackTraceAsString(e)));
+    synchronized (reportLines) {
+      reportLines.add(line + String.format(": %s", e));
+      reportLines.add(
+          String.format("Exception stack trace: %s", Throwables.getStackTraceAsString(e)));
+    }
   }
 
   @Override
   public List<String> lines() {
-    return reportLines;
+    synchronized (reportLines) {
+      return new ArrayList<>(reportLines);
+    }
   }
 }

@@ -26,6 +26,7 @@ export function ResizablePills<T>({
     overflowTooltipContent,
     /* untranslated-text -- programmatic "+N" count badge, no translatable text */
     overflowLabel = (count) => `+${count}`,
+    overflowVariant = 'outline',
     gap = 4,
     overflowButtonWidth = 50,
     minContainerWidthForOne = 100,
@@ -33,11 +34,13 @@ export function ResizablePills<T>({
     style,
     keyExtractor,
     debounceMs = 150,
+    totalCount,
 }: ResizablePillsProps<T>) {
     const { t } = useTranslation('alchemy');
     const containerRef = useRef<HTMLDivElement>(null);
     const [visibleCount, setVisibleCount] = useState(2);
     const timeoutRef = useRef<NodeJS.Timeout>();
+    const notLoadedCount = Math.max(0, (totalCount ?? items.length) - items.length);
 
     useEffect(() => {
         if (!containerRef.current || items.length === 0) return undefined;
@@ -61,8 +64,9 @@ export function ResizablePills<T>({
                     const itemWidth = getItemWidth(items[i]);
                     const widthWithGap = totalWidth + itemWidth + (i > 0 ? gap : 0);
 
-                    // If this is the last item, we don't need space for overflow button
-                    if (i === items.length - 1) {
+                    // If this is the last item, we don't need space for overflow button, unless
+                    // there are more beyond the items given.
+                    if (i === items.length - 1 && notLoadedCount === 0) {
                         if (widthWithGap <= width) {
                             count = i + 1;
                         }
@@ -93,7 +97,7 @@ export function ResizablePills<T>({
             }
             resizeObserver.disconnect();
         };
-    }, [items, getItemWidth, gap, overflowButtonWidth, minContainerWidthForOne, debounceMs]);
+    }, [items, getItemWidth, gap, overflowButtonWidth, minContainerWidthForOne, debounceMs, notLoadedCount]);
 
     if (items.length === 0) {
         return null;
@@ -101,13 +105,14 @@ export function ResizablePills<T>({
 
     const displayItems = items.slice(0, visibleCount);
     const hiddenItems = items.slice(visibleCount);
-    const hasOverflow = hiddenItems.length > 0;
+    const hiddenCount = hiddenItems.length + notLoadedCount;
+    const hasOverflow = hiddenCount > 0;
 
     const overflowButton = hasOverflow ? (
         <Pill
-            variant="outline"
-            label={overflowLabel(hiddenItems.length)}
-            aria-label={t('resizablePills.moreHiddenCount', { count: hiddenItems.length })}
+            variant={overflowVariant}
+            label={overflowLabel(hiddenCount)}
+            aria-label={t('resizablePills.moreHiddenCount', { count: hiddenCount })}
         />
     ) : null;
 
@@ -119,7 +124,7 @@ export function ResizablePills<T>({
 
             {hasOverflow &&
                 (overflowTooltipContent ? (
-                    <Tooltip title={overflowTooltipContent(hiddenItems)} placement="top">
+                    <Tooltip title={overflowTooltipContent(hiddenItems, hiddenCount)} placement="top">
                         <span>{overflowButton}</span>
                     </Tooltip>
                 ) : (

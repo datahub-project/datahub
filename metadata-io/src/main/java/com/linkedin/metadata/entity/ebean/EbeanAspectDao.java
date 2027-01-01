@@ -16,6 +16,7 @@ import com.linkedin.metadata.aspect.EntityAspect;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.SystemAspectValidator;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
+import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.config.AspectSizeValidationConfiguration;
 import com.linkedin.metadata.config.EbeanConfiguration;
 import com.linkedin.metadata.config.TransactionRetryConfiguration;
@@ -160,6 +161,10 @@ public class EbeanAspectDao implements AspectDao, AspectMigrationsDao {
   // parameters). URNs are "urn:..." (no '|') and aspect names are alphanumeric PDL identifiers
   // (no '|'), so '|' is unambiguous and JDBC-safe.
   private static final String ADVISORY_LOCK_KEY_SEP = "|";
+  // MySQL optimizer hint for RestoreIndicesArgs#latestVersionIndexHint; t0 is Ebean's alias for the
+  // root table. Postgres and H2 read it as a comment, and MySQL ignores it with a warning if the
+  // index is missing.
+  private static final String LATEST_VERSION_INDEX_HINT = "INDEX(t0 idx_version_urn_aspect)";
 
   public EbeanAspectDao(
       @Nonnull final PrimaryStorageResolver primaryStorageResolver,
@@ -1499,6 +1504,34 @@ public class EbeanAspectDao implements AspectDao, AspectMigrationsDao {
     return txnFactory.runInScope(opContext, () -> buildExpressionList(args, true).findCount());
   }
 
+  @Nonnull
+  @Override
+  public List<EntityAspect> getLatestRowsOfUrn(
+      @Nonnull OperationContext opContext, @Nonnull String urn) {
+    validateConnection();
+    // Through the routing seam, like batchGet: the resolved aspect table, on primary (write intent)
+    // since callers decide a delete from these rows.
+    final RawSql rawSql =
+        parseBatchGetRawSql(
+            "SELECT urn, aspect, version, metadata, systemMetadata, createdOn, createdBy, createdFor "
+                + "FROM"
+                + tableResolver.aspectTable(opContext, EbeanAspectV2.TABLE_NAME)
+                + "WHERE urn = :urn AND version = :version");
+    final Query<EbeanAspectV2> query =
+        resolveBatchGetDatabase(opContext, true)
+            .find(EbeanAspectV2.class)
+            .setRawSql(rawSql)
+            .setParameter("urn", urn)
+            .setParameter("version", ASPECT_LATEST_VERSION);
+    return txnFactory.runInScope(
+        opContext,
+        () -> {
+          final List<EbeanAspectV2> rows = query.findList();
+          syncKeyScalarsFromEmbeddedId(rows);
+          return rows.stream().map(EbeanAspectV2::toEntityAspect).collect(Collectors.toList());
+        });
+  }
+
   @Override
   public int countUrnRows(@Nonnull OperationContext opContext, @Nonnull String urn) {
     return txnFactory.runInScope(
@@ -1601,13 +1634,29 @@ public class EbeanAspectDao implements AspectDao, AspectMigrationsDao {
     if (args.limit > 0) {
       exp = exp.setMaxRows(args.limit);
     }
-    final int start = args.urnBasedPagination ? 0 : args.start;
-    return exp.orderBy()
-        .asc(EbeanAspectV2.URN_COLUMN)
-        .orderBy()
-        .asc(EbeanAspectV2.ASPECT_COLUMN)
-        .setFirstRow(start)
-        .findStream();
+    final int fetchSize =
+        args.batchSize > 0 ? args.batchSize : RestoreIndicesArgs.DEFAULT_BATCH_SIZE;
+    final int start = (args.urnBasedPagination || args.orderByCreatedOn) ? 0 : args.start;
+    Query<EbeanAspectV2> query = exp.query();
+    if (args.orderByCreatedOn) {
+      query = query.orderBy().asc(EbeanAspectV2.CREATED_ON_COLUMN);
+    }
+    query =
+        query
+            .orderBy()
+            .asc(EbeanAspectV2.URN_COLUMN)
+            .orderBy()
+            .asc(EbeanAspectV2.ASPECT_COLUMN)
+            .setFirstRow(start)
+            .setBufferFetchSizeHint(fetchSize);
+    if (args.queryTimeoutSeconds > 0) {
+      query = query.setTimeout(args.queryTimeoutSeconds);
+    }
+    // The hinted index does not cover the createdOn ordering.
+    if (args.latestVersionIndexHint && !args.orderByCreatedOn) {
+      query = query.setHint(LATEST_VERSION_INDEX_HINT);
+    }
+    return query.findStream();
   }
 
   private ExpressionList<EbeanAspectV2> buildExpressionList(
@@ -1627,7 +1676,7 @@ public class EbeanAspectDao implements AspectDao, AspectMigrationsDao {
     if (args.urn != null) {
       exp = exp.eq(EbeanAspectV2.URN_COLUMN, args.urn);
     }
-    if (args.urnLike != null) {
+    if (args.urnLike != null && !"%".equals(args.urnLike)) {
       exp = exp.like(EbeanAspectV2.URN_COLUMN, args.urnLike);
     }
     // Apply the time-range bounds independently: an unset bound is left at 0, and applying
@@ -1645,7 +1694,40 @@ public class EbeanAspectDao implements AspectDao, AspectMigrationsDao {
               Timestamp.from(Instant.ofEpochMilli(args.lePitEpochMs)));
     }
 
-    if (args.urnBasedPagination) {
+    if (args.orderByCreatedOn) {
+      if (args.lastCreatedOn != null) {
+        // Explicit lower bound gives MySQL and PostgreSQL a direct B-tree range seek on timeIndex.
+        exp = exp.ge(EbeanAspectV2.CREATED_ON_COLUMN, args.lastCreatedOn);
+        if (args.lastUrn != null && !args.lastUrn.isEmpty()) {
+          if (args.lastAspect != null && !args.lastAspect.isEmpty()) {
+            exp =
+                exp.or()
+                    .gt(EbeanAspectV2.CREATED_ON_COLUMN, args.lastCreatedOn)
+                    .and()
+                    .eq(EbeanAspectV2.CREATED_ON_COLUMN, args.lastCreatedOn)
+                    .gt(EbeanAspectV2.URN_COLUMN, args.lastUrn)
+                    .endAnd()
+                    .and()
+                    .eq(EbeanAspectV2.CREATED_ON_COLUMN, args.lastCreatedOn)
+                    .eq(EbeanAspectV2.URN_COLUMN, args.lastUrn)
+                    .gt(EbeanAspectV2.ASPECT_COLUMN, args.lastAspect)
+                    .endAnd()
+                    .endOr();
+          } else {
+            exp =
+                exp.or()
+                    .gt(EbeanAspectV2.CREATED_ON_COLUMN, args.lastCreatedOn)
+                    .and()
+                    .eq(EbeanAspectV2.CREATED_ON_COLUMN, args.lastCreatedOn)
+                    .gt(EbeanAspectV2.URN_COLUMN, args.lastUrn)
+                    .endAnd()
+                    .endOr();
+          }
+        } else {
+          exp = exp.gt(EbeanAspectV2.CREATED_ON_COLUMN, args.lastCreatedOn);
+        }
+      }
+    } else if (args.urnBasedPagination) {
       if (args.lastUrn != null && !args.lastUrn.isEmpty()) {
         exp = exp.where().ge(EbeanAspectV2.URN_COLUMN, args.lastUrn);
 
@@ -1741,7 +1823,12 @@ public class EbeanAspectDao implements AspectDao, AspectMigrationsDao {
       exp = exp.setMaxRows(limit);
     }
 
-    Stream<EbeanAspectV2> stream = exp.orderBy().asc(EbeanAspectV2.CREATED_ON_COLUMN).findStream();
+    final int fetchSize = batchSize > 0 ? batchSize : RestoreIndicesArgs.DEFAULT_BATCH_SIZE;
+    Stream<EbeanAspectV2> stream =
+        exp.orderBy()
+            .asc(EbeanAspectV2.CREATED_ON_COLUMN)
+            .setBufferFetchSizeHint(fetchSize)
+            .findStream();
 
     return PartitionedStream.<EbeanAspectV2>builder().delegateStream(stream).build();
   }
@@ -1912,8 +1999,12 @@ public class EbeanAspectDao implements AspectDao, AspectMigrationsDao {
           incrementOptimisticMetric("optimistic_lock_retry");
         }
         if (exception instanceof DuplicateKeyException) {
+          // Only a single entity can skip the retry: the duplicate means its key already exists.
+          // With
+          // more entities, the rollback also discards keys that nobody else wrote.
           if (!optimisticLocking
               && batch != null
+              && batch.getItems().stream().map(BatchItem::getUrn).distinct().count() == 1
               && batch.getItems().stream()
                   .allMatch(
                       a ->

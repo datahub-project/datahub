@@ -35,7 +35,8 @@ export default function useClickOutside(callback: ClickOutsideCallback, options:
             }
         };
 
-        document.addEventListener('mousedown', handleClickOutside);
-        return () => document.removeEventListener('mousedown', handleClickOutside);
+        // Capture phase, so a click is still seen when its target stops propagation, e.g. React Flow's pane
+        document.addEventListener('mousedown', handleClickOutside, true);
+        return () => document.removeEventListener('mousedown', handleClickOutside, true);
     }, [callback, options]);
 }

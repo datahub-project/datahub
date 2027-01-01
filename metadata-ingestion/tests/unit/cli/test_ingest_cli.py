@@ -1,11 +1,16 @@
 """Tests for ingest_cli module."""
 
-from typing import Any, Dict
+import gc
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 from unittest.mock import MagicMock, patch
 
 import pytest
+from click.testing import CliRunner
 
-from datahub.cli.ingest_cli import _setup_recording
+from datahub.cli.ingest_cli import _raise_gc_threshold, _setup_recording, ingest
+from datahub.configuration.common import GraphQLQueryError, OperationalError
+from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.recording.recorder import IngestionRecorder
 
 
@@ -429,3 +434,107 @@ class TestSetupRecording:
 
         assert recorder.recipe == raw_config
         assert recorder.recipe.get("custom") == "value"
+
+
+@pytest.fixture
+def deploy_graph() -> Iterator[MagicMock]:
+    graph = MagicMock(spec=DataHubGraph)
+    with (
+        patch("datahub.upgrade.upgrade.check_upgrade_post"),
+        patch("datahub.cli.ingest_cli.deploy_source_vars", return_value={}),
+        patch("datahub.cli.ingest_cli.get_default_graph", return_value=graph),
+    ):
+        yield graph
+
+
+def test_deploy_prints_the_graphql_error_message(
+    deploy_graph: MagicMock, graphql_error_with_quote: GraphQLQueryError
+) -> None:
+    deploy_graph.execute_graphql.side_effect = graphql_error_with_quote
+
+    result = CliRunner().invoke(ingest, ["deploy", "-c", "recipe.yml"])
+
+    assert result.exit_code == 1
+    assert result.stderr == "Field 'nope' in type 'Mutation' is undefined\n"
+
+
+def test_deploy_prints_the_whole_error_on_an_http_error(
+    deploy_graph: MagicMock, http_error: OperationalError
+) -> None:
+    deploy_graph.execute_graphql.side_effect = http_error
+
+    result = CliRunner().invoke(ingest, ["deploy", "-c", "recipe.yml"])
+
+    assert result.exit_code == 1
+    assert result.stderr == (
+        "Could not create ingestion source:\n"
+        "('Unable to get metadata from DataHub', {'status': 503})\n"
+    )
+
+
+class TestGcThreshold:
+    @pytest.fixture(autouse=True)
+    def _restore_gc_threshold(self) -> Iterator[None]:
+        original = gc.get_threshold()
+        yield
+        gc.set_threshold(*original)
+
+    @pytest.mark.parametrize(
+        ("env", "gen0", "expected_gen0"),
+        [
+            pytest.param(None, 700, 50_000, id="default"),
+            pytest.param("9000", 700, 9_000, id="configured"),
+            pytest.param("0", 700, 700, id="opted_out"),
+            pytest.param(None, 80_000, 80_000, id="never_lowered"),
+            pytest.param(None, 0, 0, id="collection_already_off"),
+        ],
+    )
+    def test_threshold(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        env: Optional[str],
+        gen0: int,
+        expected_gen0: int,
+    ) -> None:
+        monkeypatch.delenv("DATAHUB_INGESTION_GC_THRESHOLD", raising=False)
+        if env is not None:
+            monkeypatch.setenv("DATAHUB_INGESTION_GC_THRESHOLD", env)
+        gc.set_threshold(gen0, 11, 12)
+
+        _raise_gc_threshold()
+
+        assert gc.get_threshold() == (expected_gen0, 11, 12)
+
+    @pytest.mark.parametrize("value", ["-1", str(2**31)])
+    def test_out_of_range_value_names_the_variable(
+        self, monkeypatch: pytest.MonkeyPatch, value: str
+    ) -> None:
+        monkeypatch.setenv("DATAHUB_INGESTION_GC_THRESHOLD", value)
+
+        with pytest.raises(ValueError, match="DATAHUB_INGESTION_GC_THRESHOLD"):
+            _raise_gc_threshold()
+
+    def test_ingest_run_raises_it_before_creating_the_pipeline(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.delenv("DATAHUB_INGESTION_GC_THRESHOLD", raising=False)
+        gc.set_threshold(700, 10, 10)
+        recipe = tmp_path / "recipe.yml"
+        recipe.write_text(
+            "source: {type: demo-data, config: {}}\nsink: {type: console}\n"
+        )
+        seen: List[Tuple[int, int, int]] = []
+
+        def _create(*_args: object, **_kwargs: object) -> MagicMock:
+            seen.append(gc.get_threshold())
+            pipeline = MagicMock()
+            pipeline.pretty_print_summary.return_value = 0
+            return pipeline
+
+        with patch("datahub.cli.ingest_cli.Pipeline.create", side_effect=_create):
+            result = CliRunner().invoke(
+                ingest, ["run", "-c", str(recipe), "--no-spinner"]
+            )
+
+        assert result.exit_code == 0, result.output
+        assert seen == [(50_000, 10, 10)]

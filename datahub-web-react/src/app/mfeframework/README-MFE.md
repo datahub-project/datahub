@@ -1,6 +1,6 @@
 # Micro-Frontends in DataHub
 
-DataHub now supports hosting micro-frontends (MFEs), which can be easily configured via YAML files. Each MFE must expose a `remoteEntry.js` file using [Module Federation](https://webpack.js.org/concepts/module-federation/).
+DataHub loads micro-frontends from a YAML registry. Remotes can use [webpack Module Federation](https://webpack.js.org/concepts/module-federation/) or [Vite ESM federation](#vite-remotes-and-mount-contract-v1).
 
 > **Note:** Exporting your `<App/>` component is not sufficient.  
 > You must export a `mount` function that accepts a DOM element and renders your app inside it.  
@@ -81,7 +81,8 @@ value that is not a positive number, or is above 2147483647 (the browser timer l
 ignored — it falls back to 10000 ms rather than taking the MFE offline.
 
 Note that `datahub-frontend` reads the config file once at startup and serves it with a 5-minute
-browser cache, so a change here needs a `datahub-frontend` restart to take effect.
+browser cache. The UI reuses a successful registry response for the lifetime of the loaded page.
+After restarting `datahub-frontend` with a changed registry, reload the page once its HTTP cache expires.
 
 ### Build the `datahub-frontend` Binary
 
@@ -175,3 +176,86 @@ volumes:
 ```
 
 Then include the file in the ConfigMap following Kubernetes best practices.
+
+## Vite remotes and mount contract v1
+
+Set `format: esm` and `from: vite` on the YAML entry for a Vite remote. Its
+Path-relative entries resolve from the deployment base, including on trailing-slash routes. The
+remoteEntry can use a same-origin HTTP(S) URL or a path relative to the deployment base.
+To load an ESM remote from another origin, the deployment operator must list its exact HTTPS origin in the
+top-level server-managed MFE YAML and use an absolute HTTPS remoteEntry URL:
+
+```yaml
+trustedEsmOrigins:
+    - https://ui.example.org:8443
+microFrontends:
+    - id: example
+      label: Example
+      path: /example
+      navIcon: Globe
+      flags: { enabled: true, showInNav: true }
+      module: example/mount
+      format: esm
+      from: vite
+      remoteEntry: https://ui.example.org:8443/assets/remoteEntry.js
+```
+
+The scheme, hostname and port must match. Wildcards, credentials, paths, queries and fragments are invalid
+in the allowlist. A malformed list disables external ESM entries. An absent or empty list allows same-origin
+entries only. Legacy webpack entries retain their existing behavior.
+
+Trusting an origin lets its JavaScript run with the host page's privileges. Authorize only origins whose code,
+assets, redirects and release process you control. The remote must serve its entry and imported chunks with CORS
+headers permitting the host origin. Host Content Security Policy must also allow the remote assets.
+
+The remote bundles its own UI dependencies and mounts an independent root.
+Copy the [v1 mount contract](./contract.ts) and its theme type dependencies into
+the remote, adapting the imports to your local paths. For example, a remote that
+keeps its copy in `contract.ts` can expose:
+
+```ts
+import type { Mount } from './contract';
+
+export const mount: Mount = (element, props) => {
+    element.textContent = props.theme.id;
+    const unsubscribe = props.subscribeTheme((theme) => {
+        element.textContent = theme.id;
+    });
+    return () => {
+        unsubscribe();
+        element.textContent = '';
+    };
+};
+```
+
+`PresentationTheme` contains the resolved host theme’s `id`, optional
+`brandSeed`, `colors` and `styles`. The field definitions are in
+[Theme](../../conf/theme/types.ts) and [ColorTheme](../../conf/theme/colorThemes/types.ts).
+Map the tokens you use onto the remote’s own styling. Render from the initial
+theme, then subscribe to live updates, including tenant branding and dark mode.
+Use `navigate(path)` for host links. Navigation pages use `nav.page`. Settings pages also have a route prefix and differ only in which host navigation owns them, so they use `area: settings` (default: app).
+
+Declare placement inside the registry entry. For example, replace the legacy fields:
+
+```yaml
+slot: settings
+path: /settings/example
+navIcon: AppWindow
+flags: { enabled: true, showInNav: true }
+```
+
+with:
+
+```yaml
+flags: { enabled: true }
+placement: { slot: nav.page, area: settings, path: /settings/example, navIcon: AppWindow, showInNav: true }
+```
+
+Keep id, label, remoteEntry and module on the entry. Flat YAML remains accepted. A placement without a slot defaults to nav.page. Only page placements are supported.
+
+During a rolling upgrade, older hosts call `mount(element, {})`. Deploy a remote that checks for `contractVersion === 1` before accessing v1 services and supplies its own defaults for older hosts. The registry’s flat YAML format is independent of the runtime props.
+
+ESM mounts must return a synchronous cleanup function. Legacy webpack mounts may return null or undefined. During cleanup, unsubscribe from theme changes,
+remove listeners and unmount the independent root.
+
+Page remotes can read the initial window location and listen for `datahub:mfe-location` events with pathname, search and hash on host history changes. Remove listeners during cleanup. App routes retain the /mfe prefix; settings pages use a path under /settings. Enabled pages with showInNav appear in their own area.

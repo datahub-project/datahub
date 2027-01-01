@@ -1,11 +1,15 @@
+import json
+from typing import List, Union
 from unittest.mock import Mock
 
 import pytest
 
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.source.dremio.dremio_aspects import (
     DremioAspects,
     SchemaFieldTypeMapper,
 )
+from datahub.ingestion.source.dremio.dremio_entities import DremioGlossaryTerm
 from datahub.ingestion.source.dremio.dremio_models import (
     DremioDatasetColumn,
     DremioDatasetType,
@@ -14,7 +18,9 @@ from datahub.metadata.schema_classes import (
     ArrayTypeClass,
     BooleanTypeClass,
     BytesTypeClass,
+    ChangeTypeClass,
     DateTypeClass,
+    MetadataChangeProposalClass,
     NullTypeClass,
     NumberTypeClass,
     RecordTypeClass,
@@ -229,3 +235,46 @@ def test_schema_field_keeps_native_type_and_nullability():
     assert isinstance(field.type.type, StringTypeClass)
     assert field.nativeDataType == "character varying(255)"
     assert field.nullable is True
+
+
+class TestDremioAspectsGlossaryTerms:
+    """Dremio tags become entity-level glossary terms. They must be patched in
+    scoped to Dremio, so terms from the UI or other sources survive a run."""
+
+    DATASET_URN = "urn:li:dataset:(urn:li:dataPlatform:dremio,space.tbl,PROD)"
+
+    def _glossary_mcps(
+        self, glossary_terms: List[DremioGlossaryTerm]
+    ) -> List[Union[MetadataChangeProposalClass, MetadataChangeProposalWrapper]]:
+        dataset = _make_dataset()
+        dataset.glossary_terms = glossary_terms
+        dataset.columns = []
+        dataset.sql_definition = None
+        return [
+            wu.metadata
+            for wu in _make_aspects().populate_dataset_mcp(self.DATASET_URN, dataset)
+            if isinstance(
+                wu.metadata,
+                (MetadataChangeProposalClass, MetadataChangeProposalWrapper),
+            )
+            and wu.metadata.aspectName == "glossaryTerms"
+        ]
+
+    def test_terms_are_patched_scoped_to_dremio(self) -> None:
+        terms = [DremioGlossaryTerm("finance"), DremioGlossaryTerm("pii")]
+        mcps = self._glossary_mcps(terms)
+
+        assert len(mcps) == 1
+        mcp = mcps[0]
+        assert isinstance(mcp, MetadataChangeProposalClass)
+        assert mcp.changeType == ChangeTypeClass.PATCH
+        assert mcp.aspect is not None
+        *remove_ops, add_op = json.loads(mcp.aspect.value)["patch"]
+        assert add_op["path"] == "/terms/urn:li:dataPlatform:dremio"
+        assert set(add_op["value"]) == {term.urn for term in terms}
+        assert {op["path"] for op in remove_ops} == {
+            f"/terms//{term.urn}" for term in terms
+        }
+
+    def test_no_terms_emits_nothing(self) -> None:
+        assert self._glossary_mcps([]) == []

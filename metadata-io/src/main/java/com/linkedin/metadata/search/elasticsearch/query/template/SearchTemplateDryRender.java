@@ -9,6 +9,9 @@ import javax.annotation.Nonnull;
  * <p>There is no GraphQL, Rest.li, or OpenAPI route for this yet. Template choice has no shared
  * privilege, and the rendered body can contain caller-specific values, so an endpoint has to wait
  * for that privilege rather than grow an API-specific check.
+ *
+ * <p>{@code clauseCount} is the leaf clauses the search would send: the query and, unless it
+ * scrolls, the rescorer it attaches in relevance order.
  */
 public record SearchTemplateDryRender(
     @Nonnull String resolvedUrn,

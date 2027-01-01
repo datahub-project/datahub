@@ -3,6 +3,7 @@ package com.linkedin.metadata.graph;
 import static com.linkedin.metadata.search.utils.QueryUtils.EMPTY_FILTER;
 import static org.testng.Assert.*;
 
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.models.registry.LineageRegistry;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
@@ -345,5 +346,26 @@ public class GraphFiltersTest {
                 p ->
                     p.getValue().getType().equals("DownstreamOf")
                         && p.getValue().getOpposingEntityType().equals("schemaField")));
+  }
+
+  @Test
+  public void testCanonicalEntityTypes() {
+    EntityRegistry entityRegistry =
+        TestOperationContexts.systemContextNoSearchAuthorization().getEntityRegistry();
+
+    assertNull(GraphFilters.canonicalEntityTypes(entityRegistry, null));
+    assertNull(GraphFilters.canonicalEntityTypes(entityRegistry, Set.of()));
+    assertEquals(
+        GraphFilters.canonicalEntityTypes(entityRegistry, Set.of("GLOSSARYNODE", "dataset")),
+        Set.of("glossaryNode", "dataset"));
+
+    IllegalArgumentException e =
+        expectThrows(
+            IllegalArgumentException.class,
+            () ->
+                GraphFilters.canonicalEntityTypes(
+                    entityRegistry, Set.of("dataset", "notAnEntity", "alsoNotAnEntity")));
+    assertTrue(e.getMessage().contains("notAnEntity"));
+    assertTrue(e.getMessage().contains("alsoNotAnEntity"));
   }
 }

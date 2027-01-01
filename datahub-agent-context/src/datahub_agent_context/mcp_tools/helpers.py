@@ -91,16 +91,17 @@ def sanitize_and_truncate_description(text: str, max_length: int) -> str:
 def truncate_descriptions(
     data: dict | list, max_length: int = DESCRIPTION_LENGTH_HARD_LIMIT
 ) -> None:
-    """Recursively truncates values of keys named 'description' in a dictionary in place."""
+    """Recursively truncates, in place, the text of keys named 'description' and of
+    'documentation' entries, which hold description text from other sources."""
     if isinstance(data, dict):
         for key, value in data.items():
-            if key == "description" and isinstance(value, str):
+            if key in ("description", "documentation") and isinstance(value, str):
                 data[key] = sanitize_and_truncate_description(value, max_length)
             elif isinstance(value, (dict, list)):
-                truncate_descriptions(value)
+                truncate_descriptions(value, max_length)
     elif isinstance(data, list):
         for item in data:
-            truncate_descriptions(item)
+            truncate_descriptions(item, max_length)
 
 
 def truncate_query(query: str) -> str:

@@ -11,6 +11,7 @@ import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollec
 import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
 import com.linkedin.metadata.dao.throttle.APIThrottleException;
 import com.linkedin.metadata.entity.validation.ValidationException;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.throttle.ThrottleMechanismType;
 import com.linkedin.metadata.throttle.ThrottleResponseHeaders;
 import com.linkedin.metadata.throttle.ThrottleResponseSource;
@@ -19,6 +20,7 @@ import graphql.parser.InvalidSyntaxException;
 import io.datahubproject.metadata.exception.ActorAccessException;
 import io.datahubproject.openapi.exception.InvalidUrnException;
 import io.datahubproject.openapi.exception.UnauthorizedException;
+import io.datahubproject.openapi.exception.UnprocessableEntityException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -128,6 +130,19 @@ public class GlobalControllerExceptionHandlerTest {
     assertEquals(
         response.getBody().get("error"),
         "Invalid URN: urn:li:dataset:(urn:li:dataPlatform:dbt,calm-pagoda-323403.jaffle_shop.orders,PROD");
+  }
+
+  @Test
+  public void testHandleUnprocessableEntityExceptionReturns422WithSanitizedBody() {
+    UnprocessableEntityException ex =
+        new UnprocessableEntityException(
+            "OpenLineage event could not be converted: java.net.URISyntaxException: bad urn");
+
+    ResponseEntity<Map<String, String>> response =
+        GlobalControllerExceptionHandler.handleUnprocessableEntityException(ex);
+
+    assertEquals(response.getStatusCode(), HttpStatus.UNPROCESSABLE_ENTITY);
+    assertFalse(response.getBody().get("error").contains("java.net"));
   }
 
   @Test
@@ -602,5 +617,37 @@ public class GlobalControllerExceptionHandlerTest {
     Field field = GlobalControllerExceptionHandler.class.getDeclaredField("metricUtils");
     field.setAccessible(true);
     field.set(handler, metricUtils);
+  }
+
+  @Test
+  public void testVersionSnapshotExceptionMapsCodeToHttpStatus() {
+    final Object[][] cases = {
+      {VersionSnapshotException.Code.NOT_FOUND, HttpStatus.NOT_FOUND},
+      {VersionSnapshotException.Code.LABEL_EXISTS, HttpStatus.CONFLICT},
+      {VersionSnapshotException.Code.SNAPSHOT_TOO_LARGE, HttpStatus.valueOf(413)},
+      {VersionSnapshotException.Code.CREATE_LIMIT_REACHED, HttpStatus.SERVICE_UNAVAILABLE},
+      {VersionSnapshotException.Code.INVALID_SNAPSHOT_POLICY, HttpStatus.INTERNAL_SERVER_ERROR},
+      {VersionSnapshotException.Code.FEATURE_DISABLED, HttpStatus.NOT_IMPLEMENTED},
+      {VersionSnapshotException.Code.RESERVED_LABEL, HttpStatus.BAD_REQUEST},
+    };
+    for (Object[] c : cases) {
+      final ResponseEntity<VersionSnapshotErrorResponses.ErrorBody> response =
+          GlobalControllerExceptionHandler.handleVersionSnapshotException(
+              new VersionSnapshotException((VersionSnapshotException.Code) c[0], "refused"));
+
+      assertEquals(response.getStatusCode(), c[1], String.valueOf(c[0]));
+      assertEquals(response.getBody().error(), c[0].toString());
+    }
+  }
+
+  @Test
+  public void testVersionSnapshotLimitReachedAsksClientToRetry() {
+    final ResponseEntity<VersionSnapshotErrorResponses.ErrorBody> response =
+        GlobalControllerExceptionHandler.handleVersionSnapshotException(
+            new VersionSnapshotException(
+                VersionSnapshotException.Code.CREATE_LIMIT_REACHED, "busy"));
+
+    assertEquals(response.getHeaders().getFirst("Retry-After"), "1");
+    assertEquals(response.getBody().retryable(), true);
   }
 }

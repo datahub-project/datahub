@@ -373,6 +373,8 @@ Different BI platforms have different concepts that map to dashboards:
 
 The `dashboardInfo.charts` and `dashboardInfo.datasets` fields are deprecated in favor of `dashboardInfo.chartEdges` and `dashboardInfo.datasetEdges`. The `Edges` versions provide richer relationship metadata including timestamps and actors for when relationships were created or modified.
 
+The Python SDK's `Dashboard` reads both the deprecated field and its `Edges` version, for input datasets and for charts. The first time you change a dashboard's input datasets or charts, it moves the entries in `datasets` or `charts` into `datasetEdges` or `chartEdges` and empties the deprecated field.
+
 ### Container vs Parent
 
 Dashboards serve dual roles:

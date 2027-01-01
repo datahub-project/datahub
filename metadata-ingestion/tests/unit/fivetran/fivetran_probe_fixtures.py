@@ -59,6 +59,7 @@ _TABLE_LINEAGE_ROWS: List[Dict[str, object]] = [
         "destination_table_id": f"{connection_id}_dt",
         "destination_table_name": "orders",
         "destination_schema_name": "sales",
+        "total_table_lineage_rows": 1,
         "created_at": datetime.datetime(2026, 1, 1),
     }
     for connection_id in ("conn_a1", "conn_a2")
@@ -66,10 +67,12 @@ _TABLE_LINEAGE_ROWS: List[Dict[str, object]] = [
 
 _COLUMN_LINEAGE_ROWS: List[Dict[str, object]] = [
     {
+        "connection_id": connection_id,
         "source_table_id": f"{connection_id}_st",
         "destination_table_id": f"{connection_id}_dt",
         "source_column_name": "id",
         "destination_column_name": "id",
+        "total_column_lineage_rows": 1,
     }
     for connection_id in ("conn_a1", "conn_a2")
 ]

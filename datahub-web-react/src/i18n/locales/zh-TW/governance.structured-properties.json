@@ -69,7 +69,7 @@
     "page.title": "結構化屬性",
     "permissionTooltip": "必須具備管理結構化屬性的權限。請洽詢你的 DataHub 管理員。",
     "table.allowedPlatformsColumn": "平台",
-    "table.confirmDeleteText": "你確定要刪除嗎？系統會先軟刪除此屬性，接著永久刪除，並從目前套用此屬性的所有資料資產上移除。此屬性的限定名稱可能仍保留在搜尋索引中，在受影響的索引重建之前，無法用於新的屬性。",
+    "table.confirmDeleteText": "你確定要刪除嗎？刪除後，此結構化屬性將從目前套用的所有資料資產上移除。",
     "table.confirmDeleteTitle": "確認刪除",
     "table.copyUrn": "複製 URN",
     "table.createdByColumn": "建立者",

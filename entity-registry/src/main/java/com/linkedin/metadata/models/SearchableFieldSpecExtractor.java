@@ -10,6 +10,7 @@ import com.linkedin.data.schema.DataSchemaTraverse;
 import com.linkedin.data.schema.MapDataSchema;
 import com.linkedin.data.schema.PathSpec;
 import com.linkedin.data.schema.PrimitiveDataSchema;
+import com.linkedin.data.schema.TyperefDataSchema;
 import com.linkedin.data.schema.annotation.SchemaVisitor;
 import com.linkedin.data.schema.annotation.SchemaVisitorTraversalResult;
 import com.linkedin.data.schema.annotation.TraverserContext;
@@ -37,6 +38,8 @@ public class SearchableFieldSpecExtractor implements SchemaVisitor {
       new ArrayList<>();
 
   private static final String MAP = "map";
+
+  private static final String SCHEMA_FIELD_PATH_TYPEREF = "com.linkedin.dataset.SchemaFieldPath";
 
   public static final Map<String, Object> PRIMARY_URN_SEARCH_PROPERTIES;
 
@@ -178,7 +181,8 @@ public class SearchableFieldSpecExtractor implements SchemaVisitor {
             annotationObj,
             FieldSpecUtils.getSchemaFieldName(path),
             currentSchema.getDereferencedType(),
-            path.toString());
+            path.toString(),
+            isSchemaFieldPath(context));
 
     String schemaPathSpec = context.getSchemaPathSpec().toString();
     if (_searchFieldNamesToPatch.containsKey(annotation.getFieldName())
@@ -231,7 +235,9 @@ public class SearchableFieldSpecExtractor implements SchemaVisitor {
                 annotation.isCopyToOther(),
                 annotation.getV3HasValuesFieldName(),
                 annotation.isV3Lowercase(),
-                annotation.isV3HasValues());
+                annotation.isV3HasValues(),
+                annotation.isV3FieldPath(),
+                annotation.getV3LeafSearchLabel());
       }
     }
     log.debug("Searchable annotation for field: {} : {}", schemaPathSpec, annotation);
@@ -253,6 +259,24 @@ public class SearchableFieldSpecExtractor implements SchemaVisitor {
   @Override
   public SchemaVisitorTraversalResult getSchemaVisitorTraversalResult() {
     return new SchemaVisitorTraversalResult();
+  }
+
+  private static boolean isSchemaFieldPath(final TraverserContext context) {
+    DataSchema fieldType =
+        context.getEnclosingField() != null ? context.getEnclosingField().getType() : null;
+    return isSchemaFieldPathType(fieldType) || isSchemaFieldPathType(context.getCurrentSchema());
+  }
+
+  private static boolean isSchemaFieldPathType(final DataSchema schema) {
+    DataSchema current = schema;
+    while (current instanceof TyperefDataSchema) {
+      TyperefDataSchema typeref = (TyperefDataSchema) current;
+      if (SCHEMA_FIELD_PATH_TYPEREF.equals(typeref.getFullName())) {
+        return true;
+      }
+      current = typeref.getRef();
+    }
+    return false;
   }
 
   private Boolean isValidComplexType(final ComplexDataSchema schema) {

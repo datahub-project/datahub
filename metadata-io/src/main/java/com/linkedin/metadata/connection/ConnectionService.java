@@ -11,6 +11,7 @@ import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.entity.AspectUtils;
+import com.linkedin.metadata.entity.WrittenEntity;
 import com.linkedin.metadata.key.DataHubConnectionKey;
 import com.linkedin.metadata.utils.EntityKeyUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
@@ -36,9 +37,9 @@ public class ConnectionService {
    *
    * <p>This method assumes that authorization has already been verified at the calling layer.
    *
-   * @return the URN of the new connection.
+   * @return the URN of the connection and the aspects this write persisted.
    */
-  public Urn upsertConnection(
+  public WrittenEntity upsertConnection(
       @Nonnull OperationContext opContext,
       @Nullable final String id,
       @Nonnull final Urn platformUrn,
@@ -84,12 +85,13 @@ public class ConnectionService {
       aspectsToIngest.add(
           AspectUtils.buildMetadataChangeProposal(
               connectionUrn, Constants.DATA_PLATFORM_INSTANCE_ASPECT_NAME, platformInstance));
-      _entityClient.batchIngestProposals(opContext, aspectsToIngest, false);
+      return WrittenEntity.of(
+          connectionUrn,
+          _entityClient.batchIngestProposalsReturningWritten(opContext, aspectsToIngest));
     } catch (Exception e) {
       throw new RuntimeException(
           String.format("Failed to upsert Connection with urn %s", connectionUrn), e);
     }
-    return connectionUrn;
   }
 
   @Nullable

@@ -45,6 +45,9 @@ public class UpdateNameResolverTest {
   private static final UpdateNameInput INPUT_FOR_DOMAIN = new UpdateNameInput(NEW_NAME, DOMAIN_URN);
   private static final UpdateNameInput INPUT_FOR_DATA_PRODUCT =
       new UpdateNameInput(NEW_NAME, DATA_PRODUCT_URN);
+  // Required on glossary records, so every stored term or node has them.
+  private static final String DEFINITION = "test definition";
+  private static final String TERM_SOURCE = "INTERNAL";
   private static final CorpuserUrn TEST_ACTOR_URN = new CorpuserUrn("test");
 
   private MetadataChangeProposal setupTests(
@@ -61,10 +64,16 @@ public class UpdateNameResolverTest {
                 eq(Urn.createFromString(TERM_URN)),
                 eq(Constants.GLOSSARY_TERM_INFO_ASPECT_NAME),
                 eq(0L)))
-        .thenReturn(new GlossaryTermInfo().setName(name));
+        .thenReturn(
+            new GlossaryTermInfo()
+                .setName(name)
+                .setDefinition(DEFINITION)
+                .setTermSource(TERM_SOURCE));
 
     GlossaryTermInfo info = new GlossaryTermInfo();
+    info.setTermSource(TERM_SOURCE);
     info.setName(NEW_NAME);
+    info.setDefinition(DEFINITION);
     return MutationUtils.buildMetadataChangeProposalWithUrn(
         Urn.createFromString(TERM_URN), GLOSSARY_TERM_INFO_ASPECT_NAME, info);
   }
@@ -108,10 +117,11 @@ public class UpdateNameResolverTest {
                 eq(Urn.createFromString(NODE_URN)),
                 eq(GLOSSARY_NODE_INFO_ASPECT_NAME),
                 eq(0L)))
-        .thenReturn(new GlossaryNodeInfo().setName(name));
+        .thenReturn(new GlossaryNodeInfo().setName(name).setDefinition(DEFINITION));
 
     GlossaryNodeInfo info = new GlossaryNodeInfo();
     info.setName(NEW_NAME);
+    info.setDefinition(DEFINITION);
     final MetadataChangeProposal proposal =
         MutationUtils.buildMetadataChangeProposalWithUrn(
             Urn.createFromString(NODE_URN), GLOSSARY_NODE_INFO_ASPECT_NAME, info);
@@ -213,6 +223,45 @@ public class UpdateNameResolverTest {
 
     assertTrue(resolver.get(mockEnv).get());
     verifySingleIngestProposal(mockService, 1, proposal);
+  }
+
+  @Test
+  public void testRejectsBlankDataProductName() throws Exception {
+    EntityService<?> mockService = getMockEntityService();
+    Mockito.when(
+            mockService.exists(
+                any(OperationContext.class), eq(Urn.createFromString(DATA_PRODUCT_URN)), eq(true)))
+        .thenReturn(true);
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getArgument("input"))
+        .thenReturn(new UpdateNameInput("   ", DATA_PRODUCT_URN));
+    QueryContext mockContext = getMockAllowContext();
+    Mockito.when(mockContext.getAuthentication()).thenReturn(Mockito.mock(Authentication.class));
+    Mockito.when(mockContext.getActorUrn()).thenReturn(TEST_ACTOR_URN.toString());
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+    // Stored like the success case, so only the blank-name check can stop the write.
+    Mockito.when(
+            mockService.getAspect(
+                any(OperationContext.class),
+                eq(Urn.createFromString(DATA_PRODUCT_URN)),
+                eq(DATA_PRODUCT_PROPERTIES_ASPECT_NAME),
+                eq(0L)))
+        .thenReturn(new DataProductProperties().setName("test data product"));
+    Domains domains = new Domains();
+    domains.setDomains(new UrnArray(Urn.createFromString(DOMAIN_URN)));
+    Mockito.when(
+            mockService.getAspect(
+                any(OperationContext.class),
+                eq(Urn.createFromString(DATA_PRODUCT_URN)),
+                eq(DOMAINS_ASPECT_NAME),
+                eq(0L)))
+        .thenReturn(domains);
+
+    UpdateNameResolver resolver =
+        new UpdateNameResolver(mockService, Mockito.mock(EntityClient.class));
+
+    assertThrows(CompletionException.class, () -> resolver.get(mockEnv).join());
+    verifyNoIngestProposal(mockService);
   }
 
   @Test

@@ -27,3 +27,7 @@ This particularly affects data source fields and definitions, which impacts our 
 Other site roles, like Viewer or Explorer, are insufficient due to these limitations in the current Tableau Metadata API.
 
 :::
+
+#### Upstream Tables
+
+By default (`ingest_tables_external: false`), Tableau records the database tables its data sources read from as lineage upstreams, but does not emit them as datasets. Ingest those tables with the warehouse's own source plugin. Set `ingest_tables_external: true` only when no other source plugin ingests them, such as CSV or Excel files; otherwise Tableau overwrites that plugin's schema and browse paths.

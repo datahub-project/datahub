@@ -10,11 +10,15 @@ import com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesResult;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import io.ebean.Database;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -22,6 +26,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.function.Function;
+import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
@@ -32,6 +37,7 @@ public class SendMAEStep implements UpgradeStep {
 
   private static final int DEFAULT_STARTING_OFFSET = 0;
   private static final int DEFAULT_THREADS = 1;
+  private static final int DEFAULT_QUERY_TIMEOUT_SECONDS = 1800;
   private static final boolean DEFAULT_URN_BASED_PAGINATION = false;
 
   private final Database _server;
@@ -48,11 +54,17 @@ public class SendMAEStep implements UpgradeStep {
 
     @Override
     public RestoreIndicesResult call() {
-      return _entityService
-          .restoreIndices(context.opContext(), args, context.report()::addLine)
-          .stream()
-          .findFirst()
-          .get();
+      RestoreIndicesResult result =
+          _entityService
+              .restoreIndices(context.opContext(), args, context.report()::addLine)
+              .stream()
+              .findFirst()
+              .get();
+      if (result.failed) {
+        throw new IllegalStateException(
+            "Batch failed while restoring indices, see the upgrade job logs.");
+      }
+      return result;
     }
   }
 
@@ -98,9 +110,37 @@ public class SendMAEStep implements UpgradeStep {
     result.numThreads = getThreadCount(context.parsedArgs());
     context.report().addLine(String.format("numThreads is %d", result.numThreads));
     result.batchDelayMs = getBatchDelayMs(context.parsedArgs());
+    result.queryTimeoutSeconds =
+        getInt(
+            context.parsedArgs(),
+            DEFAULT_QUERY_TIMEOUT_SECONDS,
+            RestoreIndices.QUERY_TIMEOUT_SECONDS_ARG_NAME);
+    context
+        .report()
+        .addLine(String.format("queryTimeoutSeconds is %d", result.queryTimeoutSeconds));
     result.start = getStartingOffset(context.parsedArgs());
     result.urnBasedPagination = getUrnBasedPagination(context.parsedArgs());
+    result.orderByCreatedOn = getOrderByCreatedOn(context.parsedArgs());
+    // URN-ordered batches filter on the latest version; hint MySQL to serve them from
+    // idx_version_urn_aspect instead of scanning every version of every aspect between
+    // matches on the primary key. The createdOn path orders by createdOn, so it must
+    // not use the hint.
+    result.latestVersionIndexHint = result.urnBasedPagination && !result.orderByCreatedOn;
     result.createDefaultAspects = getCreateDefaultAspects(context.parsedArgs());
+    if (result.orderByCreatedOn && result.urnBasedPagination) {
+      context
+          .report()
+          .addLine(
+              "Both orderByCreatedOn and urnBasedPagination are enabled; orderByCreatedOn takes precedence.");
+    }
+    if (result.orderByCreatedOn && result.numThreads > 1) {
+      context
+          .report()
+          .addLine(
+              String.format(
+                  "orderByCreatedOn keyset pagination runs sequentially; numThreads=%d will not parallelize batches.",
+                  result.numThreads));
+    }
     if (containsKey(context.parsedArgs(), RestoreIndices.ASPECT_NAME_ARG_NAME)) {
       result.aspectName = context.parsedArgs().get(RestoreIndices.ASPECT_NAME_ARG_NAME).get();
       context.report().addLine(String.format("aspect is %s", result.aspectName));
@@ -142,6 +182,15 @@ public class SendMAEStep implements UpgradeStep {
       result.lastAspect = context.parsedArgs().get(RestoreIndices.LAST_ASPECT_ARG_NAME).get();
       context.report().addLine(String.format("lastAspect is %s", result.lastAspect));
     }
+    if (containsKey(context.parsedArgs(), RestoreIndices.LAST_CREATED_ON_ARG_NAME)) {
+      String rawLastCreatedOn =
+          context.parsedArgs().get(RestoreIndices.LAST_CREATED_ON_ARG_NAME).get();
+      result.lastCreatedOn = parseLastCreatedOn(rawLastCreatedOn);
+      context
+          .report()
+          .addLine(
+              String.format("lastCreatedOn is %s", result.lastCreatedOn.toInstant().toString()));
+    }
     if (containsKey(context.parsedArgs(), RestoreIndices.ASPECT_NAMES_ARG_NAME)) {
       result.aspectNames =
           Arrays.asList(
@@ -160,7 +209,18 @@ public class SendMAEStep implements UpgradeStep {
   public Function<UpgradeContext, UpgradeStepResult> executable() {
     return (context) -> {
       RestoreIndicesResult finalJobResult = new RestoreIndicesResult();
-      RestoreIndicesArgs args = getArgs(context);
+      RestoreIndicesArgs args;
+      try {
+        args = getArgs(context);
+      } catch (IllegalArgumentException e) {
+        context.report().addLine("Invalid argument", e);
+        return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.FAILED);
+      }
+      Optional<String> cursorError = validateKeysetCursor(args);
+      if (cursorError.isPresent()) {
+        context.report().addLine(cursorError.get());
+        return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.FAILED);
+      }
       ThreadPoolExecutor executor =
           (ThreadPoolExecutor) Executors.newFixedThreadPool(args.numThreads);
 
@@ -177,10 +237,83 @@ public class SendMAEStep implements UpgradeStep {
 
       List<Future<RestoreIndicesResult>> futures = new ArrayList<>();
       startTime = System.currentTimeMillis();
-      if (args.urnBasedPagination) {
+      if (args.orderByCreatedOn) {
         RestoreIndicesResult previousResult = null;
-        int rowsProcessed = 1;
-        while (rowsProcessed > 0) {
+        // A batch shorter than the limit is the last one. Querying again would scan the rest of the
+        // table only to find nothing.
+        boolean hasMoreRows = true;
+        while (hasMoreRows) {
+          args = args.clone();
+          if (previousResult != null) {
+            args.lastCreatedOn = previousResult.lastCreatedOn;
+            args.lastUrn = previousResult.lastUrn;
+            args.lastAspect = previousResult.lastAspect;
+          }
+          context
+              .report()
+              .addLine(
+                  String.format(
+                      "Getting next batch ordered by createdOn, starting with %s - %s - %s",
+                      args.lastCreatedOn != null ? args.lastCreatedOn.toInstant().toString() : "",
+                      args.lastUrn,
+                      args.lastAspect));
+          Future<RestoreIndicesResult> future = executor.submit(new KafkaJob(context, args));
+          try {
+            RestoreIndicesResult result = future.get();
+            reportStats(context, finalJobResult, result, rowCount, startTime);
+            int rowsProcessed = result.rowsMigrated + result.ignored;
+            hasMoreRows = rowsProcessed > 0 && rowsProcessed >= args.batchSize;
+            context.report().addLine(String.format("Rows processed this loop %d", rowsProcessed));
+            if (rowsProcessed > 0) {
+              boolean cursorUnchanged =
+                  result.lastCreatedOn == null
+                      || (Objects.equals(result.lastCreatedOn, args.lastCreatedOn)
+                          && Objects.equals(result.lastUrn, args.lastUrn)
+                          && Objects.equals(result.lastAspect, args.lastAspect));
+              if (cursorUnchanged) {
+                context
+                    .report()
+                    .addLine(
+                        String.format(
+                            "orderByCreatedOn cursor failed to advance (lastCreatedOn=%s, lastUrn=%s, lastAspect=%s); aborting.",
+                            result.lastCreatedOn != null
+                                ? result.lastCreatedOn.toInstant().toString()
+                                : "null",
+                            result.lastUrn,
+                            result.lastAspect));
+                executor.shutdown();
+                return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.FAILED);
+              }
+            }
+            previousResult = result;
+          } catch (InterruptedException | ExecutionException e) {
+            if (e.getCause() instanceof NoSuchElementException) {
+              context.report().addLine("End of data.");
+              break;
+            } else {
+              context.report().addLine("Exception while processing batch", e);
+              context
+                  .report()
+                  .addLine(
+                      String.format(
+                          "The failed batch starts after lastCreatedOn=%s, lastUrn=%s, lastAspect=%s. "
+                              + "Resuming from here hits the same batch again until the offending row is fixed or excluded.",
+                          args.lastCreatedOn != null
+                              ? args.lastCreatedOn.toInstant().toString()
+                              : "",
+                          args.lastUrn,
+                          args.lastAspect));
+              executor.shutdown();
+              return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.FAILED);
+            }
+          }
+        }
+      } else if (args.urnBasedPagination) {
+        RestoreIndicesResult previousResult = null;
+        // A batch shorter than the limit is the last one. Querying again would scan the rest of the
+        // table only to find nothing.
+        boolean hasMoreRows = true;
+        while (hasMoreRows) {
           args = args.clone();
           if (previousResult != null) {
             args.lastUrn = previousResult.lastUrn;
@@ -198,7 +331,8 @@ public class SendMAEStep implements UpgradeStep {
             RestoreIndicesResult result = future.get();
             reportStats(context, finalJobResult, result, rowCount, startTime);
             previousResult = result;
-            rowsProcessed = result.rowsMigrated + result.ignored;
+            int rowsProcessed = result.rowsMigrated + result.ignored;
+            hasMoreRows = rowsProcessed > 0 && rowsProcessed >= args.batchSize;
             context.report().addLine(String.format("Rows processed this loop %d", rowsProcessed));
             start += args.batchSize;
           } catch (InterruptedException | ExecutionException e) {
@@ -206,7 +340,8 @@ public class SendMAEStep implements UpgradeStep {
               context.report().addLine("End of data.");
               break;
             } else {
-              context.report().addLine("Exception while processing batch", e);
+              context.report().addLine(describeUrnPaginationFailure(args), e);
+              executor.shutdown();
               return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.FAILED);
             }
           }
@@ -223,6 +358,7 @@ public class SendMAEStep implements UpgradeStep {
           for (RestoreIndicesResult tmpResult : tmpResults) {
             if (tmpResult == null) {
               // return error if there was an error processing a future
+              executor.shutdown();
               return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.FAILED);
             }
             reportStats(context, finalJobResult, tmpResult, rowCount, startTime);
@@ -231,20 +367,52 @@ public class SendMAEStep implements UpgradeStep {
       }
 
       executor.shutdown();
-      if (finalJobResult.rowsMigrated != rowCount) {
+      final int unsentRows = rowCount - finalJobResult.rowsMigrated - finalJobResult.ignored;
+      if (unsentRows != 0) {
         float percentFailed = 0.0f;
         if (rowCount > 0) {
-          percentFailed = (float) (rowCount - finalJobResult.rowsMigrated) * 100 / rowCount;
+          percentFailed = (float) unsentRows * 100 / rowCount;
         }
         context
             .report()
             .addLine(
                 String.format(
                     "Failed to send MAEs for %d rows (%.2f%% of total).",
-                    rowCount - finalJobResult.rowsMigrated, percentFailed));
+                    unsentRows, percentFailed));
       }
       return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.SUCCEEDED);
     };
+  }
+
+  /** For text placed inside single quotes: an embedded quote becomes '\''. */
+  @VisibleForTesting
+  static String shellQuoteBody(@Nullable String value) {
+    return value == null ? "" : value.replace("'", "'\\''");
+  }
+
+  @VisibleForTesting
+  static String describeUrnPaginationFailure(final RestoreIndicesArgs args) {
+    final String timeoutHint =
+        String.format(
+            " The next run repeats the same query: if it timed out, raise %s (currently %d).",
+            RestoreIndices.QUERY_TIMEOUT_SECONDS_ARG_NAME, args.queryTimeoutSeconds);
+    if (args.lastUrn == null || args.lastUrn.isEmpty()) {
+      return "Exception while processing batch. The first batch failed, so there is no cursor to"
+          + " resume from. Rerun with the original args."
+          + timeoutHint;
+    }
+    return String.format(
+        "Exception while processing batch. Rerun with the original args, set only the cursor"
+            + " -a %s=true -a '%s=%s' -a '%s=%s', and drop -a %s (clean would drop the rows"
+            + " already sent). The cursor is the start of the failed batch, so a row that always"
+            + " fails fails again.%s",
+        RestoreIndices.URN_BASED_PAGINATION_ARG_NAME,
+        RestoreIndices.LAST_URN_ARG_NAME,
+        shellQuoteBody(args.lastUrn),
+        RestoreIndices.LAST_ASPECT_ARG_NAME,
+        shellQuoteBody(args.lastAspect),
+        com.linkedin.datahub.upgrade.common.Constants.CLEAN_ARG_NAME,
+        timeoutHint);
   }
 
   private static void reportStats(
@@ -265,8 +433,8 @@ public class SendMAEStep implements UpgradeStep {
 
     long currentTime = System.currentTimeMillis();
     float timeSoFarMinutes = (float) (currentTime - startTime) / 1000 / 60;
-    float percentSent = (float) finalResult.rowsMigrated * 100 / rowCount;
-    float percentIgnored = (float) finalResult.ignored * 100 / rowCount;
+    float percentSent = rowCount > 0 ? (float) finalResult.rowsMigrated * 100 / rowCount : 0f;
+    float percentIgnored = rowCount > 0 ? (float) finalResult.ignored * 100 / rowCount : 0f;
     float estimatedTimeMinutesComplete = -1;
     if (percentSent > 0) {
       estimatedTimeMinutesComplete = timeSoFarMinutes * (100 - percentSent) / percentSent;
@@ -328,6 +496,52 @@ public class SendMAEStep implements UpgradeStep {
           Boolean.parseBoolean(parsedArgs.get(RestoreIndices.URN_BASED_PAGINATION_ARG_NAME).get());
     }
     return urnBasedPagination;
+  }
+
+  private boolean getOrderByCreatedOn(final Map<String, Optional<String>> parsedArgs) {
+    if (containsKey(parsedArgs, RestoreIndices.ORDER_BY_CREATED_ON_ARG_NAME)) {
+      return Boolean.parseBoolean(
+          parsedArgs.get(RestoreIndices.ORDER_BY_CREATED_ON_ARG_NAME).get());
+    }
+    return false;
+  }
+
+  /**
+   * A keyset cursor is either absent or complete. A partial cursor would silently restart the
+   * window or skip rows that tie on the same timestamp.
+   */
+  @VisibleForTesting
+  static Optional<String> validateKeysetCursor(final RestoreIndicesArgs args) {
+    final boolean hasCreatedOn = args.lastCreatedOn != null;
+    final boolean hasUrn = args.lastUrn != null && !args.lastUrn.isEmpty();
+    final boolean hasAspect = args.lastAspect != null && !args.lastAspect.isEmpty();
+    if (!args.orderByCreatedOn) {
+      return hasCreatedOn
+          ? Optional.of(
+              String.format(
+                  "%s requires %s=true.",
+                  RestoreIndices.LAST_CREATED_ON_ARG_NAME,
+                  RestoreIndices.ORDER_BY_CREATED_ON_ARG_NAME))
+          : Optional.empty();
+    }
+    if (hasCreatedOn == hasUrn && hasUrn == hasAspect) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        String.format(
+            "%s requires %s, %s and %s together, or none of them.",
+            RestoreIndices.ORDER_BY_CREATED_ON_ARG_NAME,
+            RestoreIndices.LAST_CREATED_ON_ARG_NAME,
+            RestoreIndices.LAST_URN_ARG_NAME,
+            RestoreIndices.LAST_ASPECT_ARG_NAME));
+  }
+
+  private static Timestamp parseLastCreatedOn(final String raw) {
+    try {
+      return Timestamp.from(Instant.parse(raw));
+    } catch (DateTimeParseException e) {
+      return Timestamp.from(Instant.ofEpochMilli(Long.parseLong(raw)));
+    }
   }
 
   private int getInt(

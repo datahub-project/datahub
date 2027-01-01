@@ -91,7 +91,10 @@ from datahub.metadata.com.linkedin.pegasus2avro.schema import (
 )
 from datahub.metadata.urns import CorpUserUrn
 from datahub.sql_parsing.schema_resolver import SchemaResolver
-from datahub.sql_parsing.schema_resolver_provider import provide_schema_resolver
+from datahub.sql_parsing.schema_resolver_provider import (
+    make_schema_resolver,
+    provide_schema_resolver,
+)
 from datahub.sql_parsing.sql_parsing_aggregator import (
     ObservedQuery,
     SqlParsingAggregator,
@@ -2145,7 +2148,7 @@ HAVING SUM(CurrentPerm) > :size_limit_bytes
                     "Failed to load schema info from DataHub as DataHubGraph is missing.",
                 )
         # Pass graph for lazy on-demand resolution of cross-recipe upstream tables.
-        return SchemaResolver(
+        return make_schema_resolver(
             platform=self.platform,
             platform_instance=self.config.platform_instance,
             env=self.config.env,

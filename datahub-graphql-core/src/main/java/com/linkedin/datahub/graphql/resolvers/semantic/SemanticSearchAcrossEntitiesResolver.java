@@ -80,7 +80,8 @@ public class SemanticSearchAcrossEntitiesResolver
         bindArgument(environment.getArgument("input"), SearchAcrossEntitiesInput.class);
 
     final List<String> entityNames =
-        getSearchEntityNames(context.getOperationContext(), input.getTypes());
+        getSearchEntityNames(
+            context.getOperationContext(), input.getTypes(), input.getEntityTypeNames());
 
     // The query text feeds the embedding provider (kNN), or, when it is an entity URN the semantic
     // template routes to similarity, names the anchor. It never reaches a query_string clause, so
@@ -162,6 +163,7 @@ public class SemanticSearchAcrossEntitiesResolver
                   .query(query)
                   .baseFilter(baseFilter)
                   .callerFilter(finalFilter)
+                  .view(maybeResolvedView)
                   .searchFlags(searchFlags)
                   .sortCriteria(sortCriteria)
                   .start(start)
@@ -214,11 +216,13 @@ public class SemanticSearchAcrossEntitiesResolver
    * semantic search, which passes its one entity type. Callers name each argument through the
    * {@code templateSearch()} builder and run it with {@code search()}. {@code baseFilter} is the
    * caller's filter without its view and {@code callerFilter} the same filter with it, so without a
-   * view they are the same filter. As keyword search does, it adds the document defaults (the
-   * published-document default and placement) to the caller's filter, records whether that filter,
-   * with its view, had a criterion of its own, and keeps the default fields out of the facets. A
-   * query it could not embed is an error naming why, or, when the caller opted in, the keyword
-   * search results across the same entity types for the same request, marked with that reason.
+   * view they are the same filter. A {@code view} that names a search template serves the search
+   * through it unless {@code searchFlags} names one. As keyword search does, it adds the document
+   * defaults (the published-document default and placement) to the caller's filter, records whether
+   * that filter, with its view, had a criterion of its own, and keeps the default fields out of the
+   * facets. A query it could not embed is an error naming why, or, when the caller opted in, the
+   * keyword search results across the same entity types for the same request, marked with that
+   * reason.
    */
   @Builder(
       builderClassName = "TemplateSearch",
@@ -233,6 +237,7 @@ public class SemanticSearchAcrossEntitiesResolver
       final String query,
       @Nullable final Filter baseFilter,
       @Nullable final Filter callerFilter,
+      @Nullable final DataHubViewInfo view,
       @Nullable final SearchFlags searchFlags,
       final List<SortCriterion> sortCriteria,
       final int start,
@@ -250,7 +255,8 @@ public class SemanticSearchAcrossEntitiesResolver
             .withCallerOptionalFilterFields(
                 DefaultEntityFiltersUtil.callerOptionalFilterFields(baseFilter))
             .withCallerFiltered(callerFiltered)
-            .withAnchorFilter(defaults.anchorFilter());
+            .withAnchorFilter(defaults.anchorFilter())
+            .withViewSearchTemplate(SearchUtils.viewSearchTemplate(view));
     final SearchResult result =
         QueryEmbeddingFailures.searchWithKeywordFallback(
             searching,

@@ -84,8 +84,10 @@ public class SsoConfigs {
       try {
         jsonNode = objectMapper.readTree(ssoSettingsJsonStr);
       } catch (Exception e) {
+        // The settings carry the client secret, so neither they nor Jackson's message (which quotes
+        // the input) go into the exception, and it has no cause.
         throw new RuntimeException(
-            String.format("Failed to parse ssoSettingsJsonStr %s into JSON", ssoSettingsJsonStr));
+            "Failed to parse the SSO settings as JSON: " + SsoErrors.describeSafely(e));
       }
       if (jsonNode.has(BASE_URL)) {
         authBaseUrl = jsonNode.get(BASE_URL).asText();

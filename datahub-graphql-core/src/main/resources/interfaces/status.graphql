@@ -21,6 +21,7 @@ extend type DataPlatformInstance implements HasStatus
 extend type DataProcessInstance implements HasStatus
 extend type Dataset implements HasStatus
 extend type ERModelRelationship implements HasStatus
+extend type GenericEntity implements HasStatus
 extend type GlossaryTerm implements HasStatus
 extend type MLFeature implements HasStatus
 extend type MLFeatureTable implements HasStatus

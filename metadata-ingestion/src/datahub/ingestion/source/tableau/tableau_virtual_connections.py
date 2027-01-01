@@ -629,6 +629,7 @@ class VirtualConnectionProcessor:
             )
             dataset_props = DatasetPropertiesClass(
                 name=table_info.get(c.NAME, table_name),
+                qualifiedName="/".join(filter(None, [vc.get(c.NAME), table_name])),
                 description=table_info.get(c.DESCRIPTION),
                 customProperties=self.tableau_source.get_custom_props_from_dict(
                     table_info, [c.LUID]

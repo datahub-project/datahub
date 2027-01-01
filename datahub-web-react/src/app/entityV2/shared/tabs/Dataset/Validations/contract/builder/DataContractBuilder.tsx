@@ -1,4 +1,4 @@
-import { Button, toast } from '@components';
+import { Button, Tooltip, toast } from '@components';
 import isEqual from 'lodash/isEqual';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -16,6 +16,7 @@ import {
     buildUpsertDataContractMutationVariables,
     partitionAssertionsByContractCategory,
 } from '@app/entityV2/shared/tabs/Dataset/Validations/contract/builder/utils';
+import useCanEditDataContract from '@app/entityV2/shared/tabs/Dataset/Validations/contract/useCanEditDataContract';
 import { useGetDatasetAssertionsWithRunEventsQuery } from '@src/graphql/dataset.generated';
 
 import { useUpsertDataContractMutation } from '@graphql/contract.generated';
@@ -74,6 +75,7 @@ type Props = {
 export const DataContractBuilder = ({ entityUrn, initialState, onSubmit, onCancel }: Props) => {
     const { t } = useTranslation('entity.profile.validations');
     const { t: tc } = useTranslation('common.actions');
+    const { canEdit: canEditDataContract, noPermissionMessage } = useCanEditDataContract();
     const isEdit = !!initialState;
     const [builderState, setBuilderState] = useState(initialState || DEFAULT_BUILDER_STATE);
     const [upsertDataContractMutation] = useUpsertDataContractMutation();
@@ -204,9 +206,17 @@ export const DataContractBuilder = ({ entityUrn, initialState, onSubmit, onCance
                     {tc('cancel')}
                 </CancelButton>
                 <div>
-                    <SaveButton disabled={editDisabled} variant="filled" onClick={upsertDataContract}>
-                        {tc('save')}
-                    </SaveButton>
+                    <Tooltip title={noPermissionMessage}>
+                        <span>
+                            <SaveButton
+                                disabled={editDisabled || !canEditDataContract}
+                                variant="filled"
+                                onClick={upsertDataContract}
+                            >
+                                {tc('save')}
+                            </SaveButton>
+                        </span>
+                    </Tooltip>
                 </div>
             </ActionContainer>
         </BuilderContainer>

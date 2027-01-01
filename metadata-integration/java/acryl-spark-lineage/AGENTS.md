@@ -80,9 +80,7 @@ patches/
     │   └── ...
     ├── v1.50.0/                 # Patches for OpenLineage 1.50.0 (historical)
     ├── v1.45.0/                 # Patches for OpenLineage 1.45.0 (historical)
-    ├── v1.38.0/                 # Patches for OpenLineage 1.38.0 (historical)
-    └── v1.33.0/                 # Patches for OpenLineage 1.33.0 (historical)
-        └── ...
+    └── v1.38.0/                 # Patches for OpenLineage 1.38.0 (historical)
 
 # Temporary files (NOT committed, downloaded when patching):
 patches/upstream-<version>/      # Original OpenLineage files
@@ -119,6 +117,9 @@ Tracked via patch files in `patches/datahub-customizations/v1.55.0/`:
    "Shading vs. reflection by class name" below. Upstream's Databricks `kafkashaded.` alias is
    derived from that runtime value, so it is not a single literal either. Guarded by
    `ShadedReflectionClassNameTest` and `KafkaStreamingLineageTest` (`sparkSmoke4Test`)
+5. **`JdbcUrlSanitizer.patch`** (`openlineage-java`): upstream's JDBC fallback left passwords
+   holding `?`, `#`, `;` or `@` in the namespace; ours keeps `host[:port]` or the scheme.
+   Guarded by `JdbcUrlSanitizerTest`
 
 Each guard test above fails when our copy is deleted and upstream's ships instead (checked for
 the 1.55 upgrade). Repeat that check on an upgrade: delete one shadowed file, run `test`,
@@ -265,9 +266,7 @@ the phased plan.
 
 ### Upgrade Process (3-way merge — the reliable path)
 
-The 1.33→1.38→1.45→1.50→1.53→1.55 upgrades showed that the only robust way to move a **patch-tracked**
-vendored file forward is a **3-way merge**: replay upstream's `old→new` delta on top of our
-customized copy. Blindly copying new upstream and replaying the old patch (what
+Use a **3-way merge** to apply upstream changes to each customized file. Blindly copying new upstream and replaying the old patch (what
 `upgrade-openlineage.sh` attempts) breaks whenever upstream changed a patched file — e.g. OL 1.48's
 `DatasetFactory` builder refactor rewrote
 call sites in several patched files. Prefer the steps below; treat `upgrade-openlineage.sh` as an
@@ -360,8 +359,7 @@ optional first pass only.
 ./gradlew :metadata-integration:java:acryl-spark-lineage:sparkSmoke4Test
 ```
 
-The `sparkRealSmokeTest` and `sparkSmoke4Test` tasks are also run by the `spark-smoke-test` CI
-workflow, so an upgrade that passes them locally is what CI will verify.
+The `spark-smoke-test` CI workflow runs both smoke suites.
 
 ### Spark 4.x compatibility (`sparkSmoke4Test`)
 
@@ -371,30 +369,17 @@ relocated under `io.acryl.shaded`, avoiding clashes with Spark 4's own antlr/jac
 `antlr4-runtime` to 4.13.x for Spark 4's `SqlBaseLexer` (the repo otherwise pins 4.9.3) and is
 excluded from dependency locking (its Spark 4 deps are test-only, not part of the shipped artifact).
 
-### Understanding Patch Files
-
-Patch files show exactly what DataHub customized:
-
-```bash
-# View a specific customization for v1.55.0
-cat patches/datahub-customizations/v1.55.0/Vendors.patch
-
-# Example output shows:
-# - Lines removed from upstream (-)
-# - Lines added by DataHub (+)
-# - Context around changes
-```
-
 ### Adding New Customizations
 
-If you need to customize additional files:
+For another upstream file, add it to `FILES` in `scripts/fetch-upstream.sh`,
+`scripts/generate-patches.sh` and `scripts/upgrade-openlineage.sh`. Fetch the original before
+editing the vendored copy. Patch generation skips missing originals.
 
-1. Make your changes to files in `src/main/java/io/openlineage/`
-2. Regenerate patches:
-   ```bash
-   ./scripts/generate-patches.sh <current-version>
-   ```
-3. The script will update `patches/datahub-customizations/` with your new changes
+```bash
+./scripts/fetch-upstream.sh <current-version>
+# Edit the vendored file under src/main/java/io/openlineage/
+./scripts/generate-patches.sh <current-version>
+```
 
 ### Troubleshooting
 
@@ -409,7 +394,7 @@ If you need to customize additional files:
 **Files that are entirely DataHub-specific:**
 
 - Redshift vendor files - Complete custom Redshift support
-- These have `.note` files instead of `.patch` files
+- These have no upstream counterpart, so they have no `.patch` file
 
 **Debugging patches:**
 

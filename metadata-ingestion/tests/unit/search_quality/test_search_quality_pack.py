@@ -170,6 +170,15 @@ def test_longtail_catalog_judgments_cover_the_catalog_scenarios() -> None:
         "exact-dataset-id",
         "corpuser-email-address",
         "corpuser-email-local",
+        "fuzzy-name-one-edit",
+        "fuzzy-name-two-edits",
+        "fuzzy-long-every-word-typo",
+        "fuzzy-long-typo-beside-hits",
+        "fuzzy-id-typo",
+        "fuzzy-delimited-suffix",
+        "fuzzy-delimited-four-words",
+        "fuzzy-delimited-digit-run",
+        "fuzzy-short-acronym",
         "label-tool",
         "label-id",
         "label-text",
@@ -325,7 +334,8 @@ def test_quickstart_search_judgments_are_recorded_not_gated() -> None:
     for item in quickstart:
         assert item["query"] == "sample"
         assert item["surfaces"] == ["keyword"]
-        assert item["containsInTop"] == {"n": 10, "values": urns}
+        assert item["containsInTop"]["values"] == urns
+    assert [item["containsInTop"]["n"] for item in quickstart] == [10, 12]
     assert quickstart[0]["entityTypes"] == ["dataset"]
     assert quickstart[1]["entityTypes"] == []
 

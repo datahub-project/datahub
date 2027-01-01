@@ -84,19 +84,19 @@ class VertexAIConfig(
     # Feature flags to control ingestion scope
     include_models: bool = Field(
         default=True,
-        description="Ingest models and model versions from the registry.",
+        description="Ingest models and model versions from the registry. Pipeline task runs and experiment executions link to model versions only when this is on, with `include_pipelines` or `include_experiments` respectively.",
     )
     include_training_jobs: bool = Field(
         default=True,
-        description="Ingest training jobs and related run events. With include_pipelines on, this also decides whether job records are written for custom jobs that pipeline tasks ran.",
+        description="Ingest training jobs and related run events. With include_pipelines on, this also decides whether job records are written for custom jobs that pipeline tasks ran, and pipeline task runs link to a Vertex AI dataset only when an AutoML training job read in the same ingestion used it.",
     )
     include_experiments: bool = Field(
         default=True,
-        description="Ingest experiments and experiment runs.",
+        description="Ingest experiments and experiment runs. Their executions link to model versions only when `include_models` is on too, and to Vertex AI datasets only when `include_training_jobs` is on.",
     )
     include_pipelines: bool = Field(
         default=True,
-        description="Ingest pipelines and tasks. With this on, a custom job that a pipeline task ran is written as a job record under that task run instead of as a Training Job. This needs the CustomJob listing: `include_training_jobs` on, `CustomJob` allowed, and within `max_training_jobs_per_type`.",
+        description="Ingest pipelines and tasks. With this on, a custom job that a pipeline task ran is written as a job record under that task run instead of as a Training Job. This needs the CustomJob listing: `include_training_jobs` on, `CustomJob` allowed, and within `max_training_jobs_per_type`. Task-run links to model versions also need `include_models`, and links to Vertex AI datasets need `include_training_jobs`.",
     )
     include_evaluations: bool = Field(
         default=True,
@@ -138,8 +138,9 @@ class VertexAIConfig(
     max_training_jobs_per_type: Optional[int] = Field(
         default=IngestionLimits.DEFAULT_MAX_TRAINING_JOBS_PER_TYPE,
         le=IngestionLimits.ABSOLUTE_MAX_TRAINING_JOBS_PER_TYPE,
-        description=f"Maximum training jobs per type (CustomJob, AutoML, etc.). Jobs are ordered by update_time "
-        f"descending (most recently updated first). Default: {IngestionLimits.DEFAULT_MAX_TRAINING_JOBS_PER_TYPE}, "
+        description=f"Maximum training jobs per type (CustomJob, AutoML, etc.). Jobs are read in the order Vertex AI "
+        f"returns them, because the connector requests no order, and the limit keeps the first ones of each type. "
+        f"Default: {IngestionLimits.DEFAULT_MAX_TRAINING_JOBS_PER_TYPE}, "
         f"Max: {IngestionLimits.ABSOLUTE_MAX_TRAINING_JOBS_PER_TYPE}. Set to None for unlimited (not recommended). "
         "Custom jobs that pipeline tasks ran count toward this limit, although with include_pipelines on they are written as job records, not Training Jobs.",
     )
@@ -171,14 +172,19 @@ class VertexAIConfig(
     rate_limit: bool = Field(
         default=False,
         description="Slow down ingestion to avoid hitting Vertex AI API quota limits. "
-        "Enable if you see '429 Quota Exceeded' errors during ingestion.",
+        "Enable if you see '429 Quota Exceeded' errors during ingestion, or the report lists quota waits. "
+        "When on, one budget of `requests_per_min` covers every Vertex AI request and "
+        "retry attempt across all projects and regions of the run. "
+        "When off, requests are not limited.",
     )
     requests_per_min: int = Field(
         default=600,
-        description="Max API requests per minute when rate_limit is enabled. "
-        "600 is Google's quota ceiling for resource management requests per project per region "
-        "(see https://cloud.google.com/vertex-ai/docs/quotas). Lower this only if you share "
-        "quota with other workloads running in the same project and region.",
+        description="Max Vertex AI API requests per minute when `rate_limit` is enabled. "
+        "This one budget covers every request and every retry attempt across all projects "
+        "and regions of the run, not each project or region on its own. "
+        "600 is Google's quota for resource management requests per project, per region "
+        "(see https://cloud.google.com/vertex-ai/docs/quotas). Lower this if other "
+        "workloads share that quota.",
     )
     # Optional multi-project / filter support
     project_ids: List[str] = Field(

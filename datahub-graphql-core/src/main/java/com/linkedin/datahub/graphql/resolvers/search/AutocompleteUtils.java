@@ -8,6 +8,8 @@ import com.linkedin.datahub.graphql.generated.AutoCompleteResultForEntity;
 import com.linkedin.datahub.graphql.generated.AutoCompleteResults;
 import com.linkedin.datahub.graphql.resolvers.ResolverUtils;
 import com.linkedin.datahub.graphql.types.SearchableEntityType;
+import com.linkedin.datahub.graphql.types.entitytype.EntityTypeMapper;
+import com.linkedin.datahub.graphql.types.generic.GenericEntityType;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.utils.elasticsearch.FilterUtils;
 import com.linkedin.view.DataHubViewInfo;
@@ -62,7 +64,8 @@ public class AutocompleteUtils {
                             return new AutoCompleteResultForEntity(
                                 entity.type(),
                                 searchResult.getSuggestions(),
-                                searchResult.getEntities());
+                                searchResult.getEntities(),
+                                entityName(entity));
                           } catch (Exception e) {
                             _logger.error(
                                 "Failed to execute autocomplete all: "
@@ -74,7 +77,10 @@ public class AutocompleteUtils {
                                         input.getLimit()),
                                 e);
                             return new AutoCompleteResultForEntity(
-                                entity.type(), Collections.emptyList(), Collections.emptyList());
+                                entity.type(),
+                                Collections.emptyList(),
+                                Collections.emptyList(),
+                                entityName(entity));
                           }
                         },
                         AutocompleteUtils.class.getSimpleName(),
@@ -96,5 +102,12 @@ public class AutocompleteUtils {
               result.setSuggestions(suggestions);
               return result;
             });
+  }
+
+  /** Every plugin-defined type reports OTHER, so the registry name identifies the group. */
+  private static String entityName(final SearchableEntityType<?, ?> entity) {
+    return entity instanceof GenericEntityType.Named named
+        ? named.getEntityName()
+        : EntityTypeMapper.getName(entity.type());
   }
 }

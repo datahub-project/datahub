@@ -12,6 +12,7 @@ from datahub.metadata.urns import CorpUserUrn
 from datahub.sdk.document import Document
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
+from loguru import logger
 
 from datahub_core_mcp_tools import document_edit_policy
 from datahub_core_mcp_tools.graphql_helpers import with_datahub_client
@@ -377,6 +378,30 @@ def test_a_locked_field_is_refused_before_approval_and_by_the_tool(
 
     assert refusal is not None and allowed is None
     assert catalog.writes == []
+
+
+def test_a_failed_pre_approval_fetch_logs_the_urn_on_one_line(
+    catalog: Catalog,
+) -> None:
+    catalog.client.entities.get.side_effect = RuntimeError("GMS down")
+    forged = f"{DOC}\nERROR forged line"
+    messages: list[str] = []
+    handler = logger.add(
+        lambda m: messages.append(m.record["message"]), level="WARNING"
+    )
+    validator = vars(update_document)["_tool_validator"]
+    try:
+        with patch.object(
+            document_edit_policy, "_load_policy", return_value=MagicMock()
+        ):
+            refusal = validator({"urn": forged, "command": "append_content"})
+    finally:
+        logger.remove(handler)
+
+    assert refusal is None
+    [message] = messages
+    assert DOC in message
+    assert "\n" not in message
 
 
 async def test_registered_with_save_document_behind_one_gate(

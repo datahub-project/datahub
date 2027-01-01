@@ -5,6 +5,7 @@ import io.ebean.DatabaseFactory;
 import io.ebean.config.DatabaseConfig;
 import io.ebean.datasource.DataSourceConfig;
 import java.time.Duration;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import javax.annotation.Nonnull;
@@ -55,6 +56,14 @@ public final class MysqlTestUtils {
   @Nonnull
   public static Database createEbeanPrimaryDatabase(
       @Nonnull MySQLContainer<?> container, @Nonnull String serverName) {
+    return createEbeanPrimaryDatabase(container, serverName, Map.of());
+  }
+
+  @Nonnull
+  public static Database createEbeanPrimaryDatabase(
+      @Nonnull MySQLContainer<?> container,
+      @Nonnull String serverName,
+      @Nonnull Map<String, String> driverProperties) {
     DataSourceConfig dsc = new DataSourceConfig();
     dsc.setUrl(
         container.getJdbcUrl()
@@ -62,6 +71,7 @@ public final class MysqlTestUtils {
     dsc.setUsername(container.getUsername());
     dsc.setPassword(container.getPassword());
     dsc.setDriver("com.mysql.cj.jdbc.Driver");
+    driverProperties.forEach(dsc::addProperty);
 
     DatabaseConfig cfg = new DatabaseConfig();
     cfg.setName(serverName);

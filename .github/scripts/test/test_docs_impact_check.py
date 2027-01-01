@@ -89,6 +89,11 @@ def test_env_rule_flags_new_undocumented_vars() -> None:
     assert _outcome(_pr(), files) == "docs_needed"
 
 
+def test_env_rule_covers_env_folder() -> None:
+    files = [_f("env/docker/gms.env", "+NEW_FEATURE_ENABLED=false\n")]
+    assert new_undocumented_env_vars(files, NO_DOCS) == ["NEW_FEATURE_ENABLED"]
+
+
 def test_env_rule_accepts_docs_in_same_pr_and_renames() -> None:
     added = _f(APP_YAML, "+  enabled: ${NEW_FEATURE_ENABLED:false}\n")
     doc = _f("docs/deploy/environment-vars.md", "+| `NEW_FEATURE_ENABLED` | false | ... |\n")

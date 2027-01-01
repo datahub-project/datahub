@@ -1,13 +1,14 @@
 package com.linkedin.metadata.ingestion.validation;
 
 import static com.linkedin.metadata.Constants.EXECUTION_REQUEST_INPUT_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.INGESTION_SOURCE_ENTITY_NAME;
 
 import com.datahub.authorization.AuthUtil;
 import com.datahub.authorization.AuthorizationSession;
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.execution.ExecutionRequestInput;
-import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
@@ -16,10 +17,10 @@ import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.metadata.authorization.ApiOperation;
-import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
+import com.linkedin.metadata.authorization.PoliciesConfig;
 import java.util.Collection;
 import java.util.List;
-import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -33,6 +34,9 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @Accessors(chain = true)
 public class ExecuteIngestionAuthValidator extends AspectPayloadValidator {
+  private static final Set<String> RECIPE_TASK_NAMES =
+      Set.of("RUN_INGEST", "TEST_CONNECTION", "PROBE_SOURCE");
+
   @Nonnull private AspectPluginConfig config;
 
   @Override
@@ -49,42 +53,19 @@ public class ExecuteIngestionAuthValidator extends AspectPayloadValidator {
       return Stream.empty();
     }
 
-    AspectRetriever aspectRetriever = retrieverContext.getAspectRetriever();
-    Map<Urn, ExecutionRequestInput> stored =
-        PatchItemImpl.readStoredForPatches(
-            operationContext,
-            aspectRetriever,
-            mcpItems,
-            EXECUTION_REQUEST_INPUT_ASPECT_NAME,
-            ExecutionRequestInput.class);
     for (BatchItem item : mcpItems) {
-      final ExecutionRequestInput executionRequestInput;
-      try {
-        executionRequestInput =
-            PatchItemImpl.resolveProposedAspect(
-                item, stored.get(item.getUrn()), aspectRetriever, ExecutionRequestInput.class);
-      } catch (RuntimeException e) {
-        // executionRequestInput has no patch template; a PATCH that cannot be applied fails the
-        // write too.
-        exceptions.addAuthException(
-            item, "Unable to resolve executionRequestInput PATCH for authorization");
+      if (ChangeType.PATCH.equals(item.getChangeType())) {
+        // This aspect must be written whole.
+        if (!operationContext.isSystemAuth()) {
+          exceptions.addException(
+              item,
+              "PATCH is not supported for "
+                  + EXECUTION_REQUEST_INPUT_ASPECT_NAME
+                  + "; write the full aspect");
+        }
         continue;
       }
-      // hasSource guards the dereference only. source is required by the PDL and
-      // ChangeItemImpl.build validates the patched record, so a sourceless patch is already
-      // rejected above as unresolvable; this keeps an auth validator from throwing if that ever
-      // stops holding.
-      final Urn ingestionSourceUrn =
-          executionRequestInput != null && executionRequestInput.hasSource()
-              ? executionRequestInput.getSource().getIngestionSource()
-              : null;
-
-      // validate explicitly only for ingestion sources - if you have permission to execute it
-      if (ingestionSourceUrn != null
-          && !AuthUtil.isAuthorizedEntityUrns(
-              session, ApiOperation.EXECUTE, List.of(ingestionSourceUrn))) {
-        exceptions.addAuthException(item, "Doesn't have permissions to execute this Ingestion");
-      }
+      authorizeInput(session, item, item.getAspect(ExecutionRequestInput.class), exceptions);
     }
 
     return exceptions.streamAllExceptions();
@@ -104,5 +85,56 @@ public class ExecuteIngestionAuthValidator extends AspectPayloadValidator {
       @Nonnull Collection<ChangeMCP> changeMCPs,
       @Nonnull RetrieverContext retrieverContext) {
     return Stream.empty();
+  }
+
+  /** Repeats the authorization check on the complete aspect about to be written. */
+  @Override
+  protected Stream<AspectValidationException> validatePreCommitAspectsWithAuth(
+      @Nonnull OperationFingerprint operationContext,
+      @Nonnull Collection<ChangeMCP> changeMCPs,
+      @Nonnull RetrieverContext retrieverContext,
+      @Nullable AuthorizationSession session) {
+    if (session == null) {
+      return Stream.empty();
+    }
+
+    ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    for (ChangeMCP item : changeMCPs) {
+      authorizeInput(session, item, item.getAspect(ExecutionRequestInput.class), exceptions);
+    }
+    return exceptions.streamAllExceptions();
+  }
+
+  private static void authorizeInput(
+      @Nonnull AuthorizationSession session,
+      @Nonnull BatchItem item,
+      @Nullable ExecutionRequestInput executionRequestInput,
+      @Nonnull ValidationExceptionCollection exceptions) {
+    // source is required by the PDL; hasSource only keeps an auth validator from throwing on a
+    // record that was not validated.
+    final Urn ingestionSourceUrn =
+        executionRequestInput != null && executionRequestInput.hasSource()
+            ? executionRequestInput.getSource().getIngestionSource()
+            : null;
+
+    if (ingestionSourceUrn != null) {
+      if (!INGESTION_SOURCE_ENTITY_NAME.equals(ingestionSourceUrn.getEntityType())) {
+        exceptions.addAuthException(item, "Ingestion source must be a dataHubIngestionSource URN");
+        return;
+      }
+      if (!AuthUtil.isAuthorizedEntityUrns(
+          session, ApiOperation.EXECUTE, List.of(ingestionSourceUrn))) {
+        exceptions.addAuthException(item, "Doesn't have permissions to execute this Ingestion");
+      }
+      return;
+    }
+
+    if (executionRequestInput != null
+        && executionRequestInput.hasTask()
+        && RECIPE_TASK_NAMES.contains(executionRequestInput.getTask())
+        && !AuthUtil.isAuthorized(session, PoliciesConfig.MANAGE_INGESTION_PRIVILEGE)) {
+      exceptions.addAuthException(
+          item, "Doesn't have permissions to run ingestion without an Ingestion source");
+    }
   }
 }

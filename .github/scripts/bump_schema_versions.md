@@ -146,6 +146,8 @@ A change is treated as backward-compatible when **all** of the following hold (a
 
 Anything else — removing or renaming a field, changing a field's type, flipping optional↔required, adding a non-optional field, removing an enum symbol, changing/adding/removing a reindex-relevant annotation on an existing field, or any construct the conservative parser cannot model (e.g. `typeref`) — is treated as a real change and bumps normally. The detector **fails closed**: any parse ambiguity resolves toward bumping, because a missed bump (and its skipped migration) is far more dangerous than an unnecessary one.
 
+**Bump by hand for a field derived from, or kept in sync with, other fields** (like `domainAssociations` in `Domains`). The tool treats such a field as additive, but after a rollback an older version keeps the stored fields it doesn't define when it writes an aspect at the same `schemaVersion`. It would keep the stale copy while it changes the field's source. A bump makes the older version drop the field instead.
+
 #### Reindex-relevant annotations
 
 `schemaVersion` also has to catch changes that don't alter a field's serialized shape at all but do

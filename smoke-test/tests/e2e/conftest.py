@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import tempfile
 from typing import List, Optional, Set
 
 import pytest
@@ -141,6 +142,18 @@ def verify_admin_corpuser_info_unchanged(
         admin_corpuser_info_baseline,
         context=request.node.nodeid,
     )
+
+
+def ingest_generated_data(auth_session, graph_client, build_data, test_name: str):
+    fd, filename = tempfile.mkstemp(suffix=".json")
+    os.close(fd)
+    try:
+        build_data(filename)
+        yield from _ingest_cleanup_data_impl(
+            auth_session, graph_client, filename, test_name
+        )
+    finally:
+        os.remove(filename)
 
 
 def _ingest_cleanup_data_impl(

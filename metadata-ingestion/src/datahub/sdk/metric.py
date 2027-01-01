@@ -509,9 +509,11 @@ class Metric(
         # Why a patch, and why an empty one:
         #
         # The UI lists a model's top-level metrics, and the metrics sidebar
-        # its roots, by searching hasParentMetric=false. That field is indexed
-        # from metricRelationships, so on some search index versions a metric
-        # without the aspect is never found as top-level.
+        # its roots, by searching for metrics with no parent. Older servers
+        # search hasParentMetric=false. That field is indexed from
+        # metricRelationships, so there a metric without the aspect is never
+        # found as top-level. Newer servers match NOT hasParentMetric=true,
+        # which finds it either way.
         #
         # Writing a default MetricRelationships whenever the caller set none of
         # derived_from, parent_metric or related_metrics would fix that, but an

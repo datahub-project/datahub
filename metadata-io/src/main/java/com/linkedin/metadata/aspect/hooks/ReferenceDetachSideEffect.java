@@ -18,12 +18,10 @@ import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
-import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.elasticsearch.FilterUtils;
 import com.linkedin.metadata.utils.metrics.CascadeOperationContext;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.metadata.utils.retry.ExponentialBackoffRetry;
-import com.linkedin.mxe.SystemMetadata;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -140,8 +138,10 @@ public abstract class ReferenceDetachSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
 
+    // The scan sees every version, so it must leave out version snapshots itself.
     Filter filter =
-        FilterUtils.createValuesFilter(searchFieldName(), List.of(deletedUrn.toString()));
+        FilterUtils.excludeVersionSnapshots(
+            FilterUtils.createValuesFilter(searchFieldName(), List.of(deletedUrn.toString())));
     List<MCPItem> patches = new ArrayList<>();
     try (CascadeOperationContext cascade =
         CascadeOperationContext.begin(
@@ -303,18 +303,21 @@ public abstract class ReferenceDetachSideEffect extends MCPSideEffect {
       return null;
     }
 
-    return PatchItemImpl.builder()
-        .urn(entityUrn)
-        .entitySpec(entitySpec)
-        .aspectName(referencingAspectName())
-        .aspectSpec(entitySpec.getAspectSpec(referencingAspectName()))
-        .patch(removalPatch(deletedUrn))
-        .auditStamp(source.getAuditStamp())
-        .systemMetadata(
-            source.getSystemMetadata() == null
-                ? null
-                : GenericRecordUtils.copy(source.getSystemMetadata(), SystemMetadata.class))
-        .build(retrieverContext.getAspectRetriever().getEntityRegistry());
+    // Default system metadata, not the source's: in CDC mode a DELETE MCL carries the deleted row's
+    // system metadata, whose run id would make this write to a surviving entity part of the run
+    // being rolled back. If-Entity-Exists stops the patch re-creating an entity that the same
+    // rollback hard-deleted before the patch was applied.
+    PatchItemImpl patchItem =
+        PatchItemImpl.builder()
+            .urn(entityUrn)
+            .entitySpec(entitySpec)
+            .aspectName(referencingAspectName())
+            .aspectSpec(entitySpec.getAspectSpec(referencingAspectName()))
+            .patch(removalPatch(deletedUrn))
+            .auditStamp(source.getAuditStamp())
+            .build(retrieverContext.getAspectRetriever().getEntityRegistry());
+    return PatchItemImpl.withIfEntityExists(
+        patchItem, retrieverContext.getAspectRetriever().getEntityRegistry());
   }
 
   /** Escapes {@code urn} for use as one JSON Pointer path segment. */

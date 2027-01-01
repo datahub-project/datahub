@@ -552,6 +552,13 @@ describe('documentUtils', () => {
             expect(isAllowedRelatedAssetUrn('urn:li:tag:myTag')).toBe(true);
         });
 
+        it('should return true for metrics and semantic models', () => {
+            const metricUrn = 'urn:li:metric:(urn:li:dataPlatform:dbt,analytics.model,revenue)';
+            const semanticModelUrn = 'urn:li:semanticModel:(urn:li:dataPlatform:dbt,analytics.orders_model,my_model)';
+            expect(isAllowedRelatedAssetUrn(metricUrn)).toBe(true);
+            expect(isAllowedRelatedAssetUrn(semanticModelUrn)).toBe(true);
+        });
+
         it('should return false for entity types not in the allow list', () => {
             expect(isAllowedRelatedAssetUrn('urn:li:corpuser:john')).toBe(false);
             expect(isAllowedRelatedAssetUrn('urn:li:corpgroup:engineering')).toBe(false);

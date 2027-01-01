@@ -4,6 +4,7 @@ import time
 import pytest
 
 from tests.e2e.knowledge.document_helpers import (
+    create_hierarchy_guide,
     execute_graphql,
     unique_id,
     wait_for_search_documents,
@@ -409,37 +410,8 @@ class TestDocumentCrudAndMutations:
         child_id = unique_id("smoke-doc-child")
 
         # Create parent document
-        create_mutation = """
-            mutation CreateKA($input: CreateDocumentInput!) {
-              createDocument(input: $input)
-            }
-        """
-        parent_vars = {
-            "input": {
-                "id": parent_id,
-                "subType": "guide",
-                "title": f"Parent {parent_id}",
-                "contents": {"text": "Parent content"},
-            }
-        }
-        parent_res = execute_graphql(
-            auth_session, create_mutation, parent_vars, no_sync_wait=True
-        )
-        parent_urn = parent_res["data"]["createDocument"]
-
-        # Create child document
-        child_vars = {
-            "input": {
-                "id": child_id,
-                "subType": "guide",
-                "title": f"Child {child_id}",
-                "contents": {"text": "Child content"},
-            }
-        }
-        child_res = execute_graphql(
-            auth_session, create_mutation, child_vars, no_sync_wait=True
-        )
-        child_urn = child_res["data"]["createDocument"]
+        parent_urn = create_hierarchy_guide(auth_session, parent_id, "Parent")
+        child_urn = create_hierarchy_guide(auth_session, child_id, "Child")
 
         # Move child to parent
         move_mutation = """

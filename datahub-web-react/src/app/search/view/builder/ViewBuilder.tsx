@@ -2,6 +2,7 @@ import { useApolloClient } from '@apollo/client';
 import { message } from 'antd';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
+import styled from 'styled-components';
 
 import analytics, { EventType } from '@app/analytics';
 import { useUserContext } from '@app/context/useUserContext';
@@ -14,6 +15,18 @@ import { DEFAULT_LIST_VIEWS_PAGE_SIZE, convertStateToUpdateInput } from '@app/se
 
 import { useCreateViewMutation, useUpdateViewMutation } from '@graphql/view.generated';
 import { DataHubView } from '@types';
+
+/**
+ * The builder is often rendered from inside the search bar's antd Select / AutoComplete. The modal is portaled,
+ * but React still bubbles its events through the component tree, and rc-select's Selector calls preventDefault on
+ * any mousedown outside its own input, which stops the modal's inputs from ever receiving focus. Keep mouse and
+ * key events from leaving the builder.
+ */
+const EventBoundary = styled.div`
+    display: contents;
+`;
+
+const stopPropagation = (e: React.SyntheticEvent) => e.stopPropagation();
 
 type Props = {
     mode: ViewBuilderMode;
@@ -126,12 +139,14 @@ export const ViewBuilder = ({ mode, urn, initialState, onSubmit, onCancel }: Pro
     };
 
     return (
-        <ViewBuilderModal
-            mode={mode}
-            urn={urn || undefined}
-            initialState={initialState}
-            onSubmit={upsertView}
-            onCancel={onCancel}
-        />
+        <EventBoundary onMouseDown={stopPropagation} onKeyDown={stopPropagation}>
+            <ViewBuilderModal
+                mode={mode}
+                urn={urn || undefined}
+                initialState={initialState}
+                onSubmit={upsertView}
+                onCancel={onCancel}
+            />
+        </EventBoundary>
     );
 };

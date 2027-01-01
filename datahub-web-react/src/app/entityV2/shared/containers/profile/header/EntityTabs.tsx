@@ -35,23 +35,29 @@ export const EntityTabs = <T,>({ tabs, selectedTab }: Props) => {
         }
     }, [loading, enabledTabs, selectedTab, routeToTab]);
 
-    const finalTabs: Tab[] = tabs.map((t) => ({
-        key: t.path,
-        name: t.name,
-        component: (
-            <TabContent>
-                <t.component
-                    properties={t.properties}
-                    contextType={TabContextType.PROFILE}
-                    renderType={TabRenderType.DEFAULT}
-                />
-            </TabContent>
-        ),
-        disabled: !t.display?.enabled(entityData, baseEntity),
-        errorResetKey: urn,
-        dataTestId: `${t.path}-entity-tab-header`,
-        count: t.getCount?.(entityData, baseEntity, loading),
-    }));
+    const finalTabs: Tab[] = tabs.map((t) => {
+        const badge = t.getCountWithTooltip
+            ? t.getCountWithTooltip(entityData, baseEntity, loading)
+            : { count: t.getCount?.(entityData, baseEntity, loading) };
+        return {
+            key: t.path,
+            name: t.name,
+            component: (
+                <TabContent>
+                    <t.component
+                        properties={t.properties}
+                        contextType={TabContextType.PROFILE}
+                        renderType={TabRenderType.DEFAULT}
+                    />
+                </TabContent>
+            ),
+            disabled: !t.display?.enabled(entityData, baseEntity),
+            errorResetKey: urn,
+            dataTestId: `${t.path}-entity-tab-header`,
+            count: badge.count,
+            tooltip: badge.tooltip,
+        };
+    });
 
     return (
         <Tabs

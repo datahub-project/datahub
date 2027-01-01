@@ -1541,6 +1541,7 @@ class OracleSourceReport(SQLSourceReport):
     SourceCapability.PROBE,
     "Check what a recipe would ingest before running it, with `datahub recipe probe`",
 )
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class OracleSource(SQLAlchemySource):
     """
     This plugin extracts the following:
@@ -2303,6 +2304,7 @@ class OracleSource(SQLAlchemySource):
             # Create dataset properties
             dataset_properties = models.DatasetPropertiesClass(
                 name=mview,
+                qualifiedName=dataset_name,
                 description=description,
                 customProperties=properties,
             )

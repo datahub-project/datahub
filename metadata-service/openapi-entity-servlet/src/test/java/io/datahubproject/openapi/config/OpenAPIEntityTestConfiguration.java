@@ -88,7 +88,9 @@ public class OpenAPIEntityTestConfiguration {
                 .getClassLoader()
                 .getResourceAsStream("entity-registry.yml"));
     MergedEntityRegistry entityRegistry =
-        new MergedEntityRegistry(SnapshotEntityRegistry.getInstance()).apply(standard);
+        new MergedEntityRegistry(SnapshotEntityRegistry.getInstance())
+            .apply(standard)
+            .sealCoreEntities();
     custom.withBaseRegistry(entityRegistry).start(true);
 
     return entityRegistry;

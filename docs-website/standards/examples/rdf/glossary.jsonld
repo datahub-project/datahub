@@ -1,0 +1,44 @@
+{
+  "@context": {
+    "@vocab": "http://www.w3.org/2004/02/skos/core#",
+    "@language": "en",
+    "ex": "https://example.org/glossary/",
+    "inScheme": {
+      "@type": "@id"
+    },
+    "broader": {
+      "@type": "@id"
+    }
+  },
+  "@graph": [
+    {
+      "@id": "ex:BusinessGlossary",
+      "@type": "ConceptScheme"
+    },
+    {
+      "@id": "ex:Customer",
+      "@type": "Concept",
+      "inScheme": "ex:BusinessGlossary",
+      "prefLabel": "Customer",
+      "altLabel": "Buyer",
+      "definition": "A person or organization that purchases goods or services."
+    },
+    {
+      "@id": "ex:Order",
+      "@type": "Concept",
+      "inScheme": "ex:BusinessGlossary",
+      "prefLabel": "Order",
+      "altLabel": "Purchase order",
+      "definition": "A request to purchase goods or services."
+    },
+    {
+      "@id": "ex:CompletedOrder",
+      "@type": "Concept",
+      "inScheme": "ex:BusinessGlossary",
+      "prefLabel": "Completed order",
+      "altLabel": "Fulfilled order",
+      "definition": "An order for which all goods or services have been delivered.",
+      "broader": "ex:Order"
+    }
+  ]
+}

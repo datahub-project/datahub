@@ -697,9 +697,9 @@
                 }
             },
             "chartUrl": "https://looker.company.com/x/",
-            "inputs": [
+            "inputEdges": [
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:looker,data.explore.my_view,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:looker,data.explore.my_view,PROD)"
                 }
             ]
         }
@@ -795,6 +795,7 @@
             },
             "externalUrl": "https://looker.company.com/explore/data/my_view",
             "name": "My Explore View",
+            "qualifiedName": "data.explore.my_view",
             "description": "lorem ipsum",
             "tags": []
         }

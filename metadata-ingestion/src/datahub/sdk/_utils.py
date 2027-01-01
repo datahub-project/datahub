@@ -1,8 +1,18 @@
-from typing import Any, Callable, Iterable, List, Optional, Protocol, TypeVar
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Iterable,
+    List,
+    Optional,
+    Protocol,
+    TypeVar,
+)
 
 from datahub.errors import ItemNotFoundError
 from datahub.metadata.schema_classes import EdgeClass
-from datahub.metadata.urns import CorpUserUrn
+from datahub.metadata.urns import CorpUserUrn, DatasetUrn
+from datahub.utilities.urns.error import InvalidUrnError
 
 # TODO: Change __ingestion to _ingestion.
 DEFAULT_ACTOR_URN = CorpUserUrn("__ingestion").urn()
@@ -68,3 +78,34 @@ def replace_edges(
 ) -> List[EdgeClass]:
     """:func:`replace_edges_with` for ``EdgeClass`` lists."""
     return replace_edges_with(current, urns, lambda urn: EdgeClass(destinationUrn=urn))
+
+
+def edges_within(
+    current: Optional[List[EdgeClass]], urns: Collection[str]
+) -> Optional[List[EdgeClass]]:
+    """The edges whose destination is in ``urns``, or None when there are no edges."""
+    if current is None:
+        return None
+    return [edge for edge in current if edge.destinationUrn in urns]
+
+
+def edges_without(
+    current: Optional[List[EdgeClass]], urns: Collection[str]
+) -> Optional[List[EdgeClass]]:
+    """The edges whose destination is not in ``urns``, or None when there are no edges."""
+    if current is None:
+        return None
+    return [edge for edge in current if edge.destinationUrn not in urns]
+
+
+def is_dataset_urn(urn: str) -> bool:
+    """Whether ``urn`` parses as a dataset URN. Never raises.
+
+    A stored URN that does not parse counts as "not a dataset", so writes keep
+    its edge untouched and reads skip it instead of failing.
+    """
+    try:
+        DatasetUrn.from_string(urn)
+    except InvalidUrnError:
+        return False
+    return True

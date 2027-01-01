@@ -7,6 +7,7 @@ import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_IDENTITY_URN;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_LIGHT_URN;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_LIST_BY_URN_URN;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_LIST_URN;
+import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_SEARCH_URN;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_STRUCTURED_EXACT_URN;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_STRUCTURED_URN;
@@ -245,14 +246,14 @@ public class SearchTemplateRouteTest extends SearchTemplateFixture {
     assertTrue(fulltext.contains("\"operator\" : \"OR\""), fulltext);
     assertTrue(fulltext.contains("\"boost\" : 10.0"), fulltext);
 
-    // The exact name term is boost 100 on every query. The partial description clause is the
+    // The exact name term is boost 200 on every query. The partial description clause is the
     // minimum_should_match and boost 10, and those stay off a short query.
     String shortQuery = render(builder, SEARCH_TEMPLATE_FULLTEXT_URN, "orders");
     assertFalse(shortQuery.contains("\"minimum_should_match\" : \"25%\""), shortQuery);
     assertFalse(shortQuery.contains("\"boost\" : 10.0"), shortQuery);
 
     String light = render(builder, SEARCH_TEMPLATE_LIGHT_URN, longQuery);
-    assertTrue(light.contains("\"boost\" : 100.0"), light);
+    assertTrue(light.contains("\"boost\" : 200.0"), light);
     assertFalse(light.contains("\"minimum_should_match\" : \"25%\""), light);
   }
 
@@ -931,12 +932,31 @@ public class SearchTemplateRouteTest extends SearchTemplateFixture {
   }
 
   @Test
-  public void testParentIsSearchableAndStaysOutOfTheDefaultQuery() {
-    var fields = registry.getEntitySpec(SEARCH_TEMPLATE_ENTITY_NAME).getSearchableFieldSpecs();
+  public void testNameAndDescriptionAreQueriedAndTheOtherFieldsStayOutOfTheDefaultQuery() {
+    var fields =
+        registry
+            .getEntitySpec(SEARCH_TEMPLATE_ENTITY_NAME)
+            .getAspectSpec(SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME)
+            .getSearchableFieldSpecs();
     assertEqualsNoOrder(
         fields.stream().map(field -> field.getSearchableAnnotation().getFieldName()).toArray(),
-        new String[] {"dialect", "apiVersion", "parent", "editable"});
-    assertTrue(
-        fields.stream().noneMatch(field -> field.getSearchableAnnotation().isQueryByDefault()));
+        new String[] {
+          "name",
+          "description",
+          "dialect",
+          "apiVersion",
+          "parent",
+          "editable",
+          "type",
+          "referencedTemplates"
+        });
+    // A template is found by its name or description, as a View is; the fields that administer
+    // templates are filters only
+    assertEqualsNoOrder(
+        registry.getEntitySpec(SEARCH_TEMPLATE_ENTITY_NAME).getSearchableFieldSpecs().stream()
+            .filter(field -> field.getSearchableAnnotation().isQueryByDefault())
+            .map(field -> field.getSearchableAnnotation().getFieldName())
+            .toArray(),
+        new String[] {"name", "description"});
   }
 }

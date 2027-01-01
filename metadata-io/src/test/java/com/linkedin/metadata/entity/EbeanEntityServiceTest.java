@@ -9,12 +9,15 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
@@ -41,10 +44,13 @@ import com.linkedin.metadata.AspectGenerationUtils;
 import com.linkedin.metadata.EbeanTestUtils;
 import com.linkedin.metadata.aspect.EntityAspect;
 import com.linkedin.metadata.aspect.GraphRetriever;
+import com.linkedin.metadata.aspect.batch.AspectsBatch;
+import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.config.EbeanConfiguration;
 import com.linkedin.metadata.config.EntityServiceConfiguration;
 import com.linkedin.metadata.config.PreProcessHooks;
 import com.linkedin.metadata.entity.ebean.EbeanAspectDao;
+import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
 import com.linkedin.metadata.entity.ebean.EbeanRetentionService;
 import com.linkedin.metadata.entity.ebean.PassThroughScopedTransactionFactory;
 import com.linkedin.metadata.entity.ebean.PlainAspectTableResolver;
@@ -77,12 +83,15 @@ import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.test.DataGenerator;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.ebean.Database;
+import io.ebean.DuplicateKeyException;
 import io.ebean.Transaction;
 import io.ebean.TxScope;
 import jakarta.persistence.EntityNotFoundException;
 import java.net.URISyntaxException;
 import java.sql.Timestamp;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -90,11 +99,15 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.apache.commons.lang3.tuple.Triple;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 import org.testcontainers.shaded.com.google.common.collect.ImmutableSet;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeClass;
@@ -640,6 +653,137 @@ public class EbeanEntityServiceTest
         "Expected version 0 with systemMeta version 3 accounting for the the collision");
   }
 
+  /**
+   * A retention cache miss queries the database inside the write transaction, which flushes the
+   * queued inserts. If a concurrent writer already inserted one of those rows, the flush fails, and
+   * the write must be retried instead of committing without the failed inserts.
+   */
+  @Test
+  public void testConcurrentInsertDuringRetentionLookupDoesNotLoseWrites() {
+    Urn entityUrn = UrnUtils.getUrn("urn:li:corpuser:retentionLookupConcurrentInsert");
+    String infoName = AspectGenerationUtils.getAspectName(new CorpUserInfo());
+    CorpUserInfo info = AspectGenerationUtils.createCorpUserInfo("retention@test.com");
+    Database server = _aspectDao.getServer();
+
+    AtomicInteger lookups = new AtomicInteger();
+    doAnswer(
+            invocation -> {
+              // By the second lookup, resolving retention per write has queued the status insert
+              if (lookups.incrementAndGet() == 2) {
+                insertCompetingStatus(entityUrn, new Status().setRemoved(false));
+              }
+              server
+                  .find(EbeanAspectV2.class)
+                  .where()
+                  .eq(EbeanAspectV2.URN_COLUMN, "urn:li:dataHubRetention:none")
+                  .findList();
+              return 1;
+            })
+        .when(_retentionService)
+        .getMaxVersionsToKeepForWrite(any(), anyString(), anyString());
+
+    _entityServiceImpl.ingestAspects(
+        opContext,
+        corpUserBatch(Pair.of(entityUrn, new Status().setRemoved(true)), Pair.of(entityUrn, info)),
+        true,
+        true);
+
+    assertTrue(lookups.get() >= 2, "The competing insert must have run");
+    assertEquals(
+        _entityServiceImpl.getLatestAspect(opContext, entityUrn, STATUS_ASPECT_NAME),
+        new Status().setRemoved(true),
+        "The status write must not be lost to the concurrent insert");
+    assertEquals(_entityServiceImpl.getLatestAspect(opContext, entityUrn, infoName), info);
+    assertNotNull(
+        _entityServiceImpl.getLatestAspect(
+            opContext, entityUrn, opContext.getKeyAspectName(entityUrn)));
+  }
+
+  @Test
+  public void testPersistenceExceptionDuringRetentionLookupRetriesTransaction() {
+    Urn entityUrn = UrnUtils.getUrn("urn:li:corpuser:retentionLookupDuplicateKey");
+    CorpUserInfo info = AspectGenerationUtils.createCorpUserInfo("retry@test.com");
+    doThrow(new DuplicateKeyException("flush failed", null))
+        .doReturn(1)
+        .when(_retentionService)
+        .getMaxVersionsToKeepForWrite(any(), eq(CORP_USER_ENTITY_NAME), eq(STATUS_ASPECT_NAME));
+
+    _entityServiceImpl.ingestAspects(
+        opContext,
+        corpUserBatch(Pair.of(entityUrn, new Status().setRemoved(true)), Pair.of(entityUrn, info)),
+        true,
+        true);
+
+    verify(_retentionService, times(2))
+        .getMaxVersionsToKeepForWrite(any(), eq(CORP_USER_ENTITY_NAME), eq(STATUS_ASPECT_NAME));
+    assertEquals(
+        _entityServiceImpl.getLatestAspect(opContext, entityUrn, STATUS_ASPECT_NAME),
+        new Status().setRemoved(true));
+    assertEquals(
+        _entityServiceImpl.getLatestAspect(
+            opContext, entityUrn, AspectGenerationUtils.getAspectName(info)),
+        info);
+    assertNotNull(
+        _entityServiceImpl.getLatestAspect(
+            opContext, entityUrn, opContext.getKeyAspectName(entityUrn)));
+  }
+
+  @Test
+  public void testRetentionResolvedOncePerEntityTypeAndAspect() {
+    _entityServiceImpl.ingestAspects(
+        opContext,
+        corpUserBatch(
+            Pair.of(UrnUtils.getUrn("urn:li:corpuser:retentionOnce1"), new Status()),
+            Pair.of(UrnUtils.getUrn("urn:li:corpuser:retentionOnce2"), new Status()),
+            Pair.of(UrnUtils.getUrn("urn:li:corpuser:retentionOnce3"), new Status())),
+        true,
+        true);
+
+    verify(_retentionService, times(1))
+        .getMaxVersionsToKeepForWrite(any(), eq(CORP_USER_ENTITY_NAME), eq(STATUS_ASPECT_NAME));
+  }
+
+  @SafeVarargs
+  private AspectsBatch corpUserBatch(Pair<Urn, ? extends RecordTemplate>... aspects) {
+    return AspectsBatchImpl.builder()
+        .retrieverContext(opContext.getRetrieverContext())
+        .items(
+            Stream.of(aspects)
+                .map(
+                    aspect ->
+                        ChangeItemImpl.builder()
+                            .urn(aspect.getFirst())
+                            .aspectName(AspectGenerationUtils.getAspectName(aspect.getSecond()))
+                            .recordTemplate(aspect.getSecond())
+                            .systemMetadata(AspectGenerationUtils.createSystemMetadata())
+                            .auditStamp(TEST_AUDIT_STAMP)
+                            .build(opContext.getAspectRetriever()))
+                .collect(Collectors.toList()))
+        .build(opContext);
+  }
+
+  private void insertCompetingStatus(Urn urn, Status status) {
+    try (Transaction transaction = _aspectDao.getServer().beginTransaction(TxScope.requiresNew())) {
+      _aspectDao.insertAspect(
+          opContext,
+          TransactionContext.empty(transaction, 3),
+          EntityAspect.EntitySystemAspect.builder()
+              .forInsert(
+                  EntityAspect.builder()
+                      .urn(urn.toString())
+                      .aspect(STATUS_ASPECT_NAME)
+                      .metadata(RecordUtils.toJsonString(status))
+                      .createdBy(TEST_AUDIT_STAMP.getActor().toString())
+                      .createdOn(new Timestamp(TEST_AUDIT_STAMP.getTime()))
+                      .systemMetadata(
+                          RecordUtils.toJsonString(AspectGenerationUtils.createSystemMetadata()))
+                      .build(),
+                  opContext.getEntityRegistry()),
+          ASPECT_LATEST_VERSION);
+      transaction.commit();
+    }
+  }
+
   // NOTE: This is not currently super useful because H2 always treats spaces as significant
   @Test
   public void testSystemMetadataDuplicateKeyWhitespace() throws Exception {
@@ -1047,6 +1191,313 @@ public class EbeanEntityServiceTest
     assertEquals(
         _aspectDao.getVersionRange(opContext, dataset.toString(), "ownership").getSecond(), 0L);
     return latest.getMetadata();
+  }
+
+  @Test
+  public void testRollbackSideEffectsSkipAspectsTheRunStillOwns() {
+    // A cleanup write to an aspect the rolled-back run wrote all of would make the run no longer
+    // its only writer, and the rollback would keep the entity. Writes elsewhere still apply, and
+    // so does one to an aspect the rollback restores to another writer's version, which can still
+    // hold what the cleanup removes.
+    String run = "rb_side_effects-r1";
+    String other = "rb_side_effects-other";
+    Urn owned = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_se_owned,PROD)");
+    Urn rewritten =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_se_rewritten,PROD)");
+    Urn restored = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_se_restored,PROD)");
+    Urn foreign = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_se_foreign,PROD)");
+    Urn missing = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_se_missing,PROD)");
+    ingestOwnership(owned, run, "urn:li:corpuser:alice");
+    ingestOwnership(rewritten, run, "urn:li:corpuser:alice");
+    ingestOwnership(rewritten, run, "urn:li:corpuser:alice", "urn:li:corpuser:bob");
+    ingestOwnership(restored, other, "urn:li:corpuser:alice");
+    ingestOwnership(restored, run, "urn:li:corpuser:alice", "urn:li:corpuser:bob");
+    ingestOwnership(foreign, other, "urn:li:corpuser:alice");
+
+    List<MCPItem> sideEffects =
+        List.of(owned, rewritten, restored, foreign, missing).stream()
+            .map(this::clearOwnershipWrite)
+            .collect(Collectors.toList());
+
+    List<Urn> kept =
+        _entityServiceImpl.withoutWritesToRunOwnedAspects(opContext, sideEffects, run).stream()
+            .map(MCPItem::getUrn)
+            .collect(Collectors.toList());
+
+    assertEquals(kept, List.of(restored, foreign, missing));
+  }
+
+  @Test
+  public void testOnlyRunRollbackDropsSideEffectWritesToRunOwnedAspects() {
+    // Every post-commit side effect run below yields one write to the target's ownership, which
+    // the run wrote. Rolling the run back must drop it; an ordinary delete must still send it.
+    String run = "rb_side_effects_wiring-r1";
+    Urn rolledBack =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sew_rolled_back,PROD)");
+    Urn deleted = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sew_deleted,PROD)");
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sew_target,PROD)");
+    ingestOwnership(rolledBack, run, "urn:li:corpuser:alice");
+    ingestOwnership(deleted, run, "urn:li:corpuser:alice");
+    ingestOwnership(target, run, "urn:li:corpuser:alice");
+    reset(_mockProducer);
+
+    try (MockedStatic<AspectsBatch> sideEffects = sideEffectsWritingTo(target)) {
+      RollbackRunResult result =
+          _entityServiceImpl.rollbackRun(
+              opContext, List.of(ownershipRow(rolledBack, run)), run, true);
+      assertEquals(result.getRowsRolledBack().size(), 1);
+      sideEffects.verify(
+          () -> AspectsBatch.applyPostMCPSideEffects(any(), any(), any()), atLeastOnce());
+      verify(_mockProducer, never())
+          .produceMetadataChangeProposal(any(), eq(target), any(MCPItem.class));
+
+      _entityServiceImpl.deleteAspect(
+          opContext, deleted.toString(), "ownership", Map.of(), true, false);
+      verify(_mockProducer).produceMetadataChangeProposal(any(), eq(target), any(MCPItem.class));
+    }
+  }
+
+  @Test
+  public void testRollbackRestoringAnEarlierVersionKeepsItsSideEffectWrites() {
+    // The rolled-back row has an earlier version by another run, so the rollback restores it. Its
+    // side effects run as for any other write, even one to an aspect the run wrote all of.
+    String run = "rb_side_effects_restore-r1";
+    String other = "rb_side_effects_restore-other";
+    Urn restored =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_ser_restored,PROD)");
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_ser_target,PROD)");
+    ingestOwnership(restored, other, "urn:li:corpuser:alice");
+    ingestOwnership(restored, run, "urn:li:corpuser:alice", "urn:li:corpuser:bob");
+    ingestOwnership(target, run, "urn:li:corpuser:alice");
+    reset(_mockProducer);
+
+    try (MockedStatic<AspectsBatch> sideEffects = sideEffectsWritingTo(target)) {
+      RollbackRunResult result =
+          _entityServiceImpl.rollbackRun(
+              opContext, List.of(ownershipRow(restored, run)), run, true);
+
+      assertEquals(result.getRowsRolledBack().size(), 1);
+      verify(_mockProducer, atLeastOnce())
+          .produceMetadataChangeProposal(any(), eq(target), any(MCPItem.class));
+    }
+  }
+
+  @Test
+  public void testRollbackKeepsSideEffectWritesWhenTheTargetHistoryCannotBeRead() {
+    // If the filter cannot read the target's history, the rollback still completes and the write
+    // is kept, as it was before the filter existed.
+    String run = "rb_side_effects_fail_open-r1";
+    Urn rolledBack =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sefo_rolled_back,PROD)");
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sefo_target,PROD)");
+    ingestOwnership(rolledBack, run, "urn:li:corpuser:alice");
+    ingestOwnership(target, run, "urn:li:corpuser:alice");
+    ingestOwnership(target, run, "urn:li:corpuser:alice", "urn:li:corpuser:bob");
+    EntityAspectIdentifier targetHistory =
+        new EntityAspectIdentifier(target.toString(), "ownership", 1L);
+    EbeanAspectDao aspectDao = spy(_aspectDao);
+    doAnswer(
+            invocation -> {
+              Set<EntityAspectIdentifier> keys = invocation.getArgument(1);
+              if (keys.contains(targetHistory)) {
+                throw new IllegalStateException("history read failed");
+              }
+              return invocation.callRealMethod();
+            })
+        .when(aspectDao)
+        .batchGet(any(), any(), anyBoolean());
+    EntityServiceImpl entityService = entityServiceOn(aspectDao);
+    reset(_mockProducer);
+
+    try (MockedStatic<AspectsBatch> sideEffects = sideEffectsWritingTo(target)) {
+      RollbackRunResult result =
+          entityService.rollbackRun(opContext, List.of(ownershipRow(rolledBack, run)), run, true);
+
+      assertEquals(result.getRowsRolledBack().size(), 1);
+      verify(_mockProducer, atLeastOnce())
+          .produceMetadataChangeProposal(any(), eq(target), any(MCPItem.class));
+    }
+  }
+
+  @Test
+  public void testRollbackSideEffectsKeepWritesWhenTheVersionRangeIsEmpty() {
+    // As the rollback's own guard: a target whose version range can't be read is not shown to be
+    // the run's alone, so its write is kept.
+    String run = "rb_side_effects_range-r1";
+    Urn target =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_serange_target,PROD)");
+    ingestOwnership(target, run, "urn:li:corpuser:alice");
+    EbeanAspectDao aspectDao = spy(_aspectDao);
+    doReturn(Pair.of(-1L, -1L))
+        .when(aspectDao)
+        .getVersionRange(any(), eq(target.toString()), eq("ownership"));
+    EntityServiceImpl entityService = entityServiceOn(aspectDao);
+
+    List<Urn> kept =
+        entityService
+            .withoutWritesToRunOwnedAspects(opContext, List.of(clearOwnershipWrite(target)), run)
+            .stream()
+            .map(MCPItem::getUrn)
+            .collect(Collectors.toList());
+
+    assertEquals(kept, List.of(target));
+  }
+
+  @Test
+  public void testRollbackSideEffectsReadHistoryInChunks() {
+    // More history keys than one query takes are read in chunks, and every chunk counts: the
+    // restored target's other-run version must still be found. The widened version ranges are
+    // mostly gaps, which are skipped as the rollback skips them.
+    String run = "rb_side_effects_chunks-r1";
+    String other = "rb_side_effects_chunks-other";
+    Urn owned = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sechunk_owned,PROD)");
+    Urn restored =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sechunk_restored,PROD)");
+    ingestOwnership(owned, run, "urn:li:corpuser:alice");
+    ingestOwnership(owned, run, "urn:li:corpuser:alice", "urn:li:corpuser:bob");
+    ingestOwnership(restored, other, "urn:li:corpuser:alice");
+    ingestOwnership(restored, run, "urn:li:corpuser:alice", "urn:li:corpuser:bob");
+    long maxVersion = EntityServiceImpl.MAX_KEYS_PER_QUERY - 100L;
+    EbeanAspectDao aspectDao = spy(_aspectDao);
+    doReturn(Pair.of(0L, maxVersion))
+        .when(aspectDao)
+        .getVersionRange(any(), anyString(), eq("ownership"));
+    List<Integer> historyReadSizes = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              Set<EntityAspectIdentifier> keys = invocation.getArgument(1);
+              if (keys.stream().anyMatch(key -> key.getVersion() > 0)) {
+                historyReadSizes.add(keys.size());
+              }
+              return invocation.callRealMethod();
+            })
+        .when(aspectDao)
+        .batchGet(any(), any(), anyBoolean());
+    EntityServiceImpl entityService = entityServiceOn(aspectDao);
+
+    List<Urn> kept =
+        entityService
+            .withoutWritesToRunOwnedAspects(
+                opContext, List.of(clearOwnershipWrite(owned), clearOwnershipWrite(restored)), run)
+            .stream()
+            .map(MCPItem::getUrn)
+            .collect(Collectors.toList());
+
+    assertEquals(kept, List.of(restored));
+    assertEquals(historyReadSizes.stream().mapToInt(Integer::intValue).sum(), 2 * maxVersion);
+    assertTrue(historyReadSizes.size() > 1);
+    assertTrue(
+        historyReadSizes.stream().allMatch(size -> size <= EntityServiceImpl.MAX_KEYS_PER_QUERY));
+  }
+
+  @Test
+  public void testSoftRollbackKeepsSideEffectWritesToRunOwnedAspects() {
+    // A soft rollback lists only rows of entities that are not soft-deleted, so it may never
+    // remove the target; the cleanup write must still be sent.
+    String run = "rb_side_effects_soft-r1";
+    Urn rolledBack =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sesoft_rolled_back,PROD)");
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sesoft_target,PROD)");
+    ingestOwnership(rolledBack, run, "urn:li:corpuser:alice");
+    ingestOwnership(target, run, "urn:li:corpuser:alice");
+    reset(_mockProducer);
+
+    try (MockedStatic<AspectsBatch> sideEffects = sideEffectsWritingTo(target)) {
+      RollbackRunResult result =
+          _entityServiceImpl.rollbackRun(
+              opContext, List.of(ownershipRow(rolledBack, run)), run, false);
+
+      assertEquals(result.getRowsRolledBack().size(), 1);
+      verify(_mockProducer, atLeastOnce())
+          .produceMetadataChangeProposal(any(), eq(target), any(MCPItem.class));
+    }
+  }
+
+  @Test
+  public void testRollbackSideEffectsStopReadingHistoryAtAnotherWritersVersion() {
+    // As the rollback's walk, the history check stops at the newest version by another writer:
+    // only the first page is read, though the range reaches much further down.
+    String run = "rb_side_effects_stop-r1";
+    String other = "rb_side_effects_stop-other";
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sestop_target,PROD)");
+    ingestOwnership(target, other, "urn:li:corpuser:alice");
+    ingestOwnership(target, run, "urn:li:corpuser:alice", "urn:li:corpuser:bob");
+    long maxVersion = 10L * EntityServiceImpl.HISTORY_PAGE_SIZE;
+    EntityAspectIdentifier foreignKey =
+        new EntityAspectIdentifier(target.toString(), "ownership", maxVersion - 1);
+    EntityAspectIdentifier realForeign =
+        new EntityAspectIdentifier(target.toString(), "ownership", 1L);
+    EbeanAspectDao aspectDao = spy(_aspectDao);
+    doReturn(Pair.of(0L, maxVersion))
+        .when(aspectDao)
+        .getVersionRange(any(), eq(target.toString()), eq("ownership"));
+    List<EntityAspectIdentifier> historyKeysRead = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              Set<EntityAspectIdentifier> keys = invocation.getArgument(1);
+              @SuppressWarnings("unchecked")
+              Map<EntityAspectIdentifier, EntityAspect> found =
+                  new HashMap<>(
+                      (Map<EntityAspectIdentifier, EntityAspect>) invocation.callRealMethod());
+              if (keys.contains(foreignKey)) {
+                historyKeysRead.addAll(keys);
+                found.putAll(
+                    _aspectDao.batchGet(opContext, Set.of(realForeign), false).entrySet().stream()
+                        .collect(Collectors.toMap(e -> foreignKey, Map.Entry::getValue)));
+              } else if (keys.stream().anyMatch(key -> key.getVersion() > 0)) {
+                historyKeysRead.addAll(keys);
+              }
+              return found;
+            })
+        .when(aspectDao)
+        .batchGet(any(), any(), anyBoolean());
+    EntityServiceImpl entityService = entityServiceOn(aspectDao);
+
+    List<Urn> kept =
+        entityService
+            .withoutWritesToRunOwnedAspects(opContext, List.of(clearOwnershipWrite(target)), run)
+            .stream()
+            .map(MCPItem::getUrn)
+            .collect(Collectors.toList());
+
+    assertEquals(kept, List.of(target));
+    assertEquals(historyKeysRead.size(), EntityServiceImpl.HISTORY_PAGE_SIZE);
+  }
+
+  /** Every post-commit side effect run yields one write to {@code target}'s ownership. */
+  private MockedStatic<AspectsBatch> sideEffectsWritingTo(Urn target) {
+    return Mockito.mockStatic(
+        AspectsBatch.class,
+        invocation ->
+            "applyPostMCPSideEffects".equals(invocation.getMethod().getName())
+                ? Stream.of(clearOwnershipWrite(target))
+                : invocation.callRealMethod());
+  }
+
+  private EntityServiceImpl entityServiceOn(EbeanAspectDao aspectDao) {
+    EntityServiceImpl entityService =
+        new EntityServiceImpl(
+            aspectDao,
+            _mockProducer,
+            new PreProcessHooks(),
+            new EntityServiceConfiguration().setAlwaysEmitChangeLog(false).setEnableBrowseV2(true),
+            metricUtils);
+    entityService.setUpdateIndicesService(_mockUpdateIndicesService);
+    return entityService;
+  }
+
+  private static AspectRowSummary ownershipRow(Urn urn, String runId) {
+    return new AspectRowSummary().setRunId(runId).setUrn(urn.toString()).setAspectName("ownership");
+  }
+
+  private MCPItem clearOwnershipWrite(Urn urn) {
+    return ChangeItemImpl.builder()
+        .urn(urn)
+        .aspectName("ownership")
+        .recordTemplate(
+            new Ownership().setOwners(new OwnerArray()).setLastModified(TEST_AUDIT_STAMP))
+        .auditStamp(TEST_AUDIT_STAMP)
+        .build(opContext.getAspectRetriever());
   }
 
   private void ingestOwnership(Urn dataset, String runId, String... owners) {

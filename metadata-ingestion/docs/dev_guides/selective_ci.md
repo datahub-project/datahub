@@ -75,7 +75,10 @@ If a connector's source spans multiple directories:
 # src/datahub/ingestion/source/powerbi/connector.yaml
 extra_source_paths:
   - src/datahub/ingestion/source/powerbi_report_server/
+  - src/datahub/ingestion/source/common/m_query/
 ```
+
+An extra source path may sit inside another source directory, as `common/m_query/` sits inside the shared `common/`. A changed file belongs to the connector with the longest matching path, so a change under `common/m_query/` runs the Power BI tests and the tests of connectors that import `common/m_query/`, not the tests of every connector that imports `common/`. A connector whose extra source path changed is never narrowed by entry point, so a PR that also changes a Power BI entry-point module still reaches those importers.
 
 ### Extra test paths
 
@@ -153,7 +156,7 @@ This catches non-obvious dependencies like `dbt` importing `sql/sql_types.py` �
 - **Unknown files** under `source/` that don't belong to any known connector trigger the full suite.
 - **Non-connector files** (api/, emitter/, setup.py, metadata-models/) always trigger the full suite.
 - **Shared test infrastructure** (files directly in `tests/integration/`, e.g. `conftest.py`) triggers the full suite.
-- **Documentation files** (`.md`) inside connector source directories are ignored — they don't affect runtime behavior. All other file types trigger tests.
+- **Documentation files** (`.md`) anywhere under `metadata-ingestion/` or `metadata-models/` are ignored, including inside connector source directories. They don't affect runtime behavior. All other file types follow the rules above.
 - The `run-all-ingestion-tests` label on a PR forces the full suite regardless of changes, on every Python version.
 - If the detection script crashes, the gate job fails the PR — it never silently passes.
 - **Safety net**: if changed source directories produce no test matrix entries (e.g. a source dir with no test path and no entry-point coverage), the full suite runs with a warning — changed code is never silently untested. Connectors marked `integration_tests: false` are exempt.

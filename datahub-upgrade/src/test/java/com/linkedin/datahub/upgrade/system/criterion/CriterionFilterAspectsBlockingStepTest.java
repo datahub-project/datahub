@@ -406,38 +406,6 @@ public class CriterionFilterAspectsBlockingStepTest {
   }
 
   @Test
-  public void testWithAppSourceNullInputCreatesSystemMetadataWithAppSource() throws Exception {
-    Method m =
-        CriterionFilterAspectsBlockingStep.class.getDeclaredMethod(
-            "withAppSource", SystemMetadata.class);
-    m.setAccessible(true);
-
-    SystemMetadata result = (SystemMetadata) m.invoke(null, (SystemMetadata) null);
-    assertNotNull(result);
-    assertEquals(result.getProperties().get(APP_SOURCE), SYSTEM_UPDATE_SOURCE);
-  }
-
-  @Test
-  public void testWithAppSourceCopiesExistingPropertiesAndStampsAppSource() throws Exception {
-    Method m =
-        CriterionFilterAspectsBlockingStep.class.getDeclaredMethod(
-            "withAppSource", SystemMetadata.class);
-    m.setAccessible(true);
-
-    SystemMetadata input = new SystemMetadata();
-    StringMap props = new StringMap();
-    props.put("existingKey", "existingValue");
-    input.setProperties(props);
-
-    SystemMetadata result = (SystemMetadata) m.invoke(null, input);
-
-    assertEquals(result.getProperties().get("existingKey"), "existingValue");
-    assertEquals(result.getProperties().get(APP_SOURCE), SYSTEM_UPDATE_SOURCE);
-    // The original input must not be mutated.
-    assertNull(input.getProperties().get(APP_SOURCE));
-  }
-
-  @Test
   public void testStoredReferenceFromNewerVersionNoLongerFailsTheBuild() {
     // A stored reference to an entity type only a newer version knows is checked when the write
     // is applied, which keeps it because it is stored; building the item no longer fails.

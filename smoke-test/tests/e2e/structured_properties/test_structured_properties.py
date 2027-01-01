@@ -2,6 +2,7 @@ import logging
 import os
 import re
 import tempfile
+import time
 from random import randint
 from typing import Iterable, List, Optional, Union
 
@@ -17,8 +18,17 @@ from datahub.emitter.mce_builder import make_dataset_urn, make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.metadata.schema_classes import (
+    AssertionInfoClass,
+    AssertionResultClass,
+    AssertionResultTypeClass,
+    AssertionRunEventClass,
+    AssertionRunStatusClass,
+    AssertionTypeClass,
+    CustomAssertionInfoClass,
     EntityTypeInfoClass,
+    MetadataAttributionClass,
     PropertyValueClass,
+    StatusClass,
     StructuredPropertiesClass,
     StructuredPropertyDefinitionClass,
     StructuredPropertyValueAssignmentClass,
@@ -29,7 +39,9 @@ from datahub.utilities.urns.urn import Urn
 from tests.e2e.utils import (
     delete_urns,
     delete_urns_from_file,
+    execute_graphql,
     ingest_file_via_rest,
+    unique_suffix,
     with_test_retry,
 )
 from utilities.consistency_utils import wait_for_writes_to_sync
@@ -557,6 +569,103 @@ def test_dataset_structured_property_patch(ingest_cleanup_data, graph_client, ca
     assert actual_property_values == [property_value_other]
 
 
+def test_dataset_structured_property_patch_over_existing_value(
+    ingest_cleanup_data, graph_client
+):
+    """An attributed patch, the way an action writes one, over a property whose value was set
+    in the UI (no attribution), together with properties that have no value yet. With the
+    property urn plus the source as the patch key, the patch added a second value assignment for
+    the UI-set property; the server rejected it, and the properties that had no value yet were
+    not written either."""
+    suffix = randint(10, 100000)
+    already_exists = f"this_already_exists_{suffix}"
+    names = [
+        already_exists,
+        f"but_this_isnt_set_yet_{suffix}",
+        f"and_neither_is_this_set_yet_{suffix}",
+    ]
+    urns = {
+        name: f"urn:li:structuredProperty:{default_namespace}.{name}" for name in names
+    }
+    action_urn = "urn:li:dataHubAction:smoke-test-sp-attribution"
+    target_urn = make_dataset_urn("snowflake", f"sp_patch_over_ui_value_{suffix}")
+
+    # Registered before creation so the module fixture's teardown deletes them even if an
+    # assertion below fails.
+    generated_urns.extend([target_urn, *urns.values()])
+    for name in names:
+        create_property_definition(name, graph_client)
+
+    graph_client.emit(
+        MetadataChangeProposalWrapper(
+            entityUrn=target_urn, aspect=StatusClass(removed=False)
+        )
+    )
+    graph_client.execute_graphql(
+        """
+        mutation upsertStructuredProperties($input: UpsertStructuredPropertiesInput!) {
+            upsertStructuredProperties(input: $input) {
+                properties { structuredProperty { urn } }
+            }
+        }
+        """,
+        variables={
+            "input": {
+                "assetUrn": target_urn,
+                "structuredPropertyInputParams": [
+                    {
+                        "structuredPropertyUrn": urns[already_exists],
+                        "values": [{"stringValue": "set-earlier"}],
+                    }
+                ],
+            }
+        },
+    )
+    wait_for_writes_to_sync()
+
+    expected = {already_exists: "foo"}
+    expected.update({name: "well-not-till-now-at-least" for name in names[1:]})
+    dataset_patcher = DatasetPatchBuilder(urn=target_urn)
+    for name, value in expected.items():
+        dataset_patcher.add_structured_property_manual(
+            StructuredPropertyValueAssignmentClass(
+                propertyUrn=urns[name],
+                values=[value],
+                attribution=MetadataAttributionClass(
+                    source=action_urn,
+                    time=0,
+                    actor="urn:li:corpuser:__datahub_system",
+                ),
+            )
+        )
+    for mcp in dataset_patcher.build():
+        graph_client.emit(mcp)
+    wait_for_writes_to_sync()
+
+    structured_properties = graph_client.get_aspect(
+        target_urn, StructuredPropertiesClass
+    )
+    assert structured_properties is not None
+    for name, value in expected.items():
+        (assignment,) = [
+            p for p in structured_properties.properties if p.propertyUrn == urns[name]
+        ]
+        assert assignment.values == [value]
+        assert assignment.attribution is not None
+        assert assignment.attribution.source == action_urn
+
+    # A plain set from another writer replaces the attributed value the same way.
+    dataset_patcher = DatasetPatchBuilder(urn=target_urn)
+    dataset_patcher.set_structured_property(urns[already_exists], "bar")
+    for mcp in dataset_patcher.build():
+        graph_client.emit(mcp)
+    wait_for_writes_to_sync()
+
+    assert get_property_from_entity(
+        target_urn, f"{default_namespace}.{already_exists}", graph=graph_client
+    ) == ["bar"]
+
+
 def test_dataset_structured_property_soft_delete_validation(
     ingest_cleanup_data, graph_client, caplog
 ):
@@ -844,3 +953,96 @@ def test_structured_properties_list(ingest_cleanup_data, graph_client, caplog):
 
     assert property1.dict() == retrieved_property1.dict()
     assert property2.dict() == retrieved_property2.dict()
+
+
+def test_assertion_structured_property(
+    ingest_cleanup_data, auth_session, graph_client: DataHubGraph
+):
+    property_name = f"assertionTier{unique_suffix()}"
+    property_urn = f"urn:li:structuredProperty:{default_namespace}.{property_name}"
+    assertion_urn = f"urn:li:assertion:sp-test-{unique_suffix()}"
+    create_property_definition(property_name, graph_client, entity_types=["assertion"])
+    graph_client.emit(
+        MetadataChangeProposalWrapper(
+            entityUrn=assertion_urn,
+            aspect=AssertionInfoClass(
+                type=AssertionTypeClass.CUSTOM,
+                customAssertion=CustomAssertionInfoClass(
+                    type="my_check", entity=dataset_urns[0]
+                ),
+            ),
+        )
+    )
+    try:
+        execute_graphql(
+            auth_session,
+            """mutation upsert($input: UpsertStructuredPropertiesInput!) {
+                upsertStructuredProperties(input: $input) { properties { associatedUrn } }
+            }""",
+            {
+                "input": {
+                    "assetUrn": assertion_urn,
+                    "structuredPropertyInputParams": [
+                        {
+                            "structuredPropertyUrn": property_urn,
+                            "values": [{"stringValue": "gold"}],
+                        }
+                    ],
+                }
+            },
+        )
+
+        res = execute_graphql(
+            auth_session,
+            """query assertion($urn: String!) {
+                assertion(urn: $urn) {
+                    structuredProperties { properties {
+                        structuredProperty { urn }
+                        values { ... on StringValue { stringValue } }
+                    } }
+                }
+            }""",
+            {"urn": assertion_urn},
+        )
+        properties = res["data"]["assertion"]["structuredProperties"]["properties"]
+        assert properties[0]["structuredProperty"]["urn"] == property_urn
+        assert properties[0]["values"] == [{"stringValue": "gold"}]
+
+        @with_test_retry(max_attempts=15)
+        def _assert_assertion_found_by_property() -> None:
+            urns = list(
+                graph_client.get_urns_by_filter(
+                    entity_types=["assertion"],
+                    extraFilters=[
+                        {
+                            "field": to_es_filter_name(property_name),
+                            "negated": False,
+                            "condition": "EQUAL",
+                            "values": ["gold"],
+                        }
+                    ],
+                    skip_cache=True,
+                )
+            )
+            assert urns == [assertion_urn]
+
+        _assert_assertion_found_by_property()
+
+        # A run event also updates the assertion's search document; the property must survive it.
+        graph_client.emit(
+            MetadataChangeProposalWrapper(
+                entityUrn=assertion_urn,
+                aspect=AssertionRunEventClass(
+                    timestampMillis=int(time.time() * 1000),
+                    runId=f"run-{unique_suffix()}",
+                    asserteeUrn=dataset_urns[0],
+                    assertionUrn=assertion_urn,
+                    status=AssertionRunStatusClass.COMPLETE,
+                    result=AssertionResultClass(type=AssertionResultTypeClass.SUCCESS),
+                ),
+            )
+        )
+        wait_for_writes_to_sync()
+        _assert_assertion_found_by_property()
+    finally:
+        delete_urns(graph_client, [assertion_urn])

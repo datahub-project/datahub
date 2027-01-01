@@ -1,5 +1,11 @@
-import { Page, Locator, expect } from '@playwright/test';
+import { Page, Locator, Response, expect } from '@playwright/test';
 import { DataHubLogger } from '../utils/logger';
+import { isDataHubGraphqlUrl } from '../utils/api-mock';
+import { DEFAULT_TIMEOUT, TIMEOUTS } from '../utils/constants';
+
+// listOwnershipTypes reads URNs from the search index, which trails writes, and the UI refetches
+// only once (3s after a save). Reload until the index catches up instead of guessing a delay.
+const INDEX_POLL_INTERVALS = [1000, 2000, 3000, 5000];
 
 /**
  * Page Object Model for Ownership Management settings page (/settings/ownership).
@@ -19,6 +25,9 @@ export class OwnershipManagementPage {
   readonly tableBody: Locator;
   readonly editMenuItem: Locator;
   readonly deleteMenuItem: Locator;
+  readonly pageTitle: Locator;
+  readonly modalHeading: Locator;
+  readonly rowDropdowns: Locator;
 
   constructor(
     readonly page: Page,
@@ -32,6 +41,9 @@ export class OwnershipManagementPage {
     this.tableBody = page.getByRole('rowgroup');
     this.editMenuItem = page.getByRole('menuitem', { name: 'Edit' });
     this.deleteMenuItem = page.getByRole('menuitem', { name: 'Delete' });
+    this.pageTitle = page.getByText('Manage Ownership');
+    this.modalHeading = page.getByRole('heading', { name: /(Create|Edit) Ownership Type/ });
+    this.rowDropdowns = page.getByTestId('ownership-table-dropdown');
   }
 
   /**
@@ -40,7 +52,7 @@ export class OwnershipManagementPage {
   async navigate(): Promise<void> {
     this.logger.info('Navigating to /settings/ownership');
     await this.page.goto('/settings/ownership');
-    await expect(this.page.getByText('Manage Ownership')).toBeVisible();
+    await expect(this.pageTitle).toBeVisible();
   }
 
   /**
@@ -71,31 +83,49 @@ export class OwnershipManagementPage {
 
   /**
    * Click the Save button in the modal to create or update an ownership type.
-   * Automatically waits for the modal to close and the item to appear in the list.
+   * Waits for the mutation to succeed and the item to appear in the list.
    */
   async saveOwnershipType(expectedName: string): Promise<void> {
     this.logger.info(`Saving ownership type: ${expectedName}`);
-
+    const mutation = this.waitForMutation(['createOwnershipType', 'updateOwnershipType']);
     await this.saveButton.click();
+    await this.expectMutationSucceeded(await mutation);
+    await expect(this.modalHeading).toBeHidden();
 
-    // Wait for the modal heading to be completely removed from the DOM
-    const heading = this.page.getByRole('heading').filter({ hasText: /Create|Edit.*Ownership Type/ });
-    await heading.waitFor({ state: 'hidden' }).catch(() => {
-      // Modal might close very quickly
-    });
-
-    // Try to find the item in the table. If not found, reload the page to ensure
-    // fresh data is loaded from the backend.
-    try {
-      await expect(this.tableBody.getByText(expectedName)).toBeVisible();
-    } catch {
-      this.logger.info(`Item not found immediately, reloading page to fetch fresh data`);
-      await this.page.reload();
-      await expect(this.page.getByText('Manage Ownership')).toBeVisible();
-      await expect(this.tableBody.getByText(expectedName)).toBeVisible();
-    }
-
+    await this.reloadUntil(() =>
+      expect(this.tableBody.getByText(expectedName)).toBeVisible({ timeout: TIMEOUTS.OPERATION }),
+    );
     this.logger.info(`Ownership type saved successfully: ${expectedName}`);
+  }
+
+  private waitForMutation(operationNames: string[]): Promise<Response> {
+    return this.page.waitForResponse(
+      (response) =>
+        isDataHubGraphqlUrl(new URL(response.url())) &&
+        operationNames.includes(response.request().postDataJSON()?.operationName),
+      { timeout: TIMEOUTS.MEDIUM },
+    );
+  }
+
+  private async expectMutationSucceeded(response: Response): Promise<void> {
+    expect(response.ok()).toBe(true);
+    const body = await response.json();
+    expect(body.errors).toBeUndefined();
+  }
+
+  /**
+   * Reload the list until `assertion` passes. Waits for data rows first so a "hidden"
+   * assertion cannot pass against a list that has not loaded yet (system ownership types
+   * always exist). Assertions should use a short timeout: once the list has loaded, only a
+   * reload brings in newer index state.
+   */
+  private async reloadUntil(assertion: () => Promise<void>): Promise<void> {
+    await expect(async () => {
+      await this.page.reload();
+      await expect(this.pageTitle).toBeVisible();
+      await expect(this.rowDropdowns).not.toHaveCount(0, { timeout: TIMEOUTS.SHORT });
+      await assertion();
+    }).toPass({ timeout: DEFAULT_TIMEOUT, intervals: INDEX_POLL_INTERVALS });
   }
 
   /**
@@ -154,15 +184,16 @@ export class OwnershipManagementPage {
   }
 
   /**
-   * Delete an ownership type by name.
+   * Delete an ownership type by name and wait until it is gone from the list.
    */
   async deleteOwnershipType(name: string): Promise<void> {
     this.logger.info(`Deleting ownership type: ${name}`);
     await this.openRowDropdown(name);
+    const mutation = this.waitForMutation(['deleteOwnershipType']);
     await this.clickDeleteMenu();
+    await this.expectMutationSucceeded(await mutation);
 
-    // Wait for item to disappear from the list
-    await expect(this.page.getByText(name)).toBeHidden();
+    await this.reloadUntil(() => expect(this.tableBody.getByText(name)).toBeHidden({ timeout: TIMEOUTS.OPERATION }));
     this.logger.info(`Ownership type deleted successfully: ${name}`);
   }
 
@@ -188,13 +219,5 @@ export class OwnershipManagementPage {
   async expectItemVisible(name: string): Promise<void> {
     this.logger.info(`Verifying item is visible in table: ${name}`);
     await expect(this.tableBody.getByText(name)).toBeVisible();
-  }
-
-  /**
-   * Verify that an item is hidden in the table by text.
-   */
-  async expectItemHidden(name: string): Promise<void> {
-    this.logger.info(`Verifying item is hidden in table: ${name}`);
-    await expect(this.tableBody.getByText(name)).toBeHidden();
   }
 }

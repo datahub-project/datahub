@@ -1247,6 +1247,9 @@ public class DocumentService {
                 }
                 if (searchFlags.hasSearchTemplate()) {
                   flags.setSearchTemplate(searchFlags.getSearchTemplate());
+                } else {
+                  // The flags passed decide the template: a keyword fallback drops it from them
+                  flags.removeSearchTemplate();
                 }
                 if (searchFlags.hasIncludeExplain()) {
                   flags.setIncludeExplain(searchFlags.isIncludeExplain());

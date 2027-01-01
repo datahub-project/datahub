@@ -13,8 +13,8 @@ from datahub.metadata.com.linkedin.pegasus2avro.mxe import (
 logger = logging.getLogger(__name__)
 
 MCE_DEPRECATION_MESSAGE = (
-    "Emitting MetadataChangeEvents is deprecated and will be removed in a "
-    "future release. They are converted to MCPs; emit "
+    "Emitting MetadataChangeEvents is deprecated and will be removed no earlier than "
+    "June 2027. They are converted to MCPs; emit "
     "MetadataChangeProposalWrapper instead."
 )
 

@@ -31,6 +31,7 @@ import com.linkedin.upgrade.DataHubUpgradeState;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import io.ebean.annotation.TxIsolation;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -160,13 +161,40 @@ public class BackfillEntityIndicesStep implements UpgradeStep {
           log.info("No entity indices await a fill");
           return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.SUCCEEDED);
         }
-        validatePageSize();
         // Records each index's builder alongside its config; both are needed below.
         List<ReindexConfig> configs =
             IndexUtils.getAllReindexConfigs(opContext, indexedServices, structuredProperties);
-        Long deadlineEpochMs = deadlineEpochMs();
+        Map<String, ReindexConfig> configsByName =
+            configs.stream()
+                .collect(
+                    Collectors.toMap(
+                        ReindexConfig::name, Function.identity(), (left, right) -> left));
+        // Phase 1 keeps rows for indices no longer managed in the current mode (for example, V3
+        // rows left behind after switching entityIndex.mode from v3 back to v2). Skip them here
+        // rather than failing the non-blocking run.
+        List<String> managedPending = new ArrayList<>();
         for (String indexName : pending) {
-          phase1State = fillIndex(context, phase1State, configs, indexName, deadlineEpochMs);
+          if (!configsByName.containsKey(indexName)) {
+            final String skipped =
+                String.format(
+                    "Index %s awaits a fill but is not managed in the current index mode; skipping"
+                        + " and keeping its row",
+                    indexName);
+            log.warn(skipped);
+            context.report().addLine(skipped);
+            continue;
+          }
+          managedPending.add(indexName);
+        }
+        if (managedPending.isEmpty()) {
+          return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.SUCCEEDED);
+        }
+        validatePageSize();
+        Long deadlineEpochMs = deadlineEpochMs();
+        for (String indexName : managedPending) {
+          phase1State =
+              fillIndex(
+                  context, phase1State, configsByName.get(indexName), indexName, deadlineEpochMs);
         }
         return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.SUCCEEDED);
       } catch (AspectIndexLoader.DeadlineExceeded e) {
@@ -202,7 +230,7 @@ public class BackfillEntityIndicesStep implements UpgradeStep {
   private Map<String, String> fillIndex(
       UpgradeContext context,
       Map<String, String> phase1State,
-      List<ReindexConfig> configs,
+      ReindexConfig config,
       String indexName,
       @Nullable Long deadlineEpochMs)
       throws Exception {
@@ -238,12 +266,6 @@ public class BackfillEntityIndicesStep implements UpgradeStep {
             .collect(Collectors.toList());
     final ESIndexBuilder indexBuilder = IndexUtils.requireIndexBuilder(indexName);
     final boolean rebuild = !target.equals(indexName);
-    final ReindexConfig config =
-        configs.stream()
-            .filter(candidate -> candidate.name().equals(indexName))
-            .findFirst()
-            .orElseThrow(
-                () -> new IllegalStateException("No reindex config for index " + indexName));
 
     if (rebuild) {
       // The next index may have been reaped or recreated by dynamic mapping since Phase 1 made it.

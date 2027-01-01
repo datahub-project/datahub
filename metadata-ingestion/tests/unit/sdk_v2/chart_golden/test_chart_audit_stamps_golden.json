@@ -37,12 +37,12 @@
                     "actor": "urn:li:corpuser:deleter@example.com"
                 }
             },
-            "inputs": [
+            "inputEdges": [
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_data,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_data,PROD)"
                 },
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:snowflake,user_data,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,user_data,PROD)"
                 }
             ],
             "type": "LINE",

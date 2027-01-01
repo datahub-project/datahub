@@ -57,6 +57,10 @@ class DatahubClientConfig(ConfigModel):
     # Default emit mode for emit calls that don't pass one. None falls back to the
     # emitter's global default. Not used by the `datahub-rest` sink (it has `mode`).
     default_emit_mode: Optional[EmitMode] = None
+    # When GMS writes a Rest.li batch without some of its proposals: True raises
+    # (emitter, graph) or reports a failure (datahub-rest sink); False warns. Unset
+    # falls back to DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS.
+    fail_on_rejected_proposals: Optional[bool] = None
 
     # Normalise the server URL once, here, so that every holder of a client
     # config sees the GMS URL rather than whatever the user typed. The REST

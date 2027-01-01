@@ -1,5 +1,6 @@
 buildscript {
   apply from: '../repositories.gradle'
+  gradle.ext.configureDataHubRepositories(project.repositories)
 }
 
 plugins {

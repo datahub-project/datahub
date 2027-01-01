@@ -46,7 +46,11 @@ import org.testng.annotations.Test;
 
 @SpringBootTest(
     classes = ConfigServletTestContext.class,
-    properties = {"spring.main.allow-bean-definition-overriding=true"})
+    properties = {
+      "spring.main.allow-bean-definition-overriding=true",
+      // Single-node Hazelcast even where DNS resolves the default discovery name.
+      "searchService.cache.hazelcast.serviceName=localhost"
+    })
 public class ConfigServletTest extends AbstractTestNGSpringContextTests {
   @Autowired
   @Qualifier("systemOperationContext")

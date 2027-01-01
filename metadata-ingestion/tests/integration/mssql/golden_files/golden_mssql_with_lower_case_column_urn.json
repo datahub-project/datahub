@@ -124,7 +124,7 @@
 },
 {
     "entityType": "dataJob",
-    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(mssql,Weekly Demo Data Backup,PROD),Weekly Demo Data Backup)",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(mssql,Weekly Demo Data Backup,PROD),Set database to read only)",
     "changeType": "UPSERT",
     "aspectName": "dataJobInfo",
     "aspect": {
@@ -141,7 +141,7 @@
                 "command": "ALTER DATABASE DemoData SET READ_ONLY",
                 "database_name": "DemoData"
             },
-            "name": "Weekly Demo Data Backup",
+            "name": "Set database to read only",
             "type": {
                 "string": "MSSQL_JOB_STEP"
             }
@@ -155,7 +155,7 @@
 },
 {
     "entityType": "dataJob",
-    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(mssql,Weekly Demo Data Backup,PROD),Weekly Demo Data Backup)",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(mssql,Weekly Demo Data Backup,PROD),Set database to read only)",
     "changeType": "UPSERT",
     "aspectName": "subTypes",
     "aspect": {
@@ -163,24 +163,6 @@
             "typeNames": [
                 "Job Step"
             ]
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1615443388097,
-        "runId": "mssql-test",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "dataJob",
-    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(mssql,Weekly Demo Data Backup,PROD),Weekly Demo Data Backup)",
-    "changeType": "UPSERT",
-    "aspectName": "dataJobInputOutput",
-    "aspect": {
-        "json": {
-            "inputDatasets": [],
-            "outputDatasets": [],
-            "inputDatajobs": []
         }
     },
     "systemMetadata": {
@@ -1330,6 +1312,7 @@
         "json": {
             "customProperties": {},
             "name": "Products",
+            "qualifiedName": "demodata.dbo.products",
             "tags": []
         }
     },
@@ -1591,6 +1574,7 @@
         "json": {
             "customProperties": {},
             "name": "age_dist",
+            "qualifiedName": "demodata.foo.age_dist",
             "tags": []
         }
     },
@@ -1742,6 +1726,7 @@
         "json": {
             "customProperties": {},
             "name": "EphemeralItems",
+            "qualifiedName": "demodata.foo.ephemeralitems",
             "tags": []
         }
     },
@@ -1893,6 +1878,7 @@
         "json": {
             "customProperties": {},
             "name": "FinalItems",
+            "qualifiedName": "demodata.foo.finalitems",
             "tags": []
         }
     },
@@ -2044,6 +2030,7 @@
         "json": {
             "customProperties": {},
             "name": "Items",
+            "qualifiedName": "demodata.foo.items",
             "description": "Description for table Items of schema Foo.",
             "tags": []
         }
@@ -2196,6 +2183,7 @@
         "json": {
             "customProperties": {},
             "name": "Persons",
+            "qualifiedName": "demodata.foo.persons",
             "tags": []
         }
     },
@@ -2372,6 +2360,7 @@
         "json": {
             "customProperties": {},
             "name": "SalesReason",
+            "qualifiedName": "demodata.foo.salesreason",
             "tags": []
         }
     },
@@ -2550,6 +2539,7 @@
                 "view_definition": "CREATE VIEW Foo.PersonsView AS SELECT * FROM Foo.Persons;\n"
             },
             "name": "PersonsView",
+            "qualifiedName": "demodata.foo.personsview",
             "tags": []
         }
     },
@@ -4433,6 +4423,7 @@
         "json": {
             "customProperties": {},
             "name": "ProductsNew",
+            "qualifiedName": "newdata.dbo.productsnew",
             "tags": []
         }
     },
@@ -4706,6 +4697,7 @@
         "json": {
             "customProperties": {},
             "name": "ItemsNew",
+            "qualifiedName": "newdata.foonew.itemsnew",
             "tags": []
         }
     },
@@ -4869,6 +4861,7 @@
         "json": {
             "customProperties": {},
             "name": "PersonsNew",
+            "qualifiedName": "newdata.foonew.personsnew",
             "tags": []
         }
     },
@@ -5047,6 +5040,7 @@
                 "view_definition": "CREATE VIEW FooNew.View1 AS\nSELECT LastName, FirstName\nFROM FooNew.PersonsNew\nWHERE Age > 18\n"
             },
             "name": "View1",
+            "qualifiedName": "newdata.foonew.view1",
             "tags": []
         }
     },
@@ -6000,7 +5994,7 @@
 },
 {
     "entityType": "dataJob",
-    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(mssql,Weekly Demo Data Backup,PROD),Weekly Demo Data Backup)",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(mssql,Weekly Demo Data Backup,PROD),Set database to read only)",
     "changeType": "UPSERT",
     "aspectName": "status",
     "aspect": {

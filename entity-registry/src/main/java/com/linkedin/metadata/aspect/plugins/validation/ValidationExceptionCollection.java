@@ -87,7 +87,7 @@ public class ValidationExceptionCollection
             || !subTypeHashCodes.get(ValidationSubType.FILTER).contains(hashCode));
   }
 
-  // Message for logs: full per-entity/aspect breakdown, including the submitted aspect payloads.
+  // Message for logs: full per-entity/aspect breakdown, without the submitted aspects.
   @Override
   public String toString() {
     return String.format(

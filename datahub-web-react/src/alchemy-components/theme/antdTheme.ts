@@ -89,6 +89,9 @@ export const antdTheme: ThemeConfig = {
 function getThemedComponents(colors: Theme['colors']): ThemeConfig['components'] {
     return {
         Checkbox: { colorBorder: colors.borderCheckbox },
+        // wireframe keeps antd 4's selected radio, a ring and dot instead of a solid fill.
+        // GlobalThemeStyles sets its colors.
+        Radio: { wireframe: true },
         Form: { labelColor: colors.text },
         Progress: { defaultColor: colors.buttonFillBrand, remainingColor: colors.bgSurfaceDisabled },
         Tabs: { itemColor: colors.textSecondary },

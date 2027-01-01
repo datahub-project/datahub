@@ -561,3 +561,10 @@ tasks.register('clusterMigrationRemoteTest', Test) {
   }
   outputs.upToDateWhen { false }
 }
+
+tasks.register('checkTestDuplicates', Exec) {
+  group = 'verification'
+  description = 'Check Java tests for new duplicates against BASE (default HEAD)'
+  workingDir rootProject.projectDir
+  commandLine 'bash', '.github/scripts/check_upgrade_duplicates.sh'
+}

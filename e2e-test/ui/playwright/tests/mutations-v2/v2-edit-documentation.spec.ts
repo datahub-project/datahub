@@ -10,7 +10,7 @@
 
 import { test, expect } from '../../fixtures/base-test';
 import { EntityDocumentationPage } from '../../pages/entity-documentation.page';
-import { DomainTag, TestTag } from '../../utils/test-tags';
+import { DomainTag, Requires, TestTag } from '../../utils/test-tags';
 
 test.use({ featureName: 'mutations-v2' });
 
@@ -30,7 +30,7 @@ function getSampleUrl(path?: string): string {
 // Tests are serial because they mutate the same dataset's documentation/links.
 test.describe.configure({ mode: 'serial' });
 
-test.describe('edit documentation and link to dataset', { tag: [TestTag.P0] }, () => {
+test.describe('edit documentation and link to dataset', { tag: [TestTag.P0, Requires.DockerFreeInvestigation] }, () => {
   let docPage: EntityDocumentationPage;
 
   test.beforeEach(async ({ page, logger, logDir, apiMock }) => {

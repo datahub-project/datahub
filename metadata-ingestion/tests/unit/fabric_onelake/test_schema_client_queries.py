@@ -114,6 +114,7 @@ def test_stream_usage_history_binds_naive_utc_and_filters_failures(
             start_time=datetime(2024, 1, 1, tzinfo=timezone.utc),
             statement_type="Query",
             login_name="user@example.com",
+            program_name="client",
             row_count=3,
             status="Succeeded",
             command=f"SELECT {i}",

@@ -68,6 +68,7 @@
     "pagination.nextPage": "Neste side",
     "pagination.pageSize": "{{size}} / side",
     "pagination.previousPage": "Forrige side",
+    "pill.beta": "Beta",
     "radio.label": "Etikett",
     "resizablePills.moreHiddenCount_one": "{{count}} element til skjult",
     "resizablePills.moreHiddenCount_other": "{{count}} elementer til skjult",

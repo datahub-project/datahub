@@ -13,6 +13,7 @@
             },
             "externalUrl": "https://console.cloud.google.com/storage/browser/_details/my-test-bucket/folder_a/folder_aa/folder_aaa/chord_progressions_avro.avro",
             "name": "chord_progressions_avro.avro",
+            "qualifiedName": "my-test-bucket/folder_a/folder_aa/folder_aaa/chord_progressions_avro.avro",
             "description": "",
             "tags": []
         }
@@ -629,6 +630,7 @@
             },
             "externalUrl": "https://console.cloud.google.com/storage/browser/_details/my-test-bucket/folder_a/folder_aa/folder_aaa/chord_progressions_csv.csv",
             "name": "chord_progressions_csv.csv",
+            "qualifiedName": "my-test-bucket/folder_a/folder_aa/folder_aaa/chord_progressions_csv.csv",
             "description": "",
             "tags": []
         }

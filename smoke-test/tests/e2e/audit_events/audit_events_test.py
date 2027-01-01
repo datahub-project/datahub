@@ -6,9 +6,15 @@ from typing import Dict, List, Set
 import pytest
 
 from datahub.cli import cli_utils
+from tests.e2e.privileges.utils import (
+    create_ingestion_source_payload,
+    update_ingestion_source_payload,
+)
 from tests.e2e.tokens.token_utils import (
     assert_graphql_mutation_succeeded,
+    create_personal_access_token,
     removeUser,
+    revoke_access_token,
     revoke_tokens_matching,
     token_name_filter,
     wait_for_no_tokens_matching,
@@ -133,7 +139,7 @@ def test_audit_token_events(auth_session, token_audit_user):
     user_session = login_as(TOKEN_AUDIT_USER_EMAIL, DEFAULT_AUDIT_USER_PASSWORD)
 
     create_started_ms = audit_action_started_ms()
-    res_data = generateAccessToken_v2(
+    res_data = create_personal_access_token(
         user_session, TOKEN_AUDIT_USER_URN, TOKEN_AUDIT_TOKEN_NAME
     )
     assert_graphql_mutation_succeeded(res_data)
@@ -151,7 +157,7 @@ def test_audit_token_events(auth_session, token_audit_user):
     )
 
     revoke_started_ms = audit_action_started_ms()
-    res_data = revokeAccessToken(user_session, user_token_id)
+    res_data = revoke_access_token(user_session, user_token_id)
     assert res_data
     assert res_data["data"]
     assert res_data["data"]["revokeAccessToken"]
@@ -337,59 +343,14 @@ def test_policy_events(auth_session):
 
 def test_ingestion_source_events(auth_session):
     user_session = auth_session
-    json = {
-        "query": """mutation createIngestionSource($input: UpdateIngestionSourceInput!) {\n
-            createIngestionSource(input: $input)\n}""",
-        "variables": {
-            "input": {
-                "type": "snowflake",
-                "name": "test",
-                "config": {
-                    "recipe": """{\"source\":{\"type\":\"snowflake\",\"config\":{
-                    \"account_id\":null,
-                    \"include_table_lineage\":true,
-                    \"include_view_lineage\":true,
-                    \"include_tables\":true,
-                    \"include_views\":true,
-                    \"profiling\":{\"enabled\":true,\"profile_table_level_only\":true},
-                    \"stateful_ingestion\":{\"enabled\":true}}}}""",
-                    "executorId": "default",
-                    "debugMode": False,
-                    "extraArgs": [],
-                },
-            }
-        },
-    }
+    json = create_ingestion_source_payload()
     response = user_session.post(f"{get_frontend_url()}/api/v2/graphql", json=json)
     response.raise_for_status()
     res_data = response.json()
     assert res_data["data"]["createIngestionSource"]
     ingestion_source_urn = res_data["data"]["createIngestionSource"]
 
-    json = {
-        "query": """mutation updateIngestionSource($urn: String!, $input: UpdateIngestionSourceInput!) {\n
-            updateIngestionSource(urn: $urn, input: $input)\n}""",
-        "variables": {
-            "urn": ingestion_source_urn,
-            "input": {
-                "type": "snowflake",
-                "name": "test updated",
-                "config": {
-                    "recipe": """{\"source\":{\"type\":\"snowflake\",\"config\":{
-                                 \"account_id\":null,
-                                 \"include_table_lineage\":true,
-                                 \"include_view_lineage\":true,
-                                 \"include_tables\":true,
-                                 \"include_views\":true,
-                                 \"profiling\":{\"enabled\":true,\"profile_table_level_only\":true},
-                                 \"stateful_ingestion\":{\"enabled\":true}}}}""",
-                    "executorId": "default",
-                    "debugMode": False,
-                    "extraArgs": [],
-                },
-            },
-        },
-    }
+    json = update_ingestion_source_payload(ingestion_source_urn)
     response = user_session.post(f"{get_frontend_url()}/api/v2/graphql", json=json)
     response.raise_for_status()
     res_data = response.json()
@@ -522,82 +483,6 @@ def test_policy_create_delete(auth_session):
         ["CreatePolicyEvent", "DeletePolicyEvent"],
         ["urn:li:corpuser:datahub", "urn:li:corpuser:admin"],
     )
-
-
-def generateAccessToken_v2(session, actorUrn, token_name: str):
-    # Create new token
-    json = {
-        "query": """mutation createAccessToken($input: CreateAccessTokenInput!) {
-            createAccessToken(input: $input) {
-              accessToken
-              metadata {
-                id
-                actorUrn
-                ownerUrn
-                name
-                description
-              }
-            }
-        }""",
-        "variables": {
-            "input": {
-                "type": "PERSONAL",
-                "actorUrn": actorUrn,
-                "duration": "ONE_HOUR",
-                "name": token_name,
-            }
-        },
-    }
-
-    response = session.post(f"{get_frontend_url()}/api/v2/graphql", json=json)
-    response.raise_for_status()
-    return response.json()
-
-
-def listAccessTokens(session, filters):
-    if filters is None:
-        filters = []
-    # Get count of existing tokens
-    input = {"start": 0, "count": 20}
-
-    if filters:
-        input["filters"] = filters
-
-    json = {
-        "query": """query listAccessTokens($input: ListAccessTokenInput!) {
-            listAccessTokens(input: $input) {
-              start
-              count
-              total
-              tokens {
-                urn
-                id
-                actorUrn
-                ownerUrn
-              }
-            }
-        }""",
-        "variables": {"input": input},
-    }
-
-    response = session.post(f"{get_frontend_url()}/api/v2/graphql", json=json)
-    response.raise_for_status()
-    return response.json()
-
-
-def revokeAccessToken(session, tokenId):
-    # Revoke token
-    json = {
-        "query": """mutation revokeAccessToken($tokenId: String!) {
-            revokeAccessToken(tokenId: $tokenId)
-        }""",
-        "variables": {"tokenId": tokenId},
-    }
-
-    response = session.post(f"{get_frontend_url()}/api/v2/graphql", json=json)
-    response.raise_for_status()
-
-    return response.json()
 
 
 def searchForAuditEvents(

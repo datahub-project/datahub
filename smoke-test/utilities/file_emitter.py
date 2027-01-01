@@ -22,3 +22,10 @@ class FileEmitter:
 
     def close(self):
         self.sink.close()
+
+
+def emit_batch(filename: str, run_id: str, mcps) -> None:
+    emitter = FileEmitter(filename, run_id=run_id)
+    for mcp in mcps:
+        emitter.emit(mcp)
+    emitter.close()

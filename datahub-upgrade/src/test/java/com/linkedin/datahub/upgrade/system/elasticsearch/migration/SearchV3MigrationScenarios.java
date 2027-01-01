@@ -904,7 +904,8 @@ abstract class SearchV3MigrationScenarios {
         Set::of,
         deployVersion,
         harness.buildIndicesConfig,
-        harness.updateIndicesService);
+        harness.updateIndicesService,
+        harness.config.getEntityIndex());
   }
 
   private UpgradeStepResult run(UpgradeStep step) {

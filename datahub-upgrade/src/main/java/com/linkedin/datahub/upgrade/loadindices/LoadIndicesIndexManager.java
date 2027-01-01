@@ -2,20 +2,21 @@ package com.linkedin.datahub.upgrade.loadindices;
 
 import com.linkedin.gms.factory.search.SearchClusterRegistry;
 import com.linkedin.metadata.config.search.SearchComponent;
-import com.linkedin.metadata.graph.elastic.ElasticSearchGraphService;
 import com.linkedin.metadata.search.elasticsearch.SearchClients;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ESIndexBuilder;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ReindexConfig;
-import com.linkedin.metadata.systemmetadata.ElasticSearchSystemMetadataService;
+import com.linkedin.metadata.shared.ElasticSearchIndexed;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.metadata.utils.elasticsearch.responses.GetIndexResponse;
 import io.datahubproject.metadata.context.OperationContext;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.Getter;
@@ -43,6 +44,7 @@ public class LoadIndicesIndexManager {
   private final SearchClientShim<?> searchClient;
   private final IndexConvention indexConvention;
   private final ESIndexBuilder indexBuilder;
+  private final List<ElasticSearchIndexed> indexedServices;
   @Nullable private final SearchClusterRegistry searchClusterRegistry;
   private List<ReindexConfig> managedIndexConfigs;
 
@@ -53,21 +55,28 @@ public class LoadIndicesIndexManager {
   // values rather than the search-context id, so any family changing prefix forces rediscovery.
   private List<String> discoveredForPrefixes = null;
 
+  /**
+   * @param indexedServices the active Elasticsearch-indexed services; the global indices they own
+   *     (see {@link ElasticSearchIndexed#getGlobalIndexNames}) are managed with the entity indices
+   */
   public LoadIndicesIndexManager(
       SearchClientShim<?> searchClient,
       IndexConvention indexConvention,
-      ESIndexBuilder indexBuilder) {
-    this(searchClient, indexConvention, indexBuilder, null);
+      ESIndexBuilder indexBuilder,
+      @Nonnull List<ElasticSearchIndexed> indexedServices) {
+    this(searchClient, indexConvention, indexBuilder, indexedServices, null);
   }
 
   public LoadIndicesIndexManager(
       SearchClientShim<?> searchClient,
       IndexConvention indexConvention,
       ESIndexBuilder indexBuilder,
+      @Nonnull List<ElasticSearchIndexed> indexedServices,
       @Nullable SearchClusterRegistry searchClusterRegistry) {
     this.searchClient = searchClient;
     this.indexConvention = indexConvention;
     this.indexBuilder = indexBuilder;
+    this.indexedServices = List.copyOf(indexedServices);
     this.searchClusterRegistry = searchClusterRegistry;
     // Delay index discovery until first use
     this.managedIndexConfigs = new ArrayList<>();
@@ -75,9 +84,9 @@ public class LoadIndicesIndexManager {
 
   /**
    * Discovers all DataHub indices that should have settings managed during bulk operations. This
-   * includes entity indices (V2/V3 and semantic), graph service indices, and system metadata
-   * indices since these are all stored in SQL and will be modified by load indices operations.
-   * Timeseries indices are excluded since they are not stored in SQL.
+   * includes entity indices (V2/V3 and semantic) and the global indices (graph, system metadata) of
+   * the services on Elasticsearch, since these are all stored in SQL and will be modified by load
+   * indices operations. Timeseries indices are excluded since they are not stored in SQL.
    *
    * @param opContext the operation context
    * @return List of ReindexConfig objects for managed indices
@@ -113,70 +122,36 @@ public class LoadIndicesIndexManager {
       }
     }
 
-    // Get graph service index
-    String graphIndexName =
-        indexConvention.getIndexName(
-            opContext, SearchComponent.GRAPH, ElasticSearchGraphService.INDEX_NAME);
-    log.debug("Querying graph service index: {}", graphIndexName);
-    GetIndexRequest graphRequest = new GetIndexRequest(graphIndexName);
-    try {
-      GetIndexResponse graphResponse =
-          clientFor(opContext, graphIndexName)
-              .getIndex(opContext, graphRequest, RequestOptions.DEFAULT);
-      String[] graphIndices = graphResponse.getIndices();
-      for (String indexName : graphIndices) {
-        try {
-          ReindexConfig config =
-              builderFor(opContext, indexName)
-                  .buildReindexState(
-                      opContext, indexName, Map.<String, Object>of(), Map.<String, Object>of());
-          configs.add(config);
-          log.debug("Added graph service index config: {}", indexName);
-        } catch (IOException e) {
-          log.warn(
-              "Failed to build reindex config for graph index {}: {}", indexName, e.getMessage());
+    // Global indices (graph, system metadata) of the services that are on Elasticsearch. A store
+    // on another backend owns no index here, so none is queried for it.
+    for (String globalIndexName : globalIndexNames(opContext)) {
+      log.debug("Querying global index: {}", globalIndexName);
+      GetIndexRequest globalRequest = new GetIndexRequest(globalIndexName);
+      try {
+        GetIndexResponse globalResponse =
+            clientFor(opContext, globalIndexName)
+                .getIndex(opContext, globalRequest, RequestOptions.DEFAULT);
+        for (String indexName : globalResponse.getIndices()) {
+          try {
+            ReindexConfig config =
+                builderFor(opContext, indexName)
+                    .buildReindexState(
+                        opContext, indexName, Map.<String, Object>of(), Map.<String, Object>of());
+            configs.add(config);
+            log.debug("Added global index config: {}", indexName);
+          } catch (IOException e) {
+            log.warn(
+                "Failed to build reindex config for global index {}: {}",
+                indexName,
+                e.getMessage());
+          }
         }
+      } catch (Exception e) {
+        log.debug(
+            "Global index {} does not exist or is not accessible: {}",
+            globalIndexName,
+            e.getMessage());
       }
-    } catch (Exception e) {
-      log.debug(
-          "Graph service index {} does not exist or is not accessible: {}",
-          graphIndexName,
-          e.getMessage());
-    }
-
-    // Get system metadata index
-    String systemMetadataIndexName =
-        indexConvention.getIndexName(
-            opContext,
-            SearchComponent.SYSTEM_METADATA,
-            ElasticSearchSystemMetadataService.INDEX_NAME);
-    log.debug("Querying system metadata index: {}", systemMetadataIndexName);
-    GetIndexRequest systemMetadataRequest = new GetIndexRequest(systemMetadataIndexName);
-    try {
-      GetIndexResponse systemMetadataResponse =
-          clientFor(opContext, systemMetadataIndexName)
-              .getIndex(opContext, systemMetadataRequest, RequestOptions.DEFAULT);
-      String[] systemMetadataIndices = systemMetadataResponse.getIndices();
-      for (String indexName : systemMetadataIndices) {
-        try {
-          ReindexConfig config =
-              builderFor(opContext, indexName)
-                  .buildReindexState(
-                      opContext, indexName, Map.<String, Object>of(), Map.<String, Object>of());
-          configs.add(config);
-          log.debug("Added system metadata index config: {}", indexName);
-        } catch (IOException e) {
-          log.warn(
-              "Failed to build reindex config for system metadata index {}: {}",
-              indexName,
-              e.getMessage());
-        }
-      }
-    } catch (Exception e) {
-      log.debug(
-          "System metadata index {} does not exist or is not accessible: {}",
-          systemMetadataIndexName,
-          e.getMessage());
     }
 
     // Semantic entity indices use *index_v2_semantic and live on the SEMANTIC client. They are
@@ -292,6 +267,16 @@ public class LoadIndicesIndexManager {
 
     settingsOptimized = false;
     log.info("Successfully restored settings to configured values for all managed indices");
+  }
+
+  /** Union of the global indices of the active services, in service order. */
+  @Nonnull
+  private Set<String> globalIndexNames(@Nonnull OperationContext opContext) {
+    Set<String> names = new LinkedHashSet<>();
+    for (ElasticSearchIndexed service : indexedServices) {
+      names.addAll(service.getGlobalIndexNames(opContext));
+    }
+    return names;
   }
 
   @Nonnull

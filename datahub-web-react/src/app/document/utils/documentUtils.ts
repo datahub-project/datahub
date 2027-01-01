@@ -347,6 +347,8 @@ export const ALLOWED_RELATED_ASSET_TYPES: Record<string, EntityType> = {
     glossaryterm: EntityType.GlossaryTerm,
     glossarynode: EntityType.GlossaryNode,
     tag: EntityType.Tag,
+    metric: EntityType.Metric,
+    semanticmodel: EntityType.SemanticModel,
 };
 
 /**

@@ -1,6 +1,7 @@
 import ipaddress
 import logging
 import pathlib
+import re
 import socket
 import tempfile
 from collections import OrderedDict, defaultdict
@@ -263,6 +264,15 @@ class LookerManifest:
 
     local_dependencies: List[str]
     remote_dependencies: List[LookerRemoteDependency]
+
+
+# A remote_dependency name is free text in manifest.lkml. Only plain identifiers
+# are accepted, because the name is also used as a project key in include paths.
+_REMOTE_DEPENDENCY_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+
+
+def is_valid_remote_dependency_name(name: str) -> bool:
+    return _REMOTE_DEPENDENCY_NAME_RE.fullmatch(name) is not None
 
 
 # git:// is omitted: it is unauthenticated and not a typical Looker remote_dependency URL.
@@ -750,6 +760,7 @@ class LookMLSource(StatefulIngestionSourceBase):
             platform=self.source_config.platform_name,
             name=looker_view.id.get_view_dataset_name(self.source_config),
             display_name=looker_view.id.view_name,
+            qualified_name=looker_view.id.get_view_dataset_name(self.source_config),
             platform_instance=platform_detail.platform_instance,
             env=platform_detail.env,
             subtype=DatasetSubTypes.VIEW,
@@ -944,11 +955,25 @@ class LookMLSource(StatefulIngestionSourceBase):
                 # we don't need to clone it again.
                 continue
 
+            if not is_valid_remote_dependency_name(remote_project.name):
+                self.reporter.num_remote_dependencies_skipped += 1
+                self.reporter.warning(
+                    title="Skipped remote LookML dependency with an invalid name",
+                    message=(
+                        "Did not clone a remote_dependency from manifest.lkml because "
+                        "its name is not a plain identifier (letters, digits, '_', "
+                        "'-' and '.')."
+                    ),
+                    context=f"project={remote_project.name!r}",
+                )
+                continue
+
             url_check = check_remote_dependency_url(
                 url=remote_project.url,
                 allowed_pattern=self.source_config.remote_dependency_domain_pattern,
             )
             if not url_check.allowed:
+                self.reporter.num_remote_dependencies_skipped += 1
                 self.reporter.warning(
                     title="Skipped remote LookML dependency",
                     message=(
@@ -963,7 +988,9 @@ class LookMLSource(StatefulIngestionSourceBase):
                 )
                 continue
 
-            p_cloner = GitClone(f"{tmp_dir}/_remote_/{remote_project.name}")
+            # GitClone adds its own uuid folder, so the untrusted name never
+            # becomes part of a filesystem path.
+            p_cloner = GitClone(f"{tmp_dir}/_remote_")
             try:
                 # TODO: For 100% correctness, we should be consulting
                 # the manifest lock file for the exact ref to use.

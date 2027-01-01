@@ -14,6 +14,7 @@ from datahub.ingestion.source.kafka_connect.common import (
     get_dataset_name,
     has_three_level_hierarchy,
 )
+from datahub.ingestion.source.kafka_connect.java_regex import java_pattern_class
 from datahub.ingestion.source.kafka_connect.source_connectors import (
     ConfluentJDBCSourceConnector,
 )
@@ -277,7 +278,7 @@ class TestConnectorConfigValidation:
 
             # Apply regex transformation
             try:
-                from java.util.regex import Pattern
+                Pattern = java_pattern_class()
 
                 pattern = Pattern.compile(transform_regex)
                 matcher = pattern.matcher(original_topic)

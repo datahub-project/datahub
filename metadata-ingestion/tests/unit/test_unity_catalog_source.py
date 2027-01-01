@@ -1,5 +1,6 @@
+import dataclasses
 from typing import List, Tuple, Type, TypeVar
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import ANY, MagicMock, Mock, patch
 
 import pytest
 from databricks.sdk.core import DatabricksError
@@ -11,7 +12,13 @@ from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.report import EntityFilterReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.unity.config import UnityCatalogSourceConfig
-from datahub.ingestion.source.unity.proxy_types import Column, Schema, Table, Volume
+from datahub.ingestion.source.unity.proxy_types import (
+    Column,
+    Schema,
+    Table,
+    TableReference,
+    Volume,
+)
 from datahub.ingestion.source.unity.source import UnityCatalogSource
 from datahub.metadata.schema_classes import _Aspect
 
@@ -250,6 +257,105 @@ class TestUnityCatalogSource:
             usage_data_source=config.usage_data_source,
             databricks_api_page_size=200,
         )
+
+    @staticmethod
+    def _dq_source(mock_unity_proxy):
+        config = UnityCatalogSourceConfig.model_validate(
+            {
+                "token": "test_token",
+                "workspace_url": "https://test.databricks.com",
+                "warehouse_id": "test_warehouse",
+                "include_hive_metastore": False,
+                "data_quality": {"enabled": True},
+            }
+        )
+        source = UnityCatalogSource.create(config, PipelineContext(run_id="test_run"))
+        source.dq_tables["table-uuid"] = TableReference(
+            catalog="my_catalog", schema="my_schema", table="my_table"
+        )
+        return source
+
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogDataQualityExtractor")
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
+    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
+    def test_data_quality_stage_runs_extractor_when_warehouse_starts(
+        self, mock_hive_proxy, mock_unity_proxy, mock_extractor
+    ):
+        source = self._dq_source(mock_unity_proxy)
+        source.unity_catalog_api_proxy.start_warehouse.return_value = Mock()
+        sentinel = Mock()
+        mock_extractor.return_value.get_workunits.return_value = [sentinel]
+
+        workunits = list(source._gen_data_quality_workunits())
+
+        assert workunits == [sentinel]
+        source.unity_catalog_api_proxy.start_warehouse.return_value.result.assert_called_once()
+        mock_extractor.return_value.get_workunits.assert_called_once()
+        (passed_tables,) = mock_extractor.return_value.get_workunits.call_args.args
+        assert passed_tables is source.dq_tables
+        assert not source.report.failures
+
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogDataQualityExtractor")
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
+    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
+    def test_data_quality_stage_warns_when_no_warehouse(
+        self, mock_hive_proxy, mock_unity_proxy, mock_extractor
+    ):
+        source = self._dq_source(mock_unity_proxy)
+        source.unity_catalog_api_proxy.start_warehouse.return_value = None
+
+        workunits = list(source._gen_data_quality_workunits())
+
+        assert workunits == []
+        mock_extractor.assert_not_called()
+        # Data quality is optional, so a missing warehouse must not fail the run.
+        assert not source.report.failures
+        assert [w.message for w in source.report.warnings] == [
+            "SQL warehouse not found"
+        ]
+
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogDataQualityExtractor")
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
+    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
+    def test_data_quality_stage_skips_warehouse_without_tables(
+        self, mock_hive_proxy, mock_unity_proxy, mock_extractor
+    ):
+        source = self._dq_source(mock_unity_proxy)
+        source.dq_tables.clear()
+
+        assert list(source._gen_data_quality_workunits()) == []
+        # No table to match results against, so no warehouse cold start.
+        source.unity_catalog_api_proxy.start_warehouse.assert_not_called()
+        mock_extractor.assert_not_called()
+
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogDataQualityExtractor")
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
+    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
+    def test_profiling_warehouse_failure_does_not_skip_data_quality(
+        self, mock_hive_proxy, mock_unity_proxy, mock_extractor
+    ):
+        source = self._dq_source(mock_unity_proxy)
+        sentinel = Mock()
+        mock_extractor.return_value.get_workunits.return_value = [sentinel]
+        # Profiling's warehouse start fails; data quality's later start succeeds.
+        with (
+            patch.object(
+                type(source.config), "is_profiling_enabled", return_value=True
+            ),
+            patch.object(
+                source,
+                "_start_warehouse_or_report_failure",
+                side_effect=[False, True],
+            ),
+            patch.object(source, "process_catalogs", return_value=[]),
+            patch.object(source, "process_genie_spaces", return_value=[]),
+            patch.object(source, "_gen_deferred_lineage", return_value=[]),
+            patch.object(source, "get_view_lineage", return_value=[]),
+        ):
+            workunits = list(source.get_workunits_internal())
+
+        assert sentinel in workunits
+        mock_extractor.return_value.get_workunits.assert_called_once()
 
     def test_test_connection_with_page_size_config(self):
         """Test that test_connection properly handles databricks_api_page_size."""
@@ -538,7 +644,6 @@ class TestUnityCatalogSource:
         from datahub.ingestion.api.common import PipelineContext
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Model,
             ModelVersion,
             Schema,
@@ -557,20 +662,9 @@ class TestUnityCatalogSource:
         source = UnityCatalogSource.create(config, ctx)
 
         # Create test schema
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="test_catalog",
             name="test_catalog",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -648,7 +742,6 @@ class TestUnityCatalogSource:
         from datahub.ingestion.api.common import PipelineContext
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Model,
             ModelRunDetails,
             ModelSignature,
@@ -669,20 +762,9 @@ class TestUnityCatalogSource:
         source = UnityCatalogSource.create(config, ctx)
 
         # Create test schema
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="test_catalog",
             name="test_catalog",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -764,7 +846,6 @@ class TestUnityCatalogSource:
         from datahub.ingestion.api.common import PipelineContext
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Model,
             ModelVersion,
             Schema,
@@ -783,20 +864,9 @@ class TestUnityCatalogSource:
         source = UnityCatalogSource.create(config, ctx)
 
         # Create test schema
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="test_catalog",
             name="test_catalog",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -858,7 +928,6 @@ class TestUnityCatalogSource:
         from datahub.ingestion.api.common import PipelineContext
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Model,
             ModelRunDetails,
             ModelVersion,
@@ -878,20 +947,9 @@ class TestUnityCatalogSource:
         source = UnityCatalogSource.create(config, ctx)
 
         # Create test schema
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="test_catalog",
             name="test_catalog",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -987,25 +1045,13 @@ class TestUnityCatalogMetricViews:
 
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Schema,
             Table,
         )
 
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="c",
             name="c",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -1143,25 +1189,13 @@ class TestUnityCatalogMetricViews:
         from datahub.ingestion.source.unity import proxy_types
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Schema,
             Table,
         )
 
-        metastore = Metastore(
-            id="m",
-            name="m",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="c",
             name="c",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -1203,25 +1237,13 @@ class TestUnityCatalogMetricViews:
         from datahub.ingestion.source.unity import proxy_types
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Schema,
             Table,
         )
 
-        metastore = Metastore(
-            id="m",
-            name="m",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="c",
             name="c",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -1287,7 +1309,6 @@ class TestUnityCatalogMetricViews:
         ref = _parse_metric_view_source(
             raw,
             default_catalog=table.ref.catalog,
-            default_metastore=table.ref.metastore,
         )
         if expected_none:
             assert ref is None
@@ -1305,7 +1326,6 @@ class TestUnityCatalogMetricViews:
         ref = _parse_metric_view_source(
             "sch.tab",
             default_catalog=table.ref.catalog,
-            default_metastore=table.ref.metastore,
         )
         assert ref is not None
         assert ref.catalog == "c"
@@ -1320,7 +1340,6 @@ class TestUnityCatalogMetricViews:
         ref = _parse_metric_view_source(
             "`db.with.dots`.schema.table",
             default_catalog=table.ref.catalog,
-            default_metastore=table.ref.metastore,
         )
         assert ref is not None
         assert ref.catalog == "db.with.dots"
@@ -1413,26 +1432,14 @@ class TestUnityCatalogMetricViews:
 
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Schema,
             Table,
         )
 
         source = self._build_source(include_metric_views=True)
-        metastore = Metastore(
-            id="m",
-            name="m",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="c",
             name="c",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -3009,25 +3016,13 @@ class TestUnityCatalogMlModelControls:
 
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Model,
             Schema,
         )
 
-        metastore = Metastore(
-            id="m",
-            name="m",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="c",
             name="c",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -3118,27 +3113,15 @@ class TestUnityCatalogMlModelControls:
 
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Model,
             ModelVersion,
             Schema,
         )
 
         source = self._build_source(env="DEV")
-        metastore = Metastore(
-            id="m",
-            name="m",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="c",
             name="c",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -3199,23 +3182,11 @@ class TestUnityCatalogViewFiltering:
     def _build_table(name: str, table_type: TableType) -> tuple:
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
         )
 
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="c",
             name="c",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -3254,6 +3225,32 @@ class TestUnityCatalogViewFiltering:
 
         source.unity_catalog_api_proxy.tables = _stub_tables  # type: ignore[assignment]
         return list(source.process_tables(schema))
+
+    def test_data_quality_tracks_tables_by_id_independently_of_profiling(self):
+        source = self._build_source(
+            data_quality={"enabled": True},
+            profiling={"enabled": True, "pattern": {"deny": [".*"]}},
+        )
+        table, schema = self._build_table("events", TableType.MANAGED)
+        table = dataclasses.replace(table, table_id="uuid-1")
+        self._run(source, table, schema)
+        # Denied by profiling.pattern, yet still covered by data quality.
+        assert not list(source.tables.values())
+        assert dict(source.dq_tables.items()) == {"uuid-1": table.ref}
+
+    def test_data_quality_skips_views_and_hive_metastore(self):
+        source = self._build_source(data_quality={"enabled": True})
+        view, schema = self._build_table("my_view", TableType.VIEW)
+        self._run(source, dataclasses.replace(view, table_id="uuid-v"), schema)
+        hive_schema = dataclasses.replace(
+            schema, catalog=dataclasses.replace(schema.catalog, name="hive_metastore")
+        )
+        hive_table, _ = self._build_table("events", TableType.MANAGED)
+        hive_table = dataclasses.replace(
+            hive_table, schema=hive_schema, table_id="uuid-h"
+        )
+        self._run(source, hive_table, hive_schema)
+        assert not list(source.dq_tables.keys())
 
     def test_include_views_false_drops_view(self):
         source = self._build_source(include_views=False)
@@ -3321,21 +3318,9 @@ class TestUnityCatalogVolumes:
 
     @staticmethod
     def _schema() -> Schema:
-        from datahub.ingestion.source.unity.proxy_types import Catalog, Metastore
+        from datahub.ingestion.source.unity.proxy_types import Catalog
 
-        metastore = Metastore(
-            id="m",
-            name="m",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
-        catalog = Catalog(
-            id="c", name="c", metastore=metastore, comment=None, owner=None, type=None
-        )
+        catalog = Catalog(id="c", name="c", comment=None, owner=None, type=None)
         return Schema(id="c.s", name="s", catalog=catalog, comment=None, owner=None)
 
     @staticmethod

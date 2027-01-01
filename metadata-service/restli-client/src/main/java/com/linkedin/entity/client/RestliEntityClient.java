@@ -1,5 +1,6 @@
 package com.linkedin.entity.client;
 
+import static com.linkedin.metadata.Constants.ALL_PROPOSALS_REJECTED_MESSAGE;
 import static com.linkedin.metadata.Constants.RESTLI_SUCCESS;
 import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 
@@ -93,6 +94,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -597,8 +599,11 @@ public class RestliEntityClient extends BaseClient implements EntityClient {
             .inputParam(input)
             .filterParam(newFilter(requestFilters))
             .startParam(start)
-            .fulltextParam(searchFlags != null ? searchFlags.isFulltext() : null)
             .countParam(count);
+    // The request builder rejects a null parameter, and an unset flag is null.
+    if (searchFlags != null && searchFlags.isFulltext() != null) {
+      requestBuilder.fulltextParam(searchFlags.isFulltext());
+    }
     requestBuilder.searchFlagsParam(opContext.getSearchContext().getSearchFlags());
 
     return sendClientRequest(requestBuilder, opContext).getEntity();
@@ -1132,64 +1137,161 @@ public class RestliEntityClient extends BaseClient implements EntityClient {
       boolean async)
       throws RemoteInvocationException {
 
-    List<String> response = new ArrayList<>();
+    List<RestLiResponseException> rejectedGroups = Collections.synchronizedList(new ArrayList<>());
+    List<List<String>> groups =
+        sendInBatches(
+            metadataChangeProposals,
+            batch -> {
+              try {
+                log.debug("Executing batchIngestProposals with batch size: {}", batch.size());
+                final AspectsDoIngestProposalBatchRequestBuilder requestBuilder =
+                    ASPECTS_REQUEST_BUILDERS
+                        .actionIngestProposalBatch()
+                        .proposalsParam(new MetadataChangeProposalArray(batch))
+                        .asyncParam(String.valueOf(async));
+                String result = sendClientRequest(requestBuilder, opContext).getEntity();
 
+                if (RESTLI_SUCCESS.equals(result)) {
+                  return batch.stream()
+                      .map(
+                          mcp -> {
+                            if (mcp.getEntityUrn() != null) {
+                              return mcp.getEntityUrn().toString();
+                            } else {
+                              EntitySpec entitySpec =
+                                  opContext.getEntityRegistry().getEntitySpec(mcp.getEntityType());
+                              return EntityKeyUtils.getUrnFromProposal(
+                                      mcp, entitySpec.getKeyAspectSpec())
+                                  .toString();
+                            }
+                          })
+                      .collect(Collectors.toList());
+                }
+                if (result != null && result.startsWith(RESTLI_SUCCESS)) {
+                  // Written without some of its proposals ("success; skipped ...").
+                  // The response doesn't say which urns were written, so none of
+                  // this group's are reported.
+                  log.warn("batchIngestProposals: {}", result);
+                }
+                return Collections.<String>emptyList();
+              } catch (RestLiResponseException e) {
+                if (isEveryProposalRejected(e)) {
+                  rejectedGroups.add(e);
+                  return Collections.<String>emptyList();
+                }
+                throw new RuntimeException(e);
+              } catch (RemoteInvocationException e) {
+                throw new RuntimeException(e);
+              }
+            });
+
+    List<String> response = new ArrayList<>();
+    groups.forEach(response::addAll);
+
+    // As in JavaEntityClient: a group whose proposals were all rejected fails the call only when
+    // no other group was written.
+    if (!groups.isEmpty() && rejectedGroups.size() == groups.size()) {
+      RestLiResponseException rejected = rejectedGroups.get(0);
+      throw new IllegalArgumentException(rejected.getServiceErrorMessage(), rejected);
+    }
+    return response;
+  }
+
+  /**
+   * Writes the proposals as {@link #batchIngestProposals} does, and reports the aspects each batch
+   * committed, as stored. A batch whose proposals were all rejected reports nothing, and the call
+   * fails the same way {@link #batchIngestProposals} does.
+   */
+  @Nonnull
+  @Override
+  public Map<Urn, EntityResponse> batchIngestProposalsReturningWritten(
+      @Nonnull OperationContext opContext,
+      @Nonnull Collection<MetadataChangeProposal> metadataChangeProposals)
+      throws RemoteInvocationException {
+    List<RestLiResponseException> rejectedGroups = Collections.synchronizedList(new ArrayList<>());
+    List<List<EntityResponse>> groups =
+        sendInBatches(
+            metadataChangeProposals,
+            batch -> {
+              try {
+                return ingestBatchReturningWritten(opContext, batch);
+              } catch (RestLiResponseException e) {
+                if (isEveryProposalRejected(e)) {
+                  rejectedGroups.add(e);
+                  return Collections.<EntityResponse>emptyList();
+                }
+                throw new RuntimeException(e);
+              }
+            });
+
+    final Map<Urn, EntityResponse> written = new LinkedHashMap<>();
+    groups.forEach(group -> WrittenEntityResponses.merge(written, group));
+
+    if (!groups.isEmpty() && rejectedGroups.size() == groups.size()) {
+      RestLiResponseException rejected = rejectedGroups.get(0);
+      throw new IllegalArgumentException(rejected.getServiceErrorMessage(), rejected);
+    }
+    return written;
+  }
+
+  private List<EntityResponse> ingestBatchReturningWritten(
+      @Nonnull OperationContext opContext, @Nonnull List<MetadataChangeProposal> batch)
+      throws RemoteInvocationException {
+    return sendClientRequest(
+            ASPECTS_REQUEST_BUILDERS
+                .actionIngestProposalBatchReturningWritten()
+                .proposalsParam(new MetadataChangeProposalArray(batch)),
+            opContext)
+        .getEntity()
+        .getWritten();
+  }
+
+  /** A send of one {@code batchIngestSize} group of proposals. */
+  @FunctionalInterface
+  private interface BatchSender<T> {
+    T send(List<MetadataChangeProposal> batch) throws RemoteInvocationException;
+  }
+
+  /**
+   * Sends each {@code batchIngestSize} group of proposals on the ingest pool and returns the
+   * results of the groups in order.
+   */
+  private <T> List<T> sendInBatches(
+      @Nonnull Collection<MetadataChangeProposal> metadataChangeProposals,
+      @Nonnull BatchSender<T> sender) {
     Iterable<List<MetadataChangeProposal>> iterable =
         () ->
             Iterators.partition(
                 metadataChangeProposals.iterator(), entityClientConfig.getBatchIngestSize());
-    List<Future<List<String>>> futures =
+    List<Future<T>> futures =
         StreamSupport.stream(iterable.spliterator(), false)
             .map(
                 batch ->
                     batchIngestPool.submit(
                         () -> {
                           try {
-                            log.debug(
-                                "Executing batchIngestProposals with batch size: {}", batch.size());
-                            final AspectsDoIngestProposalBatchRequestBuilder requestBuilder =
-                                ASPECTS_REQUEST_BUILDERS
-                                    .actionIngestProposalBatch()
-                                    .proposalsParam(new MetadataChangeProposalArray(batch))
-                                    .asyncParam(String.valueOf(async));
-                            String result =
-                                sendClientRequest(requestBuilder, opContext).getEntity();
-
-                            if (RESTLI_SUCCESS.equals(result)) {
-                              return batch.stream()
-                                  .map(
-                                      mcp -> {
-                                        if (mcp.getEntityUrn() != null) {
-                                          return mcp.getEntityUrn().toString();
-                                        } else {
-                                          EntitySpec entitySpec =
-                                              opContext
-                                                  .getEntityRegistry()
-                                                  .getEntitySpec(mcp.getEntityType());
-                                          return EntityKeyUtils.getUrnFromProposal(
-                                                  mcp, entitySpec.getKeyAspectSpec())
-                                              .toString();
-                                        }
-                                      })
-                                  .collect(Collectors.toList());
-                            }
-                            return Collections.<String>emptyList();
+                            return sender.send(batch);
                           } catch (RemoteInvocationException e) {
                             throw new RuntimeException(e);
                           }
                         }))
             .collect(Collectors.toList());
 
-    futures.forEach(
-        result -> {
-          try {
-            response.addAll(result.get());
-          } catch (InterruptedException | ExecutionException e) {
-            throw new RuntimeException(e);
-          }
-        });
+    List<T> results = new ArrayList<>(futures.size());
+    for (Future<T> future : futures) {
+      try {
+        results.add(future.get());
+      } catch (InterruptedException | ExecutionException e) {
+        throw new RuntimeException(e);
+      }
+    }
+    return results;
+  }
 
-    return response;
+  private static boolean isEveryProposalRejected(@Nonnull RestLiResponseException e) {
+    return e.getStatus() == HttpStatus.S_400_BAD_REQUEST.getCode()
+        && e.getServiceErrorMessage() != null
+        && e.getServiceErrorMessage().startsWith(ALL_PROPOSALS_REJECTED_MESSAGE);
   }
 
   @Override

@@ -34,6 +34,8 @@ export const convertStateToUpdateInput = (state: ViewBuilderState) => {
                     negated: filter.negated,
                 })),
             },
+            // updateView replaces the whole definition, so the loaded template is sent back
+            searchTemplate: state?.definition?.searchTemplate || null,
         },
     };
 };

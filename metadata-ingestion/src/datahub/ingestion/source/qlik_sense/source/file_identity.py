@@ -14,9 +14,6 @@ from datahub.ingestion.source.data_lake_common.data_lake_utils import (
 )
 from datahub.ingestion.source.qlik_sense.config import Constant, FileStorageDetail
 from datahub.ingestion.source.qlik_sense.data_classes import App
-from datahub.ingestion.source.qlik_sense.datahub_io import (
-    patch_workunits,
-)
 from datahub.ingestion.source.qlik_sense.dataset_naming import (
     file_display_name,
     is_qvd_dataset,
@@ -517,7 +514,7 @@ class FileIdentityMixin(DashboardMixin):
             patch = DatasetPatchBuilder(urn).set_display_name(
                 file_display_name(posixpath.basename(DatasetUrn.from_string(urn).name))
             )
-            yield from patch_workunits(patch, is_primary_source=False)
+            yield from patch.as_workunits(is_primary_source=False)
         yield from self._gen_share_qvd_placement()
 
     def _gen_share_qvd_placement(self) -> Iterable[MetadataWorkUnit]:

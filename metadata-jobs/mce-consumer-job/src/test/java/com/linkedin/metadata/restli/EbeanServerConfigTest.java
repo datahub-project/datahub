@@ -4,6 +4,7 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertTrue;
 
 import io.ebean.datasource.DataSourceConfig;
+import java.util.Map;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.testng.annotations.Test;
 
@@ -41,6 +42,19 @@ public class EbeanServerConfigTest {
     } catch (IllegalStateException expected) {
       assertTrue(expected.getMessage().contains("currentSchema"));
     }
+  }
+
+  @Test
+  public void buildDataSourceConfig_appliesDriverTimeouts() {
+    EbeanServerConfig config = postgresConfig("public");
+    ReflectionTestUtils.setField(config, "ebeanConnectTimeoutSeconds", 10);
+    ReflectionTestUtils.setField(config, "ebeanSocketTimeoutSeconds", 60);
+
+    DataSourceConfig dataSource =
+        config.buildDataSourceConfig("jdbc:postgresql://localhost:5432/datahub", null);
+
+    assertEquals(
+        dataSource.getCustomProperties(), Map.of("connectTimeout", "10", "socketTimeout", "60"));
   }
 
   private static EbeanServerConfig postgresConfig(String schema) {

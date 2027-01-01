@@ -2,7 +2,7 @@ import useGetSearchQueryInputs from '@app/searchV2/useGetSearchQueryInputs';
 
 export type SidebarFilters = Pick<
     ReturnType<typeof useGetSearchQueryInputs>,
-    'entityFilters' | 'query' | 'orFilters' | 'viewUrn'
+    'entityFilters' | 'query' | 'orFilters' | 'viewUrn' | 'searchTemplate'
 >;
 
 export enum BrowseMode {

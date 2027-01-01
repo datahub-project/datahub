@@ -18,6 +18,7 @@ import {
     getCustomAssertionType,
 } from '@app/entityV2/shared/tabs/Dataset/Validations/acrylUtils';
 import { getQueryParams } from '@app/entityV2/shared/tabs/Dataset/Validations/assertionUtils';
+import useCanEditDataContract from '@app/entityV2/shared/tabs/Dataset/Validations/contract/useCanEditDataContract';
 import { getTimeFromNow } from '@src/app/sharedV2/time/timeUtils';
 import { AssertionResultType, AssertionType, DataContract } from '@src/types.generated';
 import dayjs from '@utils/dayjs';
@@ -32,6 +33,25 @@ const CategoryType = styled.div`
     overflow: hidden;
     text-overflow: ellipsis;
     font-size: 14px;
+`;
+
+const CategoryWithCustomType = styled.div`
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0;
+`;
+
+const CustomType = styled.div`
+    font-family: Mulish;
+    color: ${(props) => props.theme.colors.textSecondary};
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    /* Fill the cell without widening the column, so long values truncate at the cell's width. */
+    width: 0;
+    min-width: 100%;
+    font-size: 12px;
 `;
 
 const LastRun = styled(Typography.Text)`
@@ -55,6 +75,7 @@ export const useAssertionsTableColumns = ({
 }) => {
     const { t } = useTranslation('entity.profile.validations');
     const { t: tl } = useTranslation('common.labels');
+    const { canEdit: canEditContract } = useCanEditDataContract();
     const renderAssertionName = useCallback(
         (record: AssertionListTableRow) => (
             <AssertionName
@@ -73,14 +94,18 @@ export const useAssertionsTableColumns = ({
         if (record.groupName || !record?.type) {
             return null;
         }
-        const category = <CategoryType key={record.urn}>{getAssertionGroupName(record.type)}</CategoryType>;
+        const categoryName = getAssertionGroupName(record.type);
         const customType = getCustomAssertionType(record.assertion);
-        return customType ? (
+        if (!customType) {
+            return <CategoryType key={record.urn}>{categoryName}</CategoryType>;
+        }
+        return (
             <Tooltip key={record.urn} placement="topLeft" title={customType}>
-                {category}
+                <CategoryWithCustomType>
+                    <CategoryType>{categoryName}</CategoryType>
+                    <CustomType>{customType}</CustomType>
+                </CategoryWithCustomType>
             </Tooltip>
-        ) : (
-            category
         );
     }, []);
 
@@ -113,13 +138,13 @@ export const useAssertionsTableColumns = ({
                     key={record.urn}
                     assertion={record.assertion}
                     contract={contract}
-                    canEditContract
+                    canEditContract={canEditContract}
                     refetch={refetch}
                     shouldRightAlign
                     options={{ removeRightPadding: true }}
                 />
             ),
-        [contract, refetch],
+        [contract, canEditContract, refetch],
     );
 
     return useMemo(() => {

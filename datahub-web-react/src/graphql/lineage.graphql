@@ -217,6 +217,7 @@ fragment lineageNodeProperties on EntityWithRelationships {
         urn
         type
         origin
+        env
         platform {
             ...platformFields
         }
@@ -236,6 +237,7 @@ fragment lineageNodeProperties on EntityWithRelationships {
         urn
         type
         origin
+        env
         platform {
             ...platformFields
         }
@@ -745,6 +747,16 @@ fragment canEditLineageFragment on EntityWithRelationships {
         }
     }
     ... on Metric {
+        privileges {
+            canEditLineage
+        }
+    }
+    ... on MLModel {
+        privileges {
+            canEditLineage
+        }
+    }
+    ... on MLModelGroup {
         privileges {
             canEditLineage
         }

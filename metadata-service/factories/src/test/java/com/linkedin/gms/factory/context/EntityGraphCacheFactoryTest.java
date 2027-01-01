@@ -8,6 +8,7 @@ import com.hazelcast.test.TestHazelcastInstanceFactory;
 import com.linkedin.gms.factory.ProductionConfigContextRunner;
 import com.linkedin.gms.factory.common.ObjectMapperFactory;
 import com.linkedin.gms.factory.search.SearchClusterRegistry;
+import com.linkedin.metadata.config.entitygraph.EntityGraphCacheProperties;
 import com.linkedin.metadata.graph.cache.EntityGraphCache;
 import com.linkedin.metadata.graph.cache.KnownEntityGraph;
 import com.linkedin.metadata.graph.cache.config.EntityGraphModel.EntityGraphDefinition;
@@ -90,6 +91,53 @@ public class EntityGraphCacheFactoryTest {
               assertThat(registry.getScheduledFullGraphs())
                   .extracting(EntityGraphDefinition::getGraphId)
                   .contains(DOMAIN);
+            });
+  }
+
+  @Test
+  public void testBundledFullNearCacheHasASlotPerFullGraph() {
+    withHazelcast()
+        .run(
+            context -> {
+              assertThat(context).hasNotFailed();
+              EntityGraphCacheProperties properties =
+                  context.getBean(
+                      "effectiveEntityGraphCacheProperties", EntityGraphCacheProperties.class);
+              // Every FULL graph shares entityGraphSnapshots.full; with fewer near-cache slots
+              // than keys, pods keep evicting one snapshot and re-fetch it from the cluster.
+              long fullGraphs =
+                  properties.getGraphs().values().stream()
+                      .filter(EntityGraphCacheProperties.GraphDefinition::isEnabled)
+                      .filter(
+                          graph ->
+                              graph.getScope() != null
+                                  && graph.getScope().getMode()
+                                      == EntityGraphCacheProperties.ScopeMode.FULL)
+                      .count();
+              assertThat(fullGraphs).isPositive();
+              assertThat((long) properties.getEviction().getNearCache().getFull().getMaxSize())
+                  .isGreaterThanOrEqualTo(fullGraphs);
+            });
+  }
+
+  @Test
+  public void testBundledDomainDataProductGraphWaitsForWritesToBeSearchable() {
+    withHazelcast()
+        .run(
+            context -> {
+              assertThat(context).hasNotFailed();
+              EntityGraphCacheProperties properties =
+                  context.getBean(
+                      "effectiveEntityGraphCacheProperties", EntityGraphCacheProperties.class);
+              // LAZY graph: the first read after a write rebuilds it, so dropping at write time
+              // can republish the pre-write graph built before the index refresh.
+              assertThat(
+                      properties
+                          .getGraphs()
+                          .get(KnownEntityGraph.DOMAIN_DATA_PRODUCT.getConfigKey())
+                          .getInvalidation()
+                          .getVisibility())
+                  .isEqualTo(EntityGraphCacheProperties.InvalidationVisibility.SUBMIT_BOUND);
             });
   }
 

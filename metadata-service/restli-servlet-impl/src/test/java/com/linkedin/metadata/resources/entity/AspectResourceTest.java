@@ -13,10 +13,12 @@ import com.datahub.authentication.Actor;
 import com.datahub.authentication.ActorType;
 import com.datahub.authentication.Authentication;
 import com.datahub.authentication.AuthenticationContext;
+import com.datahub.authorization.AuthUtil;
 import com.datahub.authorization.AuthorizationRequest;
 import com.datahub.authorization.AuthorizationResult;
 import com.datahub.plugins.auth.authorization.Authorizer;
 import com.linkedin.aspect.GetTimeseriesAspectValuesResponse;
+import com.linkedin.aspect.IngestProposalBatchResponse;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.FabricType;
 import com.linkedin.common.urn.DataPlatformUrn;
@@ -350,6 +352,153 @@ public class AspectResourceTest {
             isNull());
   }
 
+  private MetadataChangeProposal datasetPropertiesProposal(Urn urn) {
+    MetadataChangeProposal mcp = new MetadataChangeProposal();
+    mcp.setEntityType(DATASET_ENTITY_NAME);
+    mcp.setEntityUrn(urn);
+    mcp.setAspect(GenericRecordUtils.serializeAspect(new DatasetProperties().setName("name")));
+    mcp.setAspectName(DATASET_PROPERTIES_ASPECT_NAME);
+    mcp.setChangeType(ChangeType.UPSERT);
+    mcp.setSystemMetadata(new SystemMetadata());
+    return mcp;
+  }
+
+  @Test
+  public void testIngestProposalBatchReturningWrittenReportsTheCommittedAspect()
+      throws URISyntaxException {
+    reset(producer, aspectDao);
+    Urn urn = new DatasetUrn(new DataPlatformUrn("platform"), "returned", FabricType.PROD);
+    MetadataChangeProposal mcp = datasetPropertiesProposal(urn);
+    Authentication mockAuthentication = mock(Authentication.class);
+    AuthenticationContext.setAuthentication(mockAuthentication);
+    when(mockAuthentication.getActor()).thenReturn(new Actor(ActorType.USER, "user"));
+
+    ChangeItemImpl req =
+        ChangeItemImpl.builder()
+            .urn(urn)
+            .aspectName(mcp.getAspectName())
+            .recordTemplate(mcp.getAspect())
+            .auditStamp(opContext.getAuditStamp())
+            .metadataChangeProposal(mcp)
+            .build(opContext.getAspectRetriever());
+    // The stored value differs from the proposed one, as it does when a mutator changes it.
+    when(aspectDao.runInTransactionWithRetry(
+            any(OperationContext.class), any(), any(AspectsBatch.class), anyInt()))
+        .thenReturn(
+            Optional.of(
+                IngestAspectsResult.builder()
+                    .updateAspectResults(
+                        List.of(
+                            UpdateAspectResult.builder()
+                                .urn(urn)
+                                .newValue(new DatasetProperties().setName("stored"))
+                                .auditStamp(opContext.getAuditStamp())
+                                .request(req)
+                                .build()))
+                    .build()));
+
+    IngestProposalBatchResponse response =
+        awaitTask(
+            aspectResource.ingestProposalBatchReturningWritten(
+                new MetadataChangeProposal[] {mcp}));
+
+    assertEquals(response.getWritten().size(), 1);
+    com.linkedin.entity.EntityResponse written = response.getWritten().get(0);
+    assertEquals(written.getUrn(), urn);
+    DatasetProperties stored =
+        new DatasetProperties(
+            written.getAspects().get(DATASET_PROPERTIES_ASPECT_NAME).getValue().data());
+    assertEquals(stored.getName(), "stored");
+  }
+
+  @Test
+  public void testIngestProposalBatchReturningWrittenOmitsRejectedProposals()
+      throws URISyntaxException {
+    reset(producer, aspectDao);
+    aspectResource.setSystemOperationContext(opContext);
+    Authentication mockAuthentication = mock(Authentication.class);
+    AuthenticationContext.setAuthentication(mockAuthentication);
+    when(mockAuthentication.getActor()).thenReturn(new Actor(ActorType.USER, "user"));
+    Urn urn = new DatasetUrn(new DataPlatformUrn("platform"), "mixed", FabricType.PROD);
+    MetadataChangeProposal valid = datasetPropertiesProposal(urn);
+
+    ChangeItemImpl req =
+        ChangeItemImpl.builder()
+            .urn(urn)
+            .aspectName(valid.getAspectName())
+            .recordTemplate(valid.getAspect())
+            .auditStamp(opContext.getAuditStamp())
+            .metadataChangeProposal(valid)
+            .build(opContext.getAspectRetriever());
+    when(aspectDao.runInTransactionWithRetry(
+            any(OperationContext.class), any(), any(AspectsBatch.class), anyInt()))
+        .thenReturn(
+            Optional.of(
+                IngestAspectsResult.builder()
+                    .updateAspectResults(
+                        List.of(
+                            UpdateAspectResult.builder()
+                                .urn(urn)
+                                .newValue(new DatasetProperties().setName("name"))
+                                .auditStamp(opContext.getAuditStamp())
+                                .request(req)
+                                .build()))
+                    .build()));
+
+    IngestProposalBatchResponse response =
+        awaitTask(
+            aspectResource.ingestProposalBatchReturningWritten(
+                new MetadataChangeProposal[] {
+                  valid, datasetPropertiesProposal(INVALID_ORIGIN_URN)
+                }));
+
+    assertEquals(response.getWritten().size(), 1);
+    assertEquals(response.getWritten().get(0).getUrn(), urn);
+  }
+
+  /** Turns REST API authorization on for a test; it is off unless the deployment enables it. */
+  private static class RestApiAuthorization extends AuthUtil {
+    void configure(boolean enabled) {
+      restApiAuthorizationEnabled = enabled;
+      init();
+    }
+  }
+
+  @Test
+  public void testIngestProposalBatchReturningWrittenIsAuthorizedLikeIngest()
+      throws URISyntaxException {
+    reset(producer, aspectDao);
+    RestApiAuthorization restApiAuthorization = new RestApiAuthorization();
+    boolean previous = AuthUtil.isRestApiAuthorizationEnabled();
+    restApiAuthorization.configure(true);
+    Urn urn = new DatasetUrn(new DataPlatformUrn("platform"), "denied", FabricType.PROD);
+    Authentication mockAuthentication = mock(Authentication.class);
+    AuthenticationContext.setAuthentication(mockAuthentication);
+    when(mockAuthentication.getActor()).thenReturn(new Actor(ActorType.USER, "user"));
+    when(authorizer.authorize(any(AuthorizationRequest.class)))
+        .thenAnswer(
+            invocation ->
+                new AuthorizationResult(
+                    invocation.getArgument(0), AuthorizationResult.Type.DENY, ""));
+    try {
+      RestLiServiceException error =
+          org.testng.Assert.expectThrows(
+              RestLiServiceException.class,
+              () ->
+                  aspectResource.ingestProposalBatchReturningWritten(
+                      new MetadataChangeProposal[] {datasetPropertiesProposal(urn)}));
+      assertEquals(error.getStatus(), HttpStatus.S_403_FORBIDDEN);
+      verifyNoInteractions(aspectDao);
+    } finally {
+      restApiAuthorization.configure(previous);
+      when(authorizer.authorize(any(AuthorizationRequest.class)))
+          .thenAnswer(
+              invocation ->
+                  new AuthorizationResult(
+                      invocation.getArgument(0), AuthorizationResult.Type.ALLOW, "allowed"));
+    }
+  }
+
   private static <T> T awaitTask(Task<T> task) {
     ScheduledExecutorService timerScheduler = Executors.newSingleThreadScheduledExecutor();
     Engine engine =
@@ -445,9 +594,9 @@ public class AspectResourceTest {
   }
 
   @Test
-  public void testStrictHandlingHasNoUnknownEntityTypePreCheck() throws URISyntaxException {
-    // Without tolerance the proposal goes straight to the authorization checks, as before: it may
-    // fail there, but never with the tolerant 400 for an unknown entity type.
+  public void testUnknownEntityTypeIsBadRequestWithStrictHandling() throws URISyntaxException {
+    // Without tolerance the unknown entity type used to fail in the authorization checks, outside
+    // the task, as a 500.
     UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
     MetadataChangeProposal mcp = new MetadataChangeProposal();
     mcp.setEntityType("entityFromNewerBuild");
@@ -458,12 +607,126 @@ public class AspectResourceTest {
     AuthenticationContext.setAuthentication(mockAuthentication);
     when(mockAuthentication.getActor()).thenReturn(new Actor(ActorType.USER, "user"));
 
-    try {
-      aspectResource.ingestProposal(mcp, "false");
-    } catch (RestLiServiceException e) {
-      org.testng.Assert.assertNotEquals(e.getStatus(), HttpStatus.S_400_BAD_REQUEST);
-    } catch (RuntimeException e) {
-      // The pre-tolerance failure resolving the unknown entity type during authorization.
+    RestLiServiceException error =
+        org.testng.Assert.expectThrows(
+            RestLiServiceException.class, () -> aspectResource.ingestProposal(mcp, "false"));
+
+    assertEquals(error.getStatus(), HttpStatus.S_400_BAD_REQUEST);
+  }
+
+  @Test
+  public void testUnsupportedChangeTypeIsBadRequest() throws URISyntaxException {
+    // DELETE is not an ingestable change type. With alternate validation the sync write rejected
+    // it with a 500; without it, building the item failed and the proposal was dropped.
+    MetadataChangeProposal mcp =
+        datasetPropertiesProposal("urn:li:dataset:(urn:li:dataPlatform:hive,my_db.my_table,PROD)");
+    mcp.setChangeType(ChangeType.DELETE);
+    Authentication mockAuthentication = mock(Authentication.class);
+    AuthenticationContext.setAuthentication(mockAuthentication);
+    when(mockAuthentication.getActor()).thenReturn(new Actor(ActorType.USER, "user"));
+
+    for (OperationContext context :
+        List.of(opContext, TestOperationContexts.systemContextNoValidate())) {
+      aspectResource.setSystemOperationContext(context);
+      try {
+        RestLiServiceException error =
+            org.testng.Assert.expectThrows(
+                RestLiServiceException.class, () -> aspectResource.ingestProposal(mcp, "false"));
+        assertEquals(error.getStatus(), HttpStatus.S_400_BAD_REQUEST, error.getMessage());
+      } finally {
+        aspectResource.setSystemOperationContext(opContext);
+      }
     }
   }
+
+  private static MetadataChangeProposal datasetPropertiesProposal(String urn) {
+    MetadataChangeProposal mcp = new MetadataChangeProposal();
+    mcp.setEntityType(DATASET_ENTITY_NAME);
+    mcp.setEntityUrn(com.linkedin.common.urn.UrnUtils.getUrn(urn));
+    mcp.setAspect(GenericRecordUtils.serializeAspect(new DatasetProperties().setName("name")));
+    mcp.setAspectName(DATASET_PROPERTIES_ASPECT_NAME);
+    mcp.setChangeType(ChangeType.UPSERT);
+    return mcp;
+  }
+
+  private static final String INVALID_ORIGIN_URN =
+      "urn:li:dataset:(urn:li:dataPlatform:hive,my_db.my_table,not_a_fabric_type)";
+
+  @Test
+  public void testInvalidProposalIsBadRequestNotSilentSuccess() throws URISyntaxException {
+    // An origin that is not a FabricType symbol fails item building; the proposal must not be
+    // dropped while the call reports success.
+    reset(producer, aspectDao);
+    Authentication mockAuthentication = mock(Authentication.class);
+    AuthenticationContext.setAuthentication(mockAuthentication);
+    when(mockAuthentication.getActor()).thenReturn(new Actor(ActorType.USER, "user"));
+    aspectResource.setSystemOperationContext(opContext);
+    MetadataChangeProposal invalidOrigin = datasetPropertiesProposal(INVALID_ORIGIN_URN);
+    // An assertion urn has one key field; a two-part urn doesn't match it.
+    MetadataChangeProposal keyPartsMismatch = new MetadataChangeProposal();
+    keyPartsMismatch.setEntityType("assertion");
+    keyPartsMismatch.setEntityUrn(
+        com.linkedin.common.urn.UrnUtils.getUrn("urn:li:assertion:(my_assertion,not_a_fabric_type)"));
+    keyPartsMismatch.setAspectName(STATUS_ASPECT_NAME);
+    keyPartsMismatch.setChangeType(ChangeType.UPSERT);
+    keyPartsMismatch.setAspect(GenericRecordUtils.serializeAspect(new com.linkedin.common.Status()));
+    // A patch is built through a different item type; it must be rejected the same way.
+    MetadataChangeProposal keyPartsMismatchPatch = new MetadataChangeProposal();
+    keyPartsMismatchPatch.setEntityType("assertion");
+    keyPartsMismatchPatch.setEntityUrn(keyPartsMismatch.getEntityUrn());
+    keyPartsMismatchPatch.setAspectName(STATUS_ASPECT_NAME);
+    keyPartsMismatchPatch.setChangeType(ChangeType.PATCH);
+    keyPartsMismatchPatch.setAspect(
+        new GenericAspect()
+            .setContentType("application/json")
+            .setValue(
+                com.linkedin.data.ByteString.copyAvroString(
+                    "[{\"op\":\"add\",\"path\":\"/removed\",\"value\":true}]", false)));
+
+    for (MetadataChangeProposal invalid :
+        List.of(invalidOrigin, keyPartsMismatch, keyPartsMismatchPatch)) {
+      for (String async : List.of("true", "false")) {
+        RestLiServiceException single =
+            org.testng.Assert.expectThrows(
+                RestLiServiceException.class, () -> aspectResource.ingestProposal(invalid, async));
+        RestLiServiceException batch =
+            org.testng.Assert.expectThrows(
+                RestLiServiceException.class,
+                () ->
+                    aspectResource.ingestProposalBatch(
+                        new MetadataChangeProposal[] {invalid, invalid}, async));
+
+        for (RestLiServiceException error : List.of(single, batch)) {
+          assertEquals(error.getStatus(), HttpStatus.S_400_BAD_REQUEST, error.getMessage());
+          org.testng.Assert.assertTrue(error.getMessage().contains("not_a_fabric_type"), error.getMessage());
+        }
+      }
+    }
+    verifyNoInteractions(producer);
+  }
+
+  @Test
+  public void testMixedBatchWritesValidProposalsAndNamesTheRejectedOnes() throws URISyntaxException {
+    reset(producer, aspectDao);
+    Authentication mockAuthentication = mock(Authentication.class);
+    AuthenticationContext.setAuthentication(mockAuthentication);
+    when(mockAuthentication.getActor()).thenReturn(new Actor(ActorType.USER, "user"));
+    aspectResource.setSystemOperationContext(opContext);
+    MetadataChangeProposal valid =
+        datasetPropertiesProposal("urn:li:dataset:(urn:li:dataPlatform:hive,my_db.my_table,PROD)");
+
+    Task<String> task =
+        aspectResource.ingestProposalBatch(
+            new MetadataChangeProposal[] {valid, datasetPropertiesProposal(INVALID_ORIGIN_URN)},
+            "true");
+
+    verify(producer, times(1))
+        .produceMetadataChangeProposal(
+            any(OperationContext.class),
+            eq(valid.getEntityUrn()),
+            argThat((MCPItem arg) -> arg.getMetadataChangeProposal().equals(valid)));
+    String response = awaitTask(task);
+    org.testng.Assert.assertTrue(response.contains(INVALID_ORIGIN_URN), response);
+  }
+
 }

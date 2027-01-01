@@ -202,6 +202,9 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     semantic_model_attribute_relationship_api_failures: int = 0
     semantic_model_consolidation_api_failures: int = 0
     semantic_model_metric_search_api_failures: int = 0
+    # Facts or attributes a metric reads that no logical table exposes, so no
+    # column edge (and no dataset upstream) could be emitted for them.
+    semantic_model_metric_upstream_fields_unresolved: int = 0
     sql_parses_executed: int = 0
     sql_parse_cache_hits: int = 0
     # Reuses of a failed parse. The failure itself is counted once per distinct SQL.
@@ -762,6 +765,12 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     def report_semantic_model_column_lineage_fields(self, count: int) -> None:
         with self._lock:
             self.semantic_model_column_lineage_fields += count
+
+    def report_semantic_model_metric_upstream_fields_unresolved(
+        self, count: int
+    ) -> None:
+        with self._lock:
+            self.semantic_model_metric_upstream_fields_unresolved += count
 
     def report_sql_parse_executed(self, statements: int) -> None:
         with self._lock:

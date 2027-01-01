@@ -21,4 +21,10 @@ public class Entity {
   @Nullable String category;
   @Nullable String searchGroup;
   @Nullable Boolean viewUnrestricted;
+
+  /**
+   * URN fields of existing aspects that may hold a URN of this entity. Only entities a plugin
+   * defines may declare them.
+   */
+  @Nullable List<UrnFieldReference> referenceableFrom;
 }

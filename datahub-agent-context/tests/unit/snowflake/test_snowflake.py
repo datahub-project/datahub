@@ -590,6 +590,11 @@ class TestGenerateCortexAgentSql:
         assert "update_description" in result
         assert "set_domains" in result
         assert "remove_domains" in result
+        assert "create_domain" in result
+        assert "move_domain" in result
+        assert "create_data_product" in result
+        assert "add_assets_to_data_product" in result
+        assert "remove_assets_from_data_product" in result
         assert "add_owners" in result
         assert "remove_owners" in result
         assert "add_glossary_terms" in result

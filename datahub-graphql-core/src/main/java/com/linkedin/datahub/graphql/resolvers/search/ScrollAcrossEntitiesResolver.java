@@ -45,7 +45,8 @@ public class ScrollAcrossEntitiesResolver implements DataFetcher<CompletableFutu
         bindArgument(environment.getArgument("input"), ScrollAcrossEntitiesInput.class);
 
     final List<String> entityNames =
-        getSearchEntityNames(context.getOperationContext(), input.getTypes());
+        getSearchEntityNames(
+            context.getOperationContext(), input.getTypes(), input.getEntityTypeNames());
 
     // escape forward slash since it is a reserved character in Elasticsearch, default to * if
     // blank/empty
@@ -126,7 +127,8 @@ public class ScrollAcrossEntitiesResolver implements DataFetcher<CompletableFutu
                         .withCallerOptionalFilterFields(
                             DefaultEntityFiltersUtil.callerOptionalFilterFields(baseFilter))
                         .withCallerFiltered(callerFiltered)
-                        .withAnchorFilter(defaults.anchorFilter()),
+                        .withAnchorFilter(defaults.anchorFilter())
+                        .withViewSearchTemplate(SearchUtils.viewSearchTemplate(maybeResolvedView)),
                     finalEntities,
                     sanitizedQuery,
                     combinedFilter,

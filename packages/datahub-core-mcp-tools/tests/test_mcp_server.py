@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastmcp import Client, FastMCP
+from fastmcp.exceptions import ToolError
 
 import datahub_core_mcp_tools
 from datahub_core_mcp_tools.graphql_helpers import (
@@ -70,6 +71,10 @@ async def test_registration_is_per_instance() -> None:
         "create_domain",
         "set_domains",
         "remove_domains",
+        "move_domain",
+        "create_data_product",
+        "add_assets_to_data_product",
+        "remove_assets_from_data_product",
         "add_owners",
         "remove_owners",
         "update_description",
@@ -121,6 +126,10 @@ async def test_registering_twice_on_separate_instances_is_independent() -> None:
             "create_domain",
             "set_domains",
             "remove_domains",
+            "move_domain",
+            "create_data_product",
+            "add_assets_to_data_product",
+            "remove_assets_from_data_product",
             "add_owners",
             "remove_owners",
             "update_description",
@@ -179,6 +188,10 @@ async def test_write_tools_are_registered_by_default(
         "create_domain",
         "set_domains",
         "remove_domains",
+        "move_domain",
+        "create_data_product",
+        "add_assets_to_data_product",
+        "remove_assets_from_data_product",
         "add_owners",
         "remove_owners",
         "update_description",
@@ -252,6 +265,40 @@ async def test_no_tool_parameter_is_a_multi_type_union(
     ]
 
     assert offenders == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("search", {"num_results": -1}),
+        ("search", {"offset": -5}),
+        ("search_documents", {"query": "*", "num_results": -1}),
+        ("search_documents", {"query": "*", "offset": -5}),
+        (
+            "grep_documents",
+            {"urns": ["urn:li:document:a"], "pattern": "x", "context_chars": -1},
+        ),
+        (
+            "grep_documents",
+            {"urns": ["urn:li:document:a"], "pattern": "x", "max_matches_per_doc": 0},
+        ),
+        (
+            "grep_documents",
+            {"urns": ["urn:li:document:a"], "pattern": "x", "start_offset": -1},
+        ),
+    ],
+)
+async def test_negative_paging_arguments_are_rejected(
+    tool: str, arguments: dict[str, Any]
+) -> None:
+    # Rejected before the tool runs: a negative count silently became one result,
+    # and a negative offset reached GMS.
+    mcp = FastMCP("t")
+    register_tools(mcp, is_oss=True)
+
+    async with Client(mcp) as client:
+        with pytest.raises(ToolError, match="greater than or equal to"):
+            await client.call_tool(tool, arguments)
 
 
 async def test_no_proposal_tools_or_modules() -> None:

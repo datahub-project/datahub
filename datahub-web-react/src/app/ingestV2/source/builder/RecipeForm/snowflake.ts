@@ -8,11 +8,18 @@ import { FieldType, RecipeField } from '@app/ingestV2/source/builder/RecipeForm/
 const authTypeFieldPath = 'source.config.authentication_type';
 const passwordFieldPath = 'source.config.password';
 const privateKeyFieldPath = 'source.config.private_key';
+const privateKeyPathFieldPath = 'source.config.private_key_path';
 const privateKeyPasswordFieldPath = 'source.config.private_key_password';
+const tokenFieldPath = 'source.config.token';
+const workloadIdentityProviderFieldPath = 'source.config.workload_identity_provider';
+
+const KEY_PAIR_AUTHENTICATOR = 'KEY_PAIR_AUTHENTICATOR';
+const DEFAULT_AUTHENTICATOR = 'DEFAULT_AUTHENTICATOR';
+const WORKLOAD_IDENTITY_AUTHENTICATOR = 'WORKLOAD_IDENTITY_AUTHENTICATOR';
 
 /**
  * Writes the selected authentication type to the recipe and clears stale credentials
- * belonging to the other auth type. Without setting the field explicitly, the YAML
+ * belonging to the other auth types. Without setting the field explicitly, the YAML
  * recipe would omit `authentication_type` and Snowflake would fall back to the
  * default authenticator regardless of the user's selection.
  *
@@ -24,19 +31,30 @@ function setSnowflakeAuthTypeOnRecipe(recipe: any, value: string | undefined): a
     let updatedRecipe = set({ ...recipe }, authTypeFieldPath, value);
 
     const passwordFields = [passwordFieldPath];
-    const keyPairFields = [privateKeyFieldPath, privateKeyPasswordFieldPath];
+    const keyPairFields = [privateKeyFieldPath, privateKeyPathFieldPath, privateKeyPasswordFieldPath];
+    const oauthTokenFields = [tokenFieldPath];
+    const workloadIdentityFields = [workloadIdentityProviderFieldPath];
 
-    // Remove password when using key pair authentication
-    if (value === 'KEY_PAIR_AUTHENTICATOR') {
-        updatedRecipe = omit(updatedRecipe, passwordFields);
+    // Remove password, OAuth token, and workload identity provider when using key pair authentication
+    if (value === KEY_PAIR_AUTHENTICATOR) {
+        updatedRecipe = omit(updatedRecipe, [...passwordFields, ...oauthTokenFields, ...workloadIdentityFields]);
     }
-    // Remove key pair credentials when using username/password authentication
-    else if (value === 'DEFAULT_AUTHENTICATOR') {
-        updatedRecipe = omit(updatedRecipe, keyPairFields);
+    // Remove key pair credentials, OAuth token, and workload identity provider when using username/password authentication
+    else if (value === DEFAULT_AUTHENTICATOR) {
+        updatedRecipe = omit(updatedRecipe, [...keyPairFields, ...oauthTokenFields, ...workloadIdentityFields]);
+    }
+    // Remove password, key pair credentials, and OAuth token when using workload identity authentication
+    else if (value === WORKLOAD_IDENTITY_AUTHENTICATOR) {
+        updatedRecipe = omit(updatedRecipe, [...passwordFields, ...keyPairFields, ...oauthTokenFields]);
     }
     // For any other auth type or undefined, clean up all credential fields
     else {
-        updatedRecipe = omit(updatedRecipe, [...passwordFields, ...keyPairFields]);
+        updatedRecipe = omit(updatedRecipe, [
+            ...passwordFields,
+            ...keyPairFields,
+            ...oauthTokenFields,
+            ...workloadIdentityFields,
+        ]);
     }
 
     return updatedRecipe;
@@ -58,9 +76,9 @@ export function getSnowflakeAuthTypeFromRecipe(recipe: any): string {
     const hasPassword = !!get(recipe, passwordFieldPath);
     const hasPrivateKey = !!get(recipe, privateKeyFieldPath);
     if (hasPassword && !hasPrivateKey) {
-        return 'DEFAULT_AUTHENTICATOR';
+        return DEFAULT_AUTHENTICATOR;
     }
-    return 'KEY_PAIR_AUTHENTICATOR';
+    return KEY_PAIR_AUTHENTICATOR;
 }
 
 /**
@@ -75,7 +93,7 @@ export function getSnowflakeAuthTypeFromRecipe(recipe: any): string {
 function createAuthTypeValidator(requiredAuthType: string, fieldLabel: string, authTypeLabel: string) {
     return ({ getFieldValue }) => ({
         validator(_, value) {
-            const authType = getFieldValue('authentication_type') || 'KEY_PAIR_AUTHENTICATOR';
+            const authType = getFieldValue('authentication_type') || KEY_PAIR_AUTHENTICATOR;
             if (authType === requiredAuthType && !value) {
                 return Promise.reject(new Error(`${fieldLabel} is required for ${authTypeLabel} authentication`));
             }
@@ -113,12 +131,13 @@ export const SNOWFLAKE_USERNAME: RecipeField = {
     name: 'username',
     label: 'Username',
     helper: 'Snowflake username for metadata',
-    tooltip: 'Snowflake username.',
+    tooltip: 'Snowflake username. Optional when using Workload Identity authentication.',
     type: FieldType.TEXT,
     fieldPath: 'source.config.username',
     placeholder: 'snowflake',
     rules: null,
-    required: true,
+    dynamicRequired: (values) =>
+        (values?.authentication_type || KEY_PAIR_AUTHENTICATOR) !== WORKLOAD_IDENTITY_AUTHENTICATOR,
 };
 
 export const SNOWFLAKE_AUTHENTICATION_TYPE: RecipeField = {
@@ -129,10 +148,11 @@ export const SNOWFLAKE_AUTHENTICATION_TYPE: RecipeField = {
     type: FieldType.SELECT,
     fieldPath: authTypeFieldPath,
     options: [
-        { label: 'Private Key', value: 'KEY_PAIR_AUTHENTICATOR' },
-        { label: 'Username & Password', value: 'DEFAULT_AUTHENTICATOR' },
+        { label: 'Private Key', value: KEY_PAIR_AUTHENTICATOR },
+        { label: 'Username & Password', value: DEFAULT_AUTHENTICATOR },
+        { label: 'Workload Identity', value: WORKLOAD_IDENTITY_AUTHENTICATOR },
     ],
-    placeholder: 'KEY_PAIR_AUTHENTICATOR',
+    placeholder: KEY_PAIR_AUTHENTICATOR,
     rules: [{ required: true, message: 'Authentication Type is required' }],
     required: true,
     setValueOnRecipeOverride: setSnowflakeAuthTypeOnRecipe,
@@ -147,9 +167,9 @@ export const SNOWFLAKE_PASSWORD: RecipeField = {
     type: FieldType.SECRET,
     fieldPath: 'source.config.password',
     placeholder: 'password',
-    rules: [createAuthTypeValidator('DEFAULT_AUTHENTICATOR', 'Password', 'Username & Password')],
+    rules: [createAuthTypeValidator(DEFAULT_AUTHENTICATOR, 'Password', 'Username & Password')],
     required: false,
-    dynamicHidden: (values) => (values?.authentication_type || 'KEY_PAIR_AUTHENTICATOR') !== 'DEFAULT_AUTHENTICATOR',
+    dynamicHidden: (values) => (values?.authentication_type || KEY_PAIR_AUTHENTICATOR) !== DEFAULT_AUTHENTICATOR,
 };
 
 export const SNOWFLAKE_PRIVATE_KEY: RecipeField = {
@@ -161,9 +181,9 @@ export const SNOWFLAKE_PRIVATE_KEY: RecipeField = {
     type: FieldType.SECRET,
     fieldPath: 'source.config.private_key',
     placeholder: '-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----',
-    rules: [createAuthTypeValidator('KEY_PAIR_AUTHENTICATOR', 'Private Key', 'Private Key')],
+    rules: [createAuthTypeValidator(KEY_PAIR_AUTHENTICATOR, 'Private Key', 'Private Key')],
     required: false,
-    dynamicHidden: (values) => (values?.authentication_type || 'KEY_PAIR_AUTHENTICATOR') === 'DEFAULT_AUTHENTICATOR',
+    dynamicHidden: (values) => (values?.authentication_type || KEY_PAIR_AUTHENTICATOR) !== KEY_PAIR_AUTHENTICATOR,
 };
 
 export const SNOWFLAKE_PRIVATE_KEY_PASSWORD: RecipeField = {
@@ -176,7 +196,35 @@ export const SNOWFLAKE_PRIVATE_KEY_PASSWORD: RecipeField = {
     placeholder: 'Leave blank if key is not encrypted',
     rules: null,
     required: false,
-    dynamicHidden: (values) => (values?.authentication_type || 'KEY_PAIR_AUTHENTICATOR') === 'DEFAULT_AUTHENTICATOR',
+    dynamicHidden: (values) => (values?.authentication_type || KEY_PAIR_AUTHENTICATOR) !== KEY_PAIR_AUTHENTICATOR,
+};
+
+export const SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER: RecipeField = {
+    name: 'workload_identity_provider',
+    label: 'Workload Identity Provider',
+    helper: 'Cloud provider for workload identity federation',
+    tooltip:
+        'Cloud provider whose workload identity attests this connection to Snowflake. Required when using Workload Identity authentication.',
+    type: FieldType.SELECT,
+    fieldPath: workloadIdentityProviderFieldPath,
+    options: [
+        { label: 'AWS', value: 'AWS' },
+        { label: 'Azure', value: 'AZURE' },
+        { label: 'GCP', value: 'GCP' },
+    ],
+    placeholder: 'Select a cloud provider',
+    rules: [
+        createAuthTypeValidator(WORKLOAD_IDENTITY_AUTHENTICATOR, 'Workload Identity Provider', 'Workload Identity'),
+    ],
+    required: false,
+    dynamicRequired: (values) =>
+        (values?.authentication_type || KEY_PAIR_AUTHENTICATOR) === WORKLOAD_IDENTITY_AUTHENTICATOR,
+    dynamicHidden: (values) =>
+        (values?.authentication_type || KEY_PAIR_AUTHENTICATOR) !== WORKLOAD_IDENTITY_AUTHENTICATOR,
+    getValueFromRecipeOverride: (recipe: any) => {
+        const provider = get(recipe, workloadIdentityProviderFieldPath);
+        return typeof provider === 'string' ? provider.toUpperCase() : provider;
+    },
 };
 
 export const SNOWFLAKE_ROLE: RecipeField = {

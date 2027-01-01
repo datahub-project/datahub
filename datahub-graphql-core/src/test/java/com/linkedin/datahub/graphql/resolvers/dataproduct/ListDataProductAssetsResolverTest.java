@@ -221,6 +221,21 @@ public class ListDataProductAssetsResolverTest {
     Mockito.verifyNoInteractions(mockViewService);
   }
 
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testEntityTypeNamesNarrowTheAssetSearch() throws Exception {
+    final EntityClient mockClient = mockClientWithAssets(ASSET_A);
+    final ListDataProductAssetsResolver resolver =
+        new ListDataProductAssetsResolver(mockClient, Mockito.mock(ViewService.class));
+    final DataFetchingEnvironment env = mockEnv(null);
+    ((Map<String, Object>) env.getArgument("input")).put("entityTypeNames", List.of("chart"));
+
+    resolver.get(env).get();
+
+    Mockito.verify(mockClient, Mockito.times(1))
+        .searchAcrossEntities(any(), eq(List.of("chart")), eq("*"), any(), anyInt(), any(), any());
+  }
+
   private static EntityClient mockClientWithAssets(final Urn... assets) throws Exception {
     final EntityClient mockClient = Mockito.mock(EntityClient.class);
     final DataProductAssociationArray associations = new DataProductAssociationArray();

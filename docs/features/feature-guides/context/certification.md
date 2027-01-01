@@ -23,11 +23,12 @@ Most organizations have several tables, dashboards, and documents that look like
 
 You can certify:
 
-| Category       | What you can certify                                                       |
-| -------------- | -------------------------------------------------------------------------- |
-| Data assets    | Datasets, dashboards, charts, data pipelines, data tasks, and containers   |
-| Semantic layer | Metrics and semantic models                                                |
-| Context        | [Context documents](./context-documents.md), including generated documents |
+| Category        | What you can certify                                                             |
+| --------------- | -------------------------------------------------------------------------------- |
+| Data assets     | Datasets, dashboards, charts, data pipelines, data tasks, and containers         |
+| Semantic layer  | Metrics and semantic models                                                      |
+| Context         | [Context documents](./context-documents.md), including generated documents       |
+| AI and services | AI agents, skills, APIs (tools), services, repositories, applications, and roles |
 
 <p align="center">
   <img width="80%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/context/certification-seal-hover.png"/>
@@ -49,6 +50,7 @@ Permission to edit an asset doesn't include permission to certify it. This keeps
 - **From an asset's page,** click the certify icon in the header, or choose **Certify** from the **⋮** menu. Add a note, and click **Certify**.
 - **From a document,** click the certify icon at the top right of the page.
 - **In bulk,** open **Context > Certification** and click **Certify Assets**, then search for and select the assets to certify.
+- **From git,** for documents published with [Context as Code (ctx)](./context-as-code.md): when a pull request that marks a page as verified by a person merges, the deploy certifies the page, with a note naming that person. See [Draft, verified and certified pages](./context-as-code-publishing.md#draft-verified-and-certified-pages).
 
 Use the note to say what the asset is trusted for, such as "Source of truth for booked revenue. Excludes test accounts." People and agents read it to decide whether the asset fits their question.
 

@@ -17,7 +17,7 @@ from datahub.ingestion.source.unity.usage import UnityCatalogUsageExtractor
 from datahub.sql_parsing.schema_resolver import SchemaResolver
 from tests.unit.unity.conftest import WAREHOUSE_ID, unity_config
 
-ORDERS = TableReference(metastore=None, catalog="main", schema="sales", table="orders")
+ORDERS = TableReference(catalog="main", schema="sales", table="orders")
 
 
 @pytest.fixture

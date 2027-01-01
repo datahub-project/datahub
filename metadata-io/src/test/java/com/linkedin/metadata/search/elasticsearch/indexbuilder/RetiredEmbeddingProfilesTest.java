@@ -75,4 +75,26 @@ public class RetiredEmbeddingProfilesTest {
     }
     return Map.of("properties", Map.of("embeddings", Map.of("properties", profiles)));
   }
+
+  @Test
+  public void testTheSemanticOnlyFieldsAnIndexDeclaresAreReported() {
+    Map<String, Object> mappings =
+        Map.of(
+            "properties",
+            Map.of("name", Map.of(), "embeddings", Map.of(), "skippedAt", Map.of("type", "long")));
+
+    assertEquals(
+        RetiredEmbeddingProfiles.declaredV2BaseExcludedFields(mappings),
+        Set.of("embeddings", "skippedAt"));
+    assertTrue(RetiredEmbeddingProfiles.declaredV2BaseExcludedFields(propertiesOnly()).isEmpty());
+    assertTrue(RetiredEmbeddingProfiles.declaredV2BaseExcludedFields(Map.of()).isEmpty());
+  }
+
+  @Test
+  public void testTheV2BaseScriptNamesEverySemanticOnlyField() {
+    Script script = RetiredEmbeddingProfiles.v2BaseFieldRemovalScript();
+
+    assertEquals(
+        script.getParams().get("fields"), List.of("embeddings", "skipReason", "skippedAt"));
+  }
 }
