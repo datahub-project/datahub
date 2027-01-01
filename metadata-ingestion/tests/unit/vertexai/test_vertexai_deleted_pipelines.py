@@ -437,7 +437,7 @@ def test_first_run_after_an_upgrade_removes_deleted_pipelines_from_its_one_list(
     checked = check(tmp_path, FakeVertex(runs))
     assert checked.gone == urns_of("pipe-b")
     assert checked.kept >= PIPELINE
-    assert (checked.asked, checked.full_lists) == ([], 1)
+    assert (checked.asked, checked.full_lists) == (["r1"], 1)
     assert checked.saved() == {FLOW: ["r1"]}
 
 
@@ -501,7 +501,11 @@ def test_nothing_is_asked_when_a_lost_list_keeps_every_pipeline(
     assert checked.kept >= PIPELINE
     assert checked.asked == []
     assert checked.result.state is not None
-    assert checked.result.state.pairs == prior
+    left = checked.result.state.pairs
+    # Only the region that answered has a window to go back to.
+    assert left[pair_key(PROJECT, REGION)].pipeline_window is not None
+    left[pair_key(PROJECT, REGION)].pipeline_window = None
+    assert left == prior
 
 
 def test_lost_list_of_a_new_project_does_not_stop_the_check(

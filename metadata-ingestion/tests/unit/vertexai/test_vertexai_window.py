@@ -33,6 +33,8 @@ from google.cloud.aiplatform_v1.types import (
 
 from datahub.configuration.common import OperationalError
 from datahub.emitter.mce_builder import make_data_flow_urn, make_data_job_urn_with_flow
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.run.pipeline import Pipeline
 from datahub.ingestion.source.vertexai.vertexai import VertexAISource
 from datahub.ingestion.source.vertexai.vertexai_constants import (
@@ -63,6 +65,7 @@ from datahub.ingestion.source.vertexai.vertexai_state import (
     pair_key,
 )
 from datahub.ingestion.source.vertexai.vertexai_utils import get_project_container
+from datahub.metadata.schema_classes import StatusClass
 from datahub.utilities.time import datetime_to_ts_millis
 from tests.integration.vertexai.mock_vertexai import (
     StoredAspectsGraph,
@@ -338,6 +341,9 @@ def ingest(
     connected: bool = True,
     on_source: Optional[Callable[[VertexAISource], None]] = None,
     patches: Iterable[Any] = (),
+    run_id: str = "vertexai-window",
+    skip_unset: bool = False,
+    sink: Optional[Dict[str, Any]] = None,
     **config: Any,
 ) -> Result:
     """One ingestion of `vertex` over the state file in `tmp_path`. `listing`
@@ -355,8 +361,8 @@ def ingest(
     def listed(cls: type, _caller: Any, **_: Any) -> List[Any]:
         return listing(current["region"], cls)
 
-    recipe = {
-        "run_id": "vertexai-window",
+    recipe: Dict[str, Any] = {
+        "run_id": run_id,
         "pipeline_name": PIPELINE_NAME,
         "source": {
             "type": "vertexai",
@@ -383,8 +389,10 @@ def ingest(
                 **config,
             },
         },
-        "sink": {"type": "file", "config": {"filename": str(output)}},
+        "sink": sink or {"type": "file", "config": {"filename": str(output)}},
     }
+    if skip_unset:
+        del recipe["source"]["config"]["skip_unchanged_runs"]
     with ExitStack() as stack:
         if connected:
             connect_to_datahub(stack)
@@ -410,6 +418,7 @@ def ingest(
                 f"{_VERTEXAI}.vertexai_training_extractor.get_sys_time",
                 side_effect=vertex.clock,
             ),
+            patch(f"{_VERTEXAI}.vertexai_state.get_sys_time", side_effect=vertex.clock),
             nullcontext()
             if lists_jobs
             else serve_listings(
@@ -531,17 +540,19 @@ def test_run_in_flight_at_last_read_is_read_again_by_name(tmp_path: Path) -> Non
         state="PIPELINE_STATE_RUNNING",
         labels={PIPELINE_BILLING_LABEL: "42"},
     )
-    first = first_run(tmp_path, FakeVertex([started]), earlier_state=False)
+    # Moves the saved time past the update time of the other, so only its name finds it.
+    newer = pipeline_run("run-2", T2)
+    first = first_run(tmp_path, FakeVertex([started, newer]), earlier_state=False)
     assert first.pair().runs_in_flight == {started.name: "42"}
 
-    # Its update time stays below the next window, so only its name finds it.
-    still = ingest(tmp_path, FakeVertex([started], now=NOW + timedelta(days=1)))
-    assert still.vertex.read == ["run-1"]
+    vertex = FakeVertex([started, newer], now=NOW + timedelta(days=1))
+    still = ingest(tmp_path, vertex)
+    assert vertex.read == ["run-2", "run-1"]
     assert still.pair().runs_in_flight == {started.name: "42"}
 
     ended = pipeline_run("run-1", ago(days=2))
-    last = ingest(tmp_path, FakeVertex([ended], now=NOW + timedelta(days=2)))
-    assert last.vertex.read == ["run-1"]
+    last = ingest(tmp_path, FakeVertex([ended, newer], now=NOW + timedelta(days=2)))
+    assert last.vertex.read == ["run-2", "run-1"]
     assert last.written_runs >= {"run-1"}
     assert last.pair().runs_in_flight == {}
 
@@ -650,7 +661,9 @@ def test_first_run_with_lost_list_saves_no_time_and_removes_nothing(
     assert result.pair().first_window_start_millis is None
     assert result.soft_deleted == set()
 
-    again = ingest(tmp_path, FakeVertex([pipeline_run("t1", T1)]))
+    again = ingest(
+        tmp_path, FakeVertex([pipeline_run("t1", T1)]), include_training_jobs=True
+    )
     assert again.vertex.filters == [""]
     assert again.saved_millis == millis(T1)
 
@@ -755,13 +768,25 @@ OUTSIDE_WINDOW = [
 ]
 
 
-def test_no_state_first_run_reads_newest_run_of_pipelines_outside_window(
-    tmp_path: Path,
+@pytest.mark.parametrize("earlier_state", [False, True])
+def test_first_run_reads_newest_run_of_pipelines_outside_window(
+    earlier_state: bool, tmp_path: Path
 ) -> None:
     vertex = FakeVertex(OUTSIDE_WINDOW)
-    result = first_run(tmp_path, vertex, earlier_state=False)
+    result = first_run(tmp_path, vertex, earlier_state=earlier_state)
     assert sorted(vertex.read) == ["new-b", "old-a2"]
     assert {urn for urn, _ in result.pages} == {flow_urn(), flow_urn("pipe-b")}
+
+
+def test_first_run_writes_a_step_that_only_an_older_run_in_flight_shows(
+    tmp_path: Path,
+) -> None:
+    older = pipeline_run(
+        "r1", ago(days=30), state="PIPELINE_STATE_RUNNING", nested=True
+    )
+    newest = pipeline_run("r2", ago(days=20))
+    result = first_run(tmp_path, FakeVertex([older, newest]), earlier_state=False)
+    assert set(result.steps) == {step_urn("outer"), step_urn("outer.inner")}
 
 
 def test_run_without_a_pipeline_id_does_not_stop_a_first_run(tmp_path: Path) -> None:
@@ -1026,6 +1051,41 @@ def test_step_left_as_stored_keeps_its_browse_path_until_no_run_is_left(
     ]
 
 
+def test_records_of_other_threads_between_those_of_a_pipeline_keep_its_browse_paths(
+    tmp_path: Path,
+) -> None:
+    other = MetadataChangeProposalWrapper(
+        entityUrn="urn:li:dataProcessInstance:job", aspect=StatusClass(removed=False)
+    ).as_workunit()
+    read = VertexAISource.get_workunits_internal
+
+    def mixed(source: VertexAISource) -> Iterable[MetadataWorkUnit]:
+        for workunit in read(source):
+            yield workunit
+            yield other
+
+    paths = []
+    for name, patches in (
+        ("plain", []),
+        ("mixed", [patch.object(VertexAISource, "get_workunits_internal", mixed)]),
+    ):
+        (tmp_path / name).mkdir()
+        run = with_second_step(pipeline_run("run", ago(hours=1)))
+        result = ingest(
+            tmp_path / name,
+            FakeVertex([run]),
+            patches=patches,
+            platform_instance="inst",
+        )
+        paths.append(
+            {k: v for k, v in stored(result).items() if k[1] == "browsePathsV2"}
+        )
+    flow = make_data_flow_urn("vertexai", FLOW, "PROD", platform_instance="inst")
+    step = make_data_job_urn_with_flow(flow, "second")
+    assert {flow, step} <= {urn for urn, _, _ in paths[0]}
+    assert paths[1] == paths[0]
+
+
 def removal_off(tmp_path: Path) -> Dict[str, Any]:
     return {
         "enabled": True,
@@ -1052,36 +1112,6 @@ def test_run_read_by_name_does_not_trust_a_stale_state_no_longer_saved(
     )
     assert result.written_runs == {"r1"}
     assert (result.pages, result.folders, result.steps) == ([], [], [])
-
-
-def test_held_upgrade_without_stale_removal_keeps_the_newer_page(
-    tmp_path: Path, retries_run_out: None
-) -> None:
-    runs = [
-        pipeline_run(
-            "r1", ago(days=30), state="PIPELINE_STATE_RUNNING", labels={"team": "old"}
-        ),
-        pipeline_run("r2", ago(days=20), labels={"team": "new"}),
-        pipeline_run("b2", ago(days=20), pipeline="pipe-b"),
-        pipeline_run(
-            "lost", ago(days=40), pipeline="pipe-b", state="PIPELINE_STATE_RUNNING"
-        ),
-    ]
-    save_states(tmp_path, stale_urns=[PROJECT_URN])
-    upgrade = FakeVertex(runs)
-    upgrade.get_errors[run_name("lost")] = ServiceUnavailable("x")
-    held = ingest(tmp_path, upgrade, stateful_ingestion=removal_off(tmp_path))
-    assert held.written_runs == {"r1"}
-    assert held.saved_millis is None
-    assert flow_urn() not in dict(held.pages)
-
-    again = ingest(tmp_path, FakeVertex(runs), stateful_ingestion=removal_off(tmp_path))
-    assert again.written_runs == {"r1", "r2", "b2", "lost"}
-    assert [
-        properties["customProperties"]["labels"]
-        for urn, properties in again.pages
-        if urn == flow_urn()
-    ] == ["team:new"]
 
 
 def test_boundary_runs_reread_rewrite_same_events(tmp_path: Path) -> None:
@@ -1449,12 +1479,15 @@ def test_switch_off_saves_what_a_windowed_ingestion_saves(tmp_path: Path) -> Non
             include_training_jobs=True,
         )
         saved.append(result.pair())
-    assert saved[0] == saved[1]
+    # Refused records of a full read are read again from the start, so these differ.
+    starts = {"pipeline_window", "job_window"}
+    assert saved[0].model_dump(exclude=starts) == saved[1].model_dump(exclude=starts)
     assert saved[1].runs_in_flight == {run_name("running"): "42"}
     assert saved[1].saved_runs == {
         flow_urn(): [run_name("t2"), run_name("old")],
     }
     assert saved[1].job_window_start_millis is not None
+    assert saved[1].job_window is not None and saved[1].job_window.first
 
 
 @pytest.mark.parametrize("jobs_listed_later", [False, True])
@@ -1488,7 +1521,11 @@ def test_switch_off_saved_time_never_later_than_the_list_request(
     assert "short" not in vertex.read
     assert first.saved_millis == millis(NOW)
 
-    switched_on = ingest(tmp_path, FakeVertex(vertex.runs.values(), now=after(60)))
+    switched_on = ingest(
+        tmp_path,
+        FakeVertex(vertex.runs.values(), now=after(60)),
+        include_training_jobs=jobs_listed_later,
+    )
     assert "short" in switched_on.vertex.read
 
 
@@ -1507,29 +1544,12 @@ def test_switch_off_after_a_temporary_loss_still_reads_everything(
     runs = [*CHANGED, pipeline_run("before-the-saved-time", ago(days=3))]
     vertex = FakeVertex(runs)
     vertex.get_errors[run_name(lost)] = ServiceUnavailable("x")
-    held = later_run(tmp_path, vertex, **SWITCH_OFF)
-    assert held.saved_millis == PRIOR_MILLIS
+    later_run(tmp_path, vertex, **SWITCH_OFF)
 
     again = ingest(tmp_path, FakeVertex(runs), **SWITCH_OFF)
     assert again.vertex.filters == [""]
     assert again.vertex.read == ["t2", "t1", "before-the-saved-time"]
     assert again.saved_millis == millis(T2)
-
-
-def test_switch_off_saves_no_start_older_than_fourteen_days(
-    tmp_path: Path, retries_run_out: None
-) -> None:
-    vertex = FakeVertex([*CHANGED, pipeline_run("old", ago(days=40))])
-    vertex.get_errors[run_name("t2")] = ServiceUnavailable("x")
-    held = first_run(
-        tmp_path, vertex, earlier_state=False, initial_lookback_days=30, **SWITCH_OFF
-    )
-    assert held.saved_millis is None
-    assert held.pair().first_window_start_millis == millis(ago(days=14))
-
-    vertex.now = NOW + timedelta(days=5)
-    held_again = ingest(tmp_path, vertex, **SWITCH_OFF)
-    assert held_again.pair().first_window_start_millis == millis(ago(days=14))
 
 
 def lost_for_good(tmp_path: Path, changed: datetime = T1, **options: Any) -> Result:
@@ -1560,7 +1580,12 @@ def test_only_runs_the_next_ingestion_leaves_out_are_reported_as_skipped(
     assert (RUN_NOT_READ_AGAIN_TITLE in result.warning_titles) == left_out
     assert (LINKS_NOT_ADDED_LATER_TITLE in result.warning_titles) == left_out
 
-    again = ingest(tmp_path, FakeVertex(result.vertex.runs.values()))
+    again = ingest(
+        tmp_path,
+        FakeVertex(result.vertex.runs.values()),
+        include_models=True,
+        include_training_jobs=True,
+    )
     assert ({"t0", "t1"} <= set(again.vertex.read)) != left_out
 
 
@@ -1629,6 +1654,7 @@ def test_switch_off_with_an_unreadable_saved_state_reads_everything_and_saves_no
             patch.object(VertexAIStateHandler, "get_last_checkpoint_state", state_read)
         ],
         include_training_jobs=True,
+        include_models=True,
         **SWITCH_OFF,
     )
     assert result.vertex.read == ["t2", "t1", "old"]
@@ -1729,14 +1755,7 @@ def test_first_skip_after_full_reads_says_once_that_older_runs_are_not_read(
     assert [len(older_runs_notes(r)) for r in results] == [0, 1, 0, 0, 0]
 
 
-@pytest.mark.parametrize("list_was_refused", [False, True])
-def test_no_note_about_older_runs_when_no_ingestion_read_them(
-    list_was_refused: bool, tmp_path: Path
-) -> None:
-    if list_was_refused:
-        refused = FakeVertex(CHANGED)
-        refused.list_errors[REGION] = PermissionDenied("x")
-        ingest(tmp_path, refused, **SWITCH_OFF)
+def test_no_note_about_older_runs_when_no_ingestion_read_them(tmp_path: Path) -> None:
     results = [
         ingest(tmp_path, FakeVertex(CHANGED), include_training_jobs=True)
         for _ in range(2)

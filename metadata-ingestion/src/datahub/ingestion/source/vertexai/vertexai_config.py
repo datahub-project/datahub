@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, FrozenSet, List, Optional
 
 from pydantic import Field, field_validator, model_validator
 
-from datahub.configuration.common import AllowDenyPattern, HiddenFromDocs
+from datahub.configuration.common import AllowDenyPattern
 from datahub.configuration.source_common import (
     EnvConfigMixin,
     LowerCaseDatasetUrnConfigMixin,
@@ -35,6 +37,37 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
 )
 
 logger = logging.getLogger(__name__)
+
+# A change of any other setting makes a windowed ingestion start again, so a new setting
+# is compared until it is named here.
+SETTINGS_NOT_COMPARED: FrozenSet[str] = frozenset(
+    {
+        # Never saved, not even as a hash.
+        "credential",
+        # How Vertex AI is called.
+        "bucket_uri",
+        "rate_limit",
+        "requests_per_min",
+        # Each project and region has its own saved progress.
+        "project_ids",
+        "project_labels",
+        "project_id_pattern",
+        "region",
+        "regions",
+        "discover_regions",
+        # What they decide on is read in full on every ingestion.
+        "include_experiments",
+        "include_evaluations",
+        "experiment_name_pattern",
+        "max_experiments",
+        "max_runs_per_experiment",
+        "max_evaluations_per_model",
+        # No effect on what is written, or only on how much is read.
+        "incremental_lineage",
+        "skip_unchanged_runs",
+        "initial_lookback_days",
+    }
+)
 
 
 class PlatformDetail(
@@ -234,15 +267,15 @@ class VertexAIConfig(
         default=None,
         description="Stateful ingestion configuration for tracking and removing stale metadata.",
     )
-    skip_unchanged_runs: HiddenFromDocs[bool] = Field(
+    skip_unchanged_runs: bool = Field(
         default=False,
-        description="Not available yet, so it has no effect: every ingestion reads all pipeline runs and training jobs.",
+        description="Skip pipeline runs and custom training jobs that have not changed since the last ingestion. Off by default, so every ingestion reads the whole history. Run one full ingestion first, then turn this on. Needs stateful ingestion and a connection to DataHub.",
     )
-    initial_lookback_days: HiddenFromDocs[int] = Field(
+    initial_lookback_days: int = Field(
         default=DEFAULT_LOOKBACK_DAYS,
         ge=1,
         le=90,
-        description="Has no effect yet, because `skip_unchanged_runs` is not available.",
+        description="How many days back to read, with `skip_unchanged_runs` on, when a project and region has no saved progress yet, or after a change to a setting that decides what is written. Otherwise the ingestion continues from the saved progress.",
     )
 
     @field_validator("project_ids", mode="before")
@@ -346,6 +379,20 @@ class VertexAIConfig(
             and self.include_training_jobs
             and self.training_job_type_pattern.allowed(TrainingJobTypes.CUSTOM_JOB)
         )
+
+    def setting_hashes(self) -> Dict[str, str]:
+        """By name, a hash of each setting that decides what is read or written."""
+        settings = self.model_dump(
+            mode="json", exclude={*SETTINGS_NOT_COMPARED, "stateful_ingestion"}
+        )
+        stateful = self.stateful_ingestion
+        settings["stateful_ingestion"] = bool(
+            stateful and stateful.remove_stale_metadata
+        )
+        return {
+            name: hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+            for name, value in settings.items()
+        }
 
     def get_listed_regions(self) -> List[str]:
         return self.regions or ([self.region] if self.region else [])

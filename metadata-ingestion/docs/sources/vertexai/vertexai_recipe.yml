@@ -1,6 +1,9 @@
+# pipeline_name: "my_vertexai_pipeline"  # Needed to save the progress that skip_unchanged_runs continues from
+
 source:
   type: vertexai
   config:
+    # skip_unchanged_runs: true  # Add this after a first ingestion that loaded everything
     project_ids:
       - "my-project"
     # project_id: "my-project"  # [deprecated] Still works — auto-migrated to project_ids with a warning
