@@ -5,6 +5,10 @@ import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.metadata.EbeanTestUtils;
 import com.linkedin.metadata.PostgresTestUtils;
@@ -44,6 +48,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.LongStream;
 import javax.annotation.Nullable;
+import org.slf4j.LoggerFactory;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
@@ -308,8 +313,23 @@ public class PgQueueRetentionIT {
       connection.commit();
     }
 
-    migrate();
+    Logger logger = (Logger) LoggerFactory.getLogger(PostgresSqlUtils.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      migrate();
+    } finally {
+      logger.detachAppender(appender);
+    }
 
+    assertTrue(
+        appender.list.stream()
+            .anyMatch(
+                event ->
+                    event.getLevel() == Level.WARN
+                        && event.getFormattedMessage().contains("default partition")),
+        "the setup log shows warnings of the migrations");
     assertEquals(count("pg_constraint WHERE conname = '" + FK + "'"), 0L);
     assertEquals(count(MESSAGE), 3L);
     assertTrue(store.partitionMaintenanceFailure().isPresent());

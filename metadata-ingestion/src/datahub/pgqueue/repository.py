@@ -16,15 +16,18 @@ payload and Kafka-style headers (JSONB ``headers``). Keep JSON aligned with
    ``offset_value`` semantics) plus per-group rows in ``message_group_lease``.
    Dequeue acquires work only through leases (not row locks on ``message``),
    head-of-line per priority within each WFQ band (no skipping a leased lower
-   ``enqueue_seq`` at the same priority). ``consumer_offset.offset_value`` is a
-   contiguous ``enqueue_seq`` watermark advanced only on gap-free acks.
+   ``enqueue_seq`` at the same priority). ``consumer_offset.offset_value``
+   moves past messages that are acked or deleted and stops before the first one that
+   still exists and is not acked.
 3. Visibility / ``lock_owner`` string format expected by peer clients (lease rows).
 4. Persisted ``routing_key`` on each message row (Kafka-style enqueue key; aligns with Java).
 5. Topic upsert: ``partition_count`` is set with ``GREATEST`` so it never drops below the prior
    catalog value or below ``MAX(partition_id)+1`` over existing message rows (matches Java
    ``EbeanPostgresMetadataQueueStore`` / SqlSetup). ``aggressive_retention`` is upserted like Java.
 6. Message retention runs via SqlSetup ``{prefix}_apply_retention`` (see ``datahub.pgqueue.retention``);
-   any client-side DELETE must use ``sequence_anchor_exclusion_sql`` so ``MAX(enqueue_seq)+1`` stays valid.
+   any client-side DELETE must use ``sequence_anchor_exclusion_sql`` to keep the newest row per partition,
+   like server-side retention does. Databases without ``{prefix}_message_sequence`` derive the next
+   ``enqueue_seq`` from that row.
 """
 
 from __future__ import annotations
