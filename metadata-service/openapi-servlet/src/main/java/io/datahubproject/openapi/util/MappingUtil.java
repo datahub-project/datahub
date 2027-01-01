@@ -500,11 +500,24 @@ public class MappingUtil {
   public static void rejectRetiredDeletes(
       @Nonnull final EntityRegistry entityRegistry, @Nonnull final Collection<Urn> urns) {
     for (Urn urn : urns) {
-      final Optional<RetiredNameException> retired =
-          ValidationApiUtils.findRetiredForUrn(entityRegistry, urn, null);
-      if (retired.isPresent()) {
-        throw new ValidationException(retired.get().getDeleteMessage());
-      }
+      rejectRetiredDelete(entityRegistry, urn, null);
+    }
+  }
+
+  /**
+   * Rejects a delete of an entity of a retired entity type, or whose urn's key holds one, or of an
+   * aspect retired from its type, with a 400 that names the cleanup setting, before authorization.
+   *
+   * @throws ValidationException when the urn or the aspect is retired
+   */
+  public static void rejectRetiredDelete(
+      @Nonnull final EntityRegistry entityRegistry,
+      @Nonnull final Urn urn,
+      @Nullable final String aspectName) {
+    final Optional<RetiredNameException> retired =
+        ValidationApiUtils.findRetiredForUrn(entityRegistry, urn, aspectName);
+    if (retired.isPresent()) {
+      throw new ValidationException(retired.get().getDeleteMessage());
     }
   }
 
