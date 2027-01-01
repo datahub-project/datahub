@@ -29,6 +29,16 @@ A run with `bind_to_physical_dataset` on in which no contract could be read now 
 
 **What to do:** pass everything `get_workunits_internal()` yields on to your own source's stream, and remove the replaced handler. These objects have no URN or metadata, so check for `MetadataWorkUnit` before calling `get_urn()` or reading `metadata`. Also copy the failures in the `odcs` report into your own source's report before your stream ends: otherwise your stale removal doesn't see them and can soft-delete entities after a failed read.
 
+### Ingestion: stale entity removal no longer runs on what only profiling emits ([#22712](https://github.com/datahub-project/datahub/pull/22712))
+
+**Affected:** recipes with `stateful_ingestion` and profiling on, in which a dataset is profiled but not ingested, for example SQL sources with `include_tables: false`.
+
+**Before:** these datasets were soft-deleted and re-created in every run, and soft-deleted for good once they were gone from the source.
+
+**Now:** they are left alone. A dataset that only profiling emits stays in DataHub after it is dropped at the source.
+
+**Action:** none if the tables are ingested too. Otherwise, set `include_tables: true`, or delete dropped datasets with `datahub delete`.
+
 ### Ingestion: execution requests without an ingestion source now require Manage Metadata Ingestion ([#22692](https://github.com/datahub-project/datahub/pull/22692))
 
 **Affected:** API clients that submit `RUN_INGEST`, `TEST_CONNECTION`, or `PROBE_SOURCE` `dataHubExecutionRequestInput` aspects without a `source.ingestionSource` URN, users who run the `createTestConnectionRequest` GraphQL mutation using `EDIT_ENTITY` + `DELETE_ENTITY` on ingestion sources without the `Manage Metadata Ingestion` (`MANAGE_INGESTION`) platform privilege, and API clients that PATCH `dataHubExecutionRequestInput` or `dataHubIngestionSourceInfo`. Standard UI ingestion runs, scheduled runs, and CLI reporting are unchanged.

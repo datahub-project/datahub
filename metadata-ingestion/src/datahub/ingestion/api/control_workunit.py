@@ -1,4 +1,5 @@
 import functools
+import re
 from collections import deque
 from dataclasses import dataclass
 from itertools import groupby
@@ -17,8 +18,10 @@ from typing import (
 
 from datahub.ingestion.api.common import WorkUnit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.utilities.urns.error import InvalidUrnError
-from datahub.utilities.urns.urn import Urn
+
+# Not the full URN rules: DataHub may hold entities whose URN the parser rejects,
+# such as one with a parenthesis, and they can be kept like any other.
+_URN = re.compile(r"urn:li:\w+:.")
 
 
 @dataclass(kw_only=True)
@@ -44,10 +47,11 @@ class StaleRemovalControl(ControlWorkUnit):
 class StaleRemovalKeepPrevious(StaleRemovalControl):
     """Keep the URNs of the last run that `where` selects.
 
-    For parts the source skipped because they have not changed, not for reads
-    that failed. `where` is called once the stream ends, for each URN of the last
-    run that this run did not record, so it can read what the source learned
-    after yielding this. If it raises, the run fails and nothing is deleted.
+    For parts the source skipped because they have not changed. `where` is called
+    once the stream ends, so it can read what the source learned after yielding
+    this. It gets the URNs as they were stored, so lowercased if the recipe asks
+    for that, and among them the tags and glossary terms the framework added. If
+    it raises, the run fails and nothing is deleted.
 
     Because it runs late, a keep made in a loop must bind its values with
     `functools.partial`: a lambda would only see the loop's last item.
@@ -71,16 +75,14 @@ class StaleRemovalForceKeep(StaleRemovalControl):
     reason: Optional[str] = None
 
     def __post_init__(self) -> None:
-        # Once saved, a malformed URN makes every later run fail on its state. A
+        # Once saved, what isn't a URN makes every later run fail on its state. A
         # lone string type-checks, as a sequence of its characters.
         if isinstance(self.urns, str):
             raise ValueError("urns must be a list of URNs, not a single string")
         self.urns = tuple(self.urns)
         for urn in self.urns:
-            try:
-                Urn.from_string(urn)
-            except InvalidUrnError as e:
-                raise ValueError(f"Not a URN: {urn!r}") from e
+            if not isinstance(urn, str) or not _URN.match(urn):
+                raise ValueError(f"Not a URN string: {urn!r}")
 
 
 SourceWorkUnit = Union[MetadataWorkUnit, ControlWorkUnit]
