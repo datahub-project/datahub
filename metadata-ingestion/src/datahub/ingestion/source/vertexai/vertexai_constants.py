@@ -11,6 +11,8 @@ PROGRESS_LOG_INTERVAL = 100
 VERTEX_CALL_TIMEOUT_SECS: float = 60.0
 # One full quota minute: Vertex AI quotas are per minute, so a shorter wait meets the same 429.
 QUOTA_RETRY_WAIT_SECS: float = 60.0
+# With `skip_unchanged_runs`: after so many waits in a row without an answer, a read stops.
+QUOTA_WAITS_WITHOUT_ANSWER = 10
 
 # Kubeflow Pipelines timestamp suffix pattern (appended to display_name for each run)
 # Example: "my-pipeline-20241107083959" -> extract "my-pipeline"
@@ -85,6 +87,10 @@ WINDOW_OVERLAP = timedelta(minutes=10)
 # How far back an ingestion goes when no progress is saved yet: the default of
 # `initial_lookback_days`, and always this far with `skip_unchanged_runs` off.
 DEFAULT_LOOKBACK_DAYS = 14
+# How far before its own start a window goes back for records that DataHub refused.
+READ_AGAIN_LIMIT = timedelta(days=14)
+# How long after its upload a model version can hold the saved time.
+OPEN_VERSION_LIMIT = timedelta(days=3)
 # Runs in these states can still change, so later ingestions read them by name.
 IN_FLIGHT_STATES: Tuple[str, ...] = (
     "PIPELINE_STATE_PENDING",
@@ -130,6 +136,9 @@ class DetailCalls:
     EXPERIMENT_RUN_DETAIL = "experiment_run_detail"
     EXPERIMENT_RUN_ARTIFACTS = "experiment_run_artifacts"
     PIPELINE_LOOKUP = "pipeline_lookup"
+    # Not a PIPELINE_LOOKUP: a failed one leaves the version as it is for one more
+    # ingestion, and holds back neither the models nor a window.
+    PIPELINE_RECHECK = "pipeline_recheck"
     PIPELINE_BUILD = "pipeline_build"
     PIPELINE_TASK_ARTIFACTS = "pipeline_task_artifacts"
     AUTOML_JOB_CONFIG = "automl_job_config"
@@ -210,20 +219,27 @@ UNSCOPED_REMOVED = "A read in the discovered project named in the context was re
 QUOTA_WAITS_TITLE = "Vertex AI quota waits"
 QUOTA_WAITS_RATE_LIMIT_OFF = "Some Vertex AI requests hit the quota and waited one minute before one retry, at most once per call kind, project and region in a run; a later 429 there is not waited out, and that read is lost. Each one is listed in `quota_retry_waits`, and the call kinds are in the context. A retry that failed again is reported on its own. To avoid the wait, turn on `rate_limit`."
 QUOTA_WAITS_RATE_LIMIT_ON = "Some Vertex AI requests hit the quota even with `rate_limit` on, and waited one minute before one retry, at most once per call kind, project and region in a run; a later 429 there is not waited out, and that read is lost. Each one is listed in `quota_retry_waits`, and the call kinds are in the context. A retry that failed again is reported on its own. To avoid the wait, lower `requests_per_min` to leave room under the quota, which other workloads in the same project and region also use."
+QUOTA_WAITS_REPEATED = "Some Vertex AI requests hit the quota and waited for the next minute, with `skip_unchanged_runs` on again and again until Vertex AI answered. A read that got no answer for 10 minutes in a row is lost, and is reported on its own. Each call kind, project and region that waited is listed in `quota_retry_waits`, and the call kinds are in the context. To avoid the waits, turn on `rate_limit`, or lower `requests_per_min` if it is on."
 TEMPORARY_RETRIES_TITLE = "Vertex AI retries after temporary errors"
 TEMPORARY_RETRIES_MESSAGE = "Some Vertex AI requests met a server error, a timeout, a dropped connection or a failed token refresh and were tried again. They are counted by call kind, project and region, `temporary_error_retries` shows the largest counts, and the call kinds are in the context."
 INCREMENTAL_LINEAGE_IGNORED_TITLE = "Incremental lineage has no effect"
 INCREMENTAL_LINEAGE_IGNORED = "`incremental_lineage` has no effect for Vertex AI, because pipeline task lineage is always added. You can remove it from the recipe."
-SKIP_UNCHANGED_NOT_AVAILABLE_TITLE = "Skipping unchanged runs is not available yet"
-SKIP_UNCHANGED_NOT_AVAILABLE = "`skip_unchanged_runs` has no effect in this version. This ingestion reads all pipeline runs and training jobs, as with the setting off, and saves no progress for later ingestions. You can remove the setting from the recipe."
 WINDOW_SWITCH_IGNORED_TITLE = "Incremental reads need stateful ingestion"
 WINDOW_SWITCH_IGNORED = "The settings named in the context have no effect without stateful ingestion, so every ingestion reads all pipeline runs and jobs. Turn on stateful ingestion to use them, or remove them from the recipe."
 INCREMENTAL_READS_NO_CONNECTION_TITLE = "Incremental reads need a DataHub connection"
 INCREMENTAL_READS_NO_CONNECTION = "The connector has no DataHub connection, so it cannot read the model links that DataHub already stores, and skipping unchanged runs could remove some of them. So this ingestion reads all pipeline runs and jobs, as with `skip_unchanged_runs` off. To make the setting work, add `datahub_api` to the recipe."
 STATE_UNPARSEABLE_TITLE = "Saved state could not be parsed"
 STATE_UNPARSEABLE = "The state the last run saved does not match the format this version reads, so this run treats it as no saved state and saves new state in its place. In each project and region it reads the pipeline runs that changed, and the custom training jobs that were created, in the last `initial_lookback_days` days. To read older ones, run once with `skip_unchanged_runs` set to false."
+LAST_WINDOW_READ_AGAIN_TITLE = "Last ingestion is read again"
+LAST_WINDOW_READ_AGAIN = "DataHub did not take all records of the last ingestion, or its result could not be read. So this ingestion starts further back than usual and reads recent pipeline runs and custom training jobs again. If this entry shows on every ingestion, look for sink failures in the last reports, and check that ingestion results are stored in DataHub."
+RECORDS_GIVEN_UP_TITLE = "Records may be missing from DataHub"
+RECORDS_GIVEN_UP = "DataHub did not take all records of earlier ingestions, and this ingestion no longer tries again for the time named in the context. Pipeline runs that changed and custom training jobs that were created in that time may be missing or incomplete in DataHub. Find the cause in the sink failures of the last ingestion reports. After you fix it, run one ingestion with `skip_unchanged_runs` set to false to add them."
 OLDER_RUNS_NOT_READ_TITLE = "Older pipeline runs and custom training jobs skipped"
-OLDER_RUNS_NOT_READ = "This ingestion reads only the pipeline runs that are still in progress or changed since the last ingestion, and the custom training jobs that were created since then, because `skip_unchanged_runs` is on. Where no progress is saved yet, it reads the last `initial_lookback_days` days. All other runs and jobs are skipped, so DataHub keeps what it already stores for them, and warnings about them are not repeated even if the cause is still there. To read them again, run one ingestion with `skip_unchanged_runs: false`."
+OLDER_RUNS_NOT_READ = "This ingestion reads only the pipeline runs that are still in progress or changed since the last ingestion, and the custom training jobs that were created since then, because `skip_unchanged_runs` is on. Where no progress is saved yet, it reads the last `initial_lookback_days` days, or everything if an ingestion with `skip_unchanged_runs` off did not finish there. All other runs and jobs are skipped, so DataHub keeps what it already stores for them, and warnings about them are not repeated even if the cause is still there. To read them again, run one ingestion with `skip_unchanged_runs: false`."
+SETTINGS_CHANGED_TITLE = (
+    "Older pipeline runs and custom training jobs skipped after a settings change"
+)
+SETTINGS_CHANGED = "The settings named in the context changed since the last ingestion, so this ingestion started again in every project and region. It read at least the pipeline runs that changed and the custom training jobs that were created in the last `initial_lookback_days` days, the runs still in progress, and the newest run of each older pipeline. Older runs and custom training jobs can be skipped. For those that are skipped, DataHub keeps what the old settings wrote, and what the old settings left out is still missing. To read everything with the new settings, run one ingestion with `skip_unchanged_runs: false`."
 RUN_NOT_READ_AGAIN_TITLE = "Pipeline run is not read again on its own"
 RUN_NOT_READ_AGAIN = "This pipeline run could not be read in full, and the error repeats, so later ingestions skip the run unless it changes in Vertex AI. After you fix the cause, run one ingestion with `skip_unchanged_runs` set to false to read it again."
 LINKS_NOT_ADDED_LATER_TITLE = "Links of pipeline task runs are not added later"
@@ -237,7 +253,8 @@ EVALUATIONS_KEPT_PROJECT_WIDE = "Earlier model evaluations in this project are k
 PIPELINE_LIST_LOST_JOBS = "Pipeline-backed custom jobs of pipeline runs that were not read get no job record in this run; their job records from earlier runs are kept."
 TRAINING_JOBS_LEFT_OUT_TITLE = "Training jobs left out by the limit"
 TRAINING_JOBS_LEFT_OUT = "Vertex AI has more training jobs than `max_training_jobs_per_type` allows, so some were not read. To read them, raise the limit (up to 10,000), or set it to `null` for no limit."
-TRAINING_JOBS_SKIPPED_LATER = " Then run one ingestion with `skip_unchanged_runs: false`, because later ingestions skip these jobs."
+TRAINING_JOBS_SKIPPED_LATER = " The next ingestion then reads the jobs of the last `initial_lookback_days` days. For older ones, run one ingestion with `skip_unchanged_runs: false`."
+TRAINING_JOBS_LIMIT_FIRST = " Do this before you turn on `skip_unchanged_runs`, because ingestions with it on skip these jobs."
 BACKING_JOBS_SKIPPED_TITLE = "Pipeline-backed jobs skipped"
 BACKING_JOBS_SKIPPED = "Pipeline-backed custom jobs were skipped because their pipeline runs were not read in this ingestion (the run was deleted, was not updated since the last ingestion, or could not be read), or because their run was read but has no task run for them. These jobs get no job record in this run."
 BACKING_JOBS_NOT_LINKED_TITLE = "Pipeline-backed jobs not linked"

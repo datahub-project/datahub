@@ -18,7 +18,6 @@ from datahub.ingestion.source.state.checkpoint import Checkpoint
 from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalHandler,
-    StatefulStaleMetadataRemovalConfig,
 )
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StateProviderWrapper,
@@ -42,10 +41,8 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
 from datahub.ingestion.source.vertexai.vertexai_state import (
     VertexAICheckpointState,
     VertexAIPairState,
-    VertexAIStateHandler,
     pair_key,
 )
-from datahub.ingestion.source.vertexai.vertexai_utils import get_project_container
 from datahub.metadata.schema_classes import (
     DatahubIngestionCheckpointClass,
     IngestionCheckpointStateClass,
@@ -235,8 +232,26 @@ def test_saved_fields_of_a_project_and_region_stay_readable() -> None:
         "first_window_start_millis": 2,
         "runs_in_flight": {"run": "42"},
         "saved_runs": {"flow": ["run"]},
+        "rechecks": {"version": ["run"]},
         "job_window_start_millis": 3,
         "newest_job_create_millis": 4,
+        "pipeline_window": {
+            "start_millis": 5,
+            "own_start_millis": 6,
+            "read_all": False,
+            "refused_millis": 9,
+            "tried_millis": 10,
+            "first": True,
+        },
+        "job_window": {
+            "start_millis": 7,
+            "own_start_millis": 8,
+            "read_all": False,
+            "refused_millis": None,
+            "tried_millis": None,
+            "first": False,
+        },
+        "settled_rechecks": {"version": ["run"]},
     }
     loaded = VertexAICheckpointState.model_validate(
         {"older_runs_note_shown": False, "pairs": {"p/r": saved}}
@@ -245,6 +260,7 @@ def test_saved_fields_of_a_project_and_region_stay_readable() -> None:
     assert loaded.pairs["p/r"].model_dump(include=set(saved)) == saved
     # None: not known. An empty value would say that there is nothing.
     assert VertexAIPairState().saved_runs is None
+    assert VertexAIPairState().rechecks is None
     assert VertexAICheckpointState().older_runs_note_shown is None
 
 
@@ -345,56 +361,6 @@ def test_second_run_on_committed_checkpoint_reads_models_and_experiments_in_full
         first = written_urns(runs.run1, kind)
         assert first, kind
         assert written_urns(runs.run2, kind) == first
-
-
-# The fake provider answers with the parse error of the framework.
-UNPARSEABLE = "unparseable"
-SAVED_TIME = VertexAIPairState(pipeline_time_millis=5)
-
-
-@pytest.mark.parametrize(
-    "saved, in_stale_state, ignore_old_state, expected",
-    [
-        pytest.param(None, False, False, False, id="nothing_saved"),
-        pytest.param(None, True, False, True, id="upgrade"),
-        pytest.param(None, True, True, False, id="ignore_old_state"),
-        pytest.param({"p/r": SAVED_TIME}, False, False, True, id="saved_time"),
-        pytest.param({"p/r": VertexAIPairState()}, False, False, False, id="no_time"),
-        # A committed checkpoint is a checkpoint, so the stale state is not asked.
-        pytest.param({"p/r2": SAVED_TIME}, True, False, False, id="new_region"),
-        pytest.param({}, True, False, False, id="empty_checkpoint"),
-        pytest.param(UNPARSEABLE, True, False, True, id="unparseable_upgrade"),
-        pytest.param(UNPARSEABLE, False, False, False, id="unparseable"),
-    ],
-)
-def test_pair_has_earlier_saved_state(
-    saved: Any, in_stale_state: bool, ignore_old_state: bool, expected: bool
-) -> None:
-    project = get_project_container(
-        project_id="p", platform="vertexai", platform_instance=None, env="PROD"
-    ).as_urn()
-
-    def last_checkpoint(job_id: JobId, state_class: Any) -> Any:
-        if job_id == STALE_REMOVAL_JOB_ID:
-            urns = [project] if in_stale_state else []
-            return MagicMock(state=GenericCheckpointState(urns=urns))
-        pairs = {"p/r": 5} if saved == UNPARSEABLE else saved
-        return (
-            None
-            if pairs is None
-            else MagicMock(state=state_class.model_validate({"pairs": pairs}))
-        )
-
-    provider = MagicMock()
-    provider.get_last_checkpoint.side_effect = last_checkpoint
-    handler = VertexAIStateHandler(
-        MagicMock(state_provider=provider),
-        StatefulStaleMetadataRemovalConfig(
-            enabled=True, ignore_old_state=ignore_old_state
-        ),
-    )
-    carry = CarryForward(provider, "vertexai", report=VertexAISourceReport())
-    assert handler.has_earlier_state("p", "r", carry) is expected
 
 
 def test_stale_state_read_lost_to_datahub_raises_checkpoint_read_error_once() -> None:
@@ -515,3 +481,23 @@ def test_models_only_recipe_lost_state_read_fails_the_project(
     ]
     assert not written_models(tmp_path)
     assert jobs_to_commit(pipeline) == [STALE_REMOVAL_JOB_ID]
+
+
+def test_stale_removal_state_is_not_read_when_removal_is_off(tmp_path: Path) -> None:
+    stateful = recipe(tmp_path)["source"]["config"]["stateful_ingestion"]
+    with patch.object(
+        FileIngestionCheckpointingProvider,
+        "get_latest_checkpoint",
+        autospec=True,
+        side_effect=FileIngestionCheckpointingProvider.get_latest_checkpoint,
+    ) as read:
+        run_with_file_state(
+            tmp_path,
+            prior=PRIOR_STATE,
+            config_overrides={
+                "stateful_ingestion": {**stateful, "remove_stale_metadata": False}
+            },
+        )
+    assert {call.kwargs["job_name"] for call in read.call_args_list} == {
+        VERTEXAI_JOB_ID
+    }

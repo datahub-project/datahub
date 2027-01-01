@@ -5,14 +5,7 @@ import pytest
 from google.api_core import retry as api_retry
 
 from datahub.ingestion.source.vertexai import vertexai_utils
-from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from tests.integration.vertexai.mock_vertexai import run_read_patches
-
-
-@pytest.fixture(autouse=True)
-def switch_available(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The tests cover what `skip_unchanged_runs` does once it is available."""
-    monkeypatch.setattr(VertexAIStateHandler, "AVAILABLE", True)
 
 
 @pytest.fixture(autouse=True)

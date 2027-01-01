@@ -272,6 +272,44 @@ def test_429_retry_applies_with_rate_limit_off(waits: List[float]) -> None:
     assert waits == [60.0]
 
 
+def _waits_again() -> VertexCaller:
+    return replace(_caller(), waits_again=lambda: True)
+
+
+def test_one_answer_starts_the_ten_quota_minutes_again(waits: List[float]) -> None:
+    caller = _waits_again()
+    for _ in range(3):
+        fn = FlakyCall(fail_times=10, error=TooManyRequests("429"))
+        assert call_vertex(fn, caller, kind=KEY.kind) == fn.result
+    assert waits == [60.0] * 30
+
+
+def test_not_found_is_an_answer_too(waits: List[float]) -> None:
+    caller = _waits_again()
+    for _ in range(2):
+        gone = Recorder([*[TooManyRequests("429")] * 6, NotFound("x")])
+        with pytest.raises(NotFound):
+            call_vertex(gone, caller, kind=KEY.kind)
+    assert waits == [60.0] * 12
+
+
+def test_each_quota_key_has_its_own_ten_minutes(waits: List[float]) -> None:
+    caller = _waits_again()
+    for kind in (KEY.kind, "other"):
+        fn = FlakyCall(fail_times=11, error=TooManyRequests("429"))
+        with pytest.raises(TooManyRequests):
+            call_vertex(fn, caller, kind=kind)
+    assert waits == [60.0] * 20
+    # After that a call of this kind waits no more until one is answered.
+    with pytest.raises(TooManyRequests):
+        call_vertex(
+            FlakyCall(fail_times=1, error=TooManyRequests("429")),
+            caller,
+            kind=KEY.kind,
+        )
+    assert waits == [60.0] * 20
+
+
 def test_later_pages_take_a_token_per_attempt_with_deadline_and_429_budget(
     waits: List[float],
 ) -> None:

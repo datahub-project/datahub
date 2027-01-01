@@ -62,10 +62,17 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     ModelGroupKey,
     ModelMetadata,
     ModelUsageTracker,
+    ProducerPick,
     StoredModelAspects,
     WrittenVersion,
     YieldCommonAspectsProtocol,
+    model_version_base,
     project_number_from_resource_name,
+)
+from datahub.ingestion.source.vertexai.vertexai_pipeline_extractor import (
+    PipelineWindow,
+    run_ids,
+    run_ids_of_steps,
 )
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
 from datahub.ingestion.source.vertexai.vertexai_scope import (
@@ -234,6 +241,29 @@ class VertexAIModelExtractor:
         # None until the region's model step has read DataHub, and after a read
         # that failed or had no connection.
         self._stored_aspects: Optional[Dict[str, StoredModelAspects]] = None
+        # How the region's pipeline runs were read; None when their list was lost.
+        self._window: Optional[PipelineWindow] = None
+        self._prior_rechecks: Dict[str, List[str]] = {}
+        self._rechecks: Dict[str, List[str]] = {}
+
+    def start_rechecks(
+        self, window: PipelineWindow, prior: Optional[Dict[str, List[str]]]
+    ) -> None:
+        self._window = window
+        self._prior_rechecks = prior or {}
+
+    def rechecks(self) -> Dict[str, List[str]]:
+        """The re-check list after the model step. A model kept as it was keeps its
+        entries; a version that was not written has none."""
+        kept = {
+            self.name_formatter.format_model_name(model_id)
+            for model_id in self.model_usage_tracker.scope.kept_model_ids
+        }
+        return {
+            urn: run_ids
+            for urn, run_ids in {**self._prior_rechecks, **self._rechecks}.items()
+            if urn in self._rechecks or model_version_base(urn) in kept
+        }
 
     def reset_regional_caches(self) -> None:
         """Clear the cached models, endpoints and stored aspects, which are region-specific."""
@@ -241,6 +271,9 @@ class VertexAIModelExtractor:
         self.endpoints = None
         self._billing_ids = {}
         self._stored_aspects = None
+        self._window = None
+        self._prior_rechecks = {}
+        self._rechecks = {}
 
     def _read_versions(self, model: Model) -> DetailResult[List[VersionInfo]]:
         def read() -> List[VersionInfo]:
@@ -1023,7 +1056,24 @@ class VertexAIModelExtractor:
         tracker.record_written_version(version)
         if not self.config.include_pipelines:
             return _SourceRun(training_job_urn)
-        pick = tracker.pick_producer(version)
+        stored = self._stored_properties(model_urn, MLModelPropertiesClass)
+        stored_makers = frozenset((stored.trainingJobs or []) if stored else [])
+        shown = frozenset(
+            urn
+            for urn in stored_makers
+            if _pipeline_run_kind(urn) == ResourceKinds.PIPELINE_TASK_RUN
+        )
+        window = self._window
+        if window and version.create_millis and version.billing_id is None:
+            window.hold_open_version(version.create_millis)
+        # Where the job is the maker, the version never shows the step it ran in.
+        if window is None or window.reads_all or training_job_urn is not None:
+            pick = tracker.pick_producer(version)
+        else:
+            pick = tracker.pick_producer(version, window.start_millis, shown)
+            recheck = self._next_recheck(version, pick, shown - pick.tied, window)
+            if recheck is not None:
+                self._rechecks[model_urn] = recheck
         if pick.producer_urn is not None:
             pipeline_run = tracker.scope.pipeline_runs.get(version.billing_id or "")
             if (
@@ -1039,23 +1089,71 @@ class VertexAIModelExtractor:
             # Never tracked as a training job: that map is shared by every region,
             # and a later write of this version would read it back as its own.
             return _SourceRun(training_job_urn or pick.producer_urn)
-        elif training_job_urn is None:
-            if pick.reason == "run_not_read":
-                self.report.report_model_producer_run_not_read()
-            elif pick.reason == "ambiguous":
-                self.report.report_model_producer_ambiguous()
-                # Either tied step could have made the version, so a stored one is
-                # no longer named as its source run.
-                stored = self._stored_properties(model_urn, MLModelPropertiesClass)
-                dropped = pick.tied.intersection(
-                    (stored.trainingJobs or []) if stored else []
-                )
-                if dropped:
-                    self.report.report_model_producer_stored_step_dropped()
-                    return _SourceRun(None, dropped)
-            else:
-                self.report.report_model_versions_without_producer()
+        if training_job_urn is None:
+            return self._without_producer(
+                pick=pick, shown=shown, stored_makers=stored_makers
+            )
         return _SourceRun(training_job_urn)
+
+    def _without_producer(
+        self,
+        pick: ProducerPick,
+        shown: FrozenSet[str],
+        stored_makers: FrozenSet[str],
+    ) -> _SourceRun:
+        """Counts why no step or run is linked."""
+        if pick.reason == "run_not_read":
+            self.report.report_model_producer_run_not_read()
+        elif pick.reason == "ambiguous":
+            self.report.report_model_producer_ambiguous()
+            # Either tied step could have made the version, so a stored one is
+            # no longer named as its source run.
+            dropped = pick.tied & stored_makers
+            if dropped:
+                self.report.report_model_producer_stored_step_dropped()
+                return _SourceRun(None, dropped)
+        elif pick.reason == "guess_not_confirmed":
+            if not shown:
+                self.report.report_model_producer_timed_pick_not_confirmed()
+        elif not stored_makers:
+            self.report.report_model_versions_without_producer()
+        return _SourceRun(None)
+
+    def _next_recheck(
+        self,
+        version: WrittenVersion,
+        pick: ProducerPick,
+        shown: FrozenSet[str],
+        window: PipelineWindow,
+    ) -> Optional[List[str]]:
+        """The runs to read next time for a version whose shown step stays: none (None),
+        or an empty list when no such read can settle it.
+        Runs are compared by id: Vertex AI names a project by its number, a URN by its id."""
+        assert window.start_millis is not None
+        if (
+            version.billing_id is not None
+            or not shown
+            # Every run that can have made it was read.
+            or version.made_since(window.start_millis)
+        ):
+            return None
+        prior = self._prior_rechecks.get(version.urn)
+        if prior == []:
+            return []
+        project_id = self._get_project_id()
+        fitting_runs = run_ids_of_steps(pick.fitting, project_id)
+        if prior is None and not fitting_runs:
+            return None
+        # Without a run for a step that names none.
+        shown_runs = run_ids_of_steps(shown, project_id)
+        lost = {run.name for run in window.lost_for_good}
+        if shown_runs <= run_ids(window.not_found) | lost:
+            return []
+        if run_ids(window.unreadable).intersection(prior or ()):
+            return sorted({*(prior or ()), *fitting_runs})
+        if shown_runs & run_ids(window.read) - lost:
+            return [] if pick.reason == "guess_not_confirmed" else None
+        return sorted(shown_runs | fitting_runs) if fitting_runs else None
 
     def _get_version_set_urn(self, model: Model) -> VersionSetUrn:
         # Include project_id via format_model_name so models with the same numeric ID
