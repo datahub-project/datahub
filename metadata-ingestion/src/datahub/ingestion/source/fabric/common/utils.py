@@ -1,5 +1,6 @@
 """Shared utility functions for Microsoft Fabric connectors."""
 
+import re
 from datetime import datetime, timezone
 from typing import Iterable, List, Optional, Tuple
 
@@ -13,6 +14,8 @@ from datahub.ingestion.source.fabric.common.urn_generator import make_workspace_
 from datahub.metadata.urns import CorpUserUrn
 from datahub.sdk.container import Container
 
+_ISO_FRACTION_RE = re.compile(r"\.(\d+)")
+
 
 def parse_iso_datetime(iso_str: str) -> datetime:
     """Parse an ISO 8601 timestamp string into a timezone-aware datetime.
@@ -21,7 +24,12 @@ def parse_iso_datetime(iso_str: str) -> datetime:
     - "Z" suffix for UTC
     - Missing timezone (assumed UTC)
     """
-    dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+    # Fabric sends 7 fractional digits (.NET ticks); Python < 3.11 only parses
+    # 3 or 6, so the fraction is cut or padded to microseconds.
+    normalized = _ISO_FRACTION_RE.sub(
+        lambda m: "." + m.group(1)[:6].ljust(6, "0"), iso_str.replace("Z", "+00:00")
+    )
+    dt = datetime.fromisoformat(normalized)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt

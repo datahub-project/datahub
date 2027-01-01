@@ -7,6 +7,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from datahub.configuration.common import AllowDenyPattern
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.fabric.common.models import FabricWorkspace
 from datahub.ingestion.source.fabric.onelake import client as client_module
 from datahub.ingestion.source.fabric.onelake.client import OneLakeClient
@@ -19,7 +21,12 @@ from datahub.ingestion.source.fabric.onelake.notebooks import (
 )
 from datahub.ingestion.source.fabric.onelake.report import FabricOneLakeSourceReport
 from datahub.ingestion.source.fabric.onelake.source import FabricOneLakeSource
-from datahub.metadata.schema_classes import DatasetPropertiesClass, SubTypesClass
+from datahub.metadata.schema_classes import (
+    ChangeTypeClass,
+    DataJobInputOutputClass,
+    DatasetPropertiesClass,
+    SubTypesClass,
+)
 from datahub.sdk.dataset import Dataset
 from tests.unit.fabric_onelake.conftest import (
     OneLakeSourceFactory,
@@ -290,8 +297,18 @@ def test_failed_notebook_listing_keeps_the_workspace_notebooks(
 ) -> None:
     source = make_onelake_source(include_notebooks=True)
     notebook = _urn("ws-1.nb-1")
+    flow = "urn:li:dataFlow:(fabric-onelake,ws-1.nb-1,PROD)"
+    job = f"urn:li:dataJob:({flow},lh-1.dbo.orders)"
     handler, current_state = checkpoint_handler(
-        [notebook, _urn("ws-1.lh-1.dbo.orders"), _urn("ws-2.nb-1")]
+        [
+            notebook,
+            flow,
+            job,
+            _urn("ws-1.lh-1.dbo.orders"),
+            _urn("ws-2.nb-1"),
+            "urn:li:dataFlow:(fabric-onelake,ws-2.nb-1,PROD)",
+            "urn:li:dataFlow:(fabric-data-factory,ws-1.nb-1,PROD)",
+        ]
     )
     source._stale_handler = handler
     client = cast(MagicMock, source.client)
@@ -301,8 +318,10 @@ def test_failed_notebook_listing_keeps_the_workspace_notebooks(
 
     list(source._process_notebooks(FabricWorkspace(id="ws-1", name="analytics")))
 
-    # Tables and other workspaces' notebooks keep normal stale-entity removal.
-    assert current_state.urns == [notebook]
+    # The notebook's pipeline and jobs from include_notebook_execution are kept
+    # too; tables, other workspaces' notebooks and other platforms' flows keep
+    # normal stale-entity removal.
+    assert current_state.urns == [notebook, flow, job]
 
 
 def test_failed_notebook_listing_keeps_lowercased_instance_urns(
@@ -322,3 +341,44 @@ def test_failed_notebook_listing_keeps_lowercased_instance_urns(
     list(source._process_notebooks(FabricWorkspace(id="ws-1", name="analytics")))
 
     assert current_state.urns == [notebook]
+
+
+def test_incremental_lineage_converts_datajob_io_to_patch() -> None:
+    source = MagicMock()
+    source.report = FabricOneLakeSourceReport()
+    convert = FabricOneLakeSource._convert_notebook_lineage_to_patch.__get__(
+        source, FabricOneLakeSource
+    )
+    job_urn = "urn:li:dataJob:(urn:li:dataFlow:(fabric-onelake,ws.nb,PROD),nb)"
+    ds = "urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,ws.lh.s.t,PROD)"
+    wu = MetadataWorkUnit(
+        id="io",
+        mcp=MetadataChangeProposalWrapper(
+            entityUrn=job_urn,
+            aspect=DataJobInputOutputClass(inputDatasets=[ds], outputDatasets=[]),
+        ),
+    )
+    out = list(convert([wu]))
+
+    assert len(out) == 1
+    patched = out[0].metadata
+    assert patched.entityUrn == job_urn
+    assert patched.changeType == ChangeTypeClass.PATCH
+
+
+def test_incremental_lineage_drops_empty_io_aspect() -> None:
+    # An empty upsert would wipe manually added edges, so it must be dropped
+    # rather than passed through (which an upsert would do).
+    source = MagicMock()
+    source.report = FabricOneLakeSourceReport()
+    convert = FabricOneLakeSource._convert_notebook_lineage_to_patch.__get__(
+        source, FabricOneLakeSource
+    )
+    wu = MetadataWorkUnit(
+        id="empty",
+        mcp=MetadataChangeProposalWrapper(
+            entityUrn="urn:li:dataJob:(urn:li:dataFlow:(fabric-onelake,ws.nb,PROD),nb)",
+            aspect=DataJobInputOutputClass(inputDatasets=[], outputDatasets=[]),
+        ),
+    )
+    assert list(convert([wu])) == []

@@ -45,6 +45,20 @@ class FabricOneLakeSourceReport(SQLSourceReport):
     # them, so their columns are unknown.
     shortcut_upstreams_not_ingested: LossyList[str] = field(default_factory=LossyList)
     notebooks_scanned: int = 0
+    notebook_runs_scanned: int = 0
+    notebook_spark_sessions_scanned: int = 0
+    notebook_spark_lineage_extracted: int = 0
+    # Spark write executions whose target is not a mapped OneLake table
+    # (catalog writes such as saveAsTable or MERGE INTO, or Files/ and external
+    # paths), and the notebooks they came from. These get no job or lineage.
+    notebook_spark_writes_unmapped: int = 0
+    # Requests made for include_notebook_execution: Spark SQL plan pages count
+    # one each; the Livy session and job-instance listings count once per
+    # notebook however many pages they read.
+    notebook_execution_api_requests: int = 0
+    notebooks_with_unmapped_spark_writes: LossyList[str] = field(
+        default_factory=LossyList
+    )
     # Notebooks whose source was cut at NOTEBOOK_CONTENT_MAX_CHARS.
     notebooks_content_truncated: LossyList[str] = field(default_factory=LossyList)
     # Notebooks emitted without properties because getDefinition failed or was
@@ -147,6 +161,22 @@ class FabricOneLakeSourceReport(SQLSourceReport):
     def report_notebook_filtered(self, notebook_path: str) -> None:
         """Record a notebook excluded by notebook_pattern."""
         self.filtered_notebooks.append(notebook_path)
+
+    def report_notebook_run_scanned(self) -> None:
+        """Increment notebook runs scanned counter."""
+        self.notebook_runs_scanned += 1
+
+    def report_notebook_spark_session_scanned(self) -> None:
+        """Increment Spark sessions inspected for plan-based lineage."""
+        self.notebook_spark_sessions_scanned += 1
+
+    def report_notebook_spark_writes_unmapped(self, notebook: str, count: int) -> None:
+        self.notebook_spark_writes_unmapped += count
+        self.notebooks_with_unmapped_spark_writes.append(notebook)
+
+    def report_notebook_spark_lineage_extracted(self) -> None:
+        """Record a notebook that produced lineage from its Spark plans."""
+        self.notebook_spark_lineage_extracted += 1
 
     def report_view_missing_definition(self, view_name: str) -> None:
         """Record a view whose SQL definition was unavailable for lineage parsing."""

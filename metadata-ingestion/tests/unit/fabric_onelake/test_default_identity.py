@@ -399,6 +399,7 @@ def _source_for_tables(
     source.report = MagicMock()
     source._ingested_dataset_names = set()
     source._ingested_columns = {}
+    source._stale_handler = None
     source.client = MagicMock()
     source.client.list_lakehouse_tables.return_value = [
         FabricTable(
