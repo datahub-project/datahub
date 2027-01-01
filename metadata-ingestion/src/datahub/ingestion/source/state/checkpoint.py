@@ -183,30 +183,21 @@ class Checkpoint(Generic[StateType]):
 
     def to_checkpoint_aspect(
         self, max_allowed_state_size: int
-    ) -> Optional[DatahubIngestionCheckpointClass]:
-        try:
-            checkpoint_state = IngestionCheckpointStateClass(
-                formatVersion=self.state.version,
-                serde=self.state.serde,
-                payload=self.state.to_bytes(
-                    max_allowed_state_size=max_allowed_state_size
-                ),
-            )
-            checkpoint_aspect = DatahubIngestionCheckpointClass(
-                timestampMillis=int(datetime.now(tz=timezone.utc).timestamp() * 1000),
-                pipelineName=self.pipeline_name,
-                platformInstanceId="",
-                runId=self.run_id,
-                config="",
-                state=checkpoint_state,
-            )
-            return checkpoint_aspect
-        except Exception as e:
-            logger.error(
-                "Failed to construct the checkpoint aspect from checkpoint object", e
-            )
-
-        return None
+    ) -> DatahubIngestionCheckpointClass:
+        """Raises ValueError when the state is larger than `max_allowed_state_size`."""
+        checkpoint_state = IngestionCheckpointStateClass(
+            formatVersion=self.state.version,
+            serde=self.state.serde,
+            payload=self.state.to_bytes(max_allowed_state_size=max_allowed_state_size),
+        )
+        return DatahubIngestionCheckpointClass(
+            timestampMillis=int(datetime.now(tz=timezone.utc).timestamp() * 1000),
+            pipelineName=self.pipeline_name,
+            platformInstanceId="",
+            runId=self.run_id,
+            config="",
+            state=checkpoint_state,
+        )
 
     def prepare_for_commit(self) -> None:
         self.state.prepare_for_commit()

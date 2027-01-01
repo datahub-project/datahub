@@ -38,6 +38,7 @@ class StatefulDataHubIngestionHandler(
 ):
     def __init__(self, source: "DataHubSource"):
         self.state_provider = source.state_provider
+        self.report = source.report
         self.config = source.config.stateful_ingestion
         self.run_id = source.ctx.run_id
         self.pipeline_name = source.ctx.pipeline_name
@@ -89,7 +90,7 @@ class StatefulDataHubIngestionHandler(
 
     def commit_checkpoint(self) -> None:
         if self.state_provider.ingestion_checkpointing_state_provider:
-            self.state_provider.prepare_for_commit()
+            self.state_provider.prepare_for_commit(self.report)
             self.state_provider.ingestion_checkpointing_state_provider.commit()
 
     @property

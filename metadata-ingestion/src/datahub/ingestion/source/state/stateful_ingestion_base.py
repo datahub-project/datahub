@@ -239,7 +239,7 @@ class StatefulIngestionSourceBase(Source):
         self.report.failure(message=reason, context=key)
 
     def close(self) -> None:
-        self.state_provider.prepare_for_commit()
+        self.state_provider.prepare_for_commit(self.get_report())
         super().close()
 
 
@@ -417,7 +417,7 @@ class StateProviderWrapper:
             )
         return self.cur_checkpoints[job_id]
 
-    def _prepare_checkpoint_states_for_commit(self) -> None:
+    def _prepare_checkpoint_states_for_commit(self, report: SourceReport) -> None:
         # Perform validations
         if not self.is_stateful_ingestion_configured():
             return None
@@ -445,17 +445,21 @@ class StateProviderWrapper:
                 continue
             job_checkpoint.prepare_for_commit()
             try:
-                checkpoint_aspect = job_checkpoint.to_checkpoint_aspect(
+                job_checkpoint_aspects[job_name] = job_checkpoint.to_checkpoint_aspect(
                     self.stateful_ingestion_config.max_checkpoint_state_size
                 )
             except Exception as e:
-                logger.error(
-                    f"Failed to convert checkpoint to aspect for job {job_name}. It will not be committed.",
-                    e,
+                report.warning(
+                    title="Ingestion state not saved",
+                    message="The state of this run could not be saved, so the next run "
+                    "compares against an older state or none. With stale entity removal, "
+                    "entities first seen since that older state are not removed from "
+                    "DataHub when they disappear from the source. If the state is too "
+                    "large, raise `stateful_ingestion.max_checkpoint_state_size` or split "
+                    "the recipe into smaller ones, each with its own `pipeline_name`.",
+                    context=f"job: {job_name}",
+                    exc=e,
                 )
-            else:
-                if checkpoint_aspect is not None:
-                    job_checkpoint_aspects[job_name] = checkpoint_aspect
 
         # Set the state to commit in the provider.
         assert self.ingestion_checkpointing_state_provider
@@ -463,6 +467,11 @@ class StateProviderWrapper:
             job_checkpoint_aspects
         )
 
-    def prepare_for_commit(self) -> None:
-        """NOTE: Sources should call this method from their close method."""
-        self._prepare_checkpoint_states_for_commit()
+    def prepare_for_commit(self, report: Optional[SourceReport] = None) -> None:
+        """NOTE: Sources should call this method from their close method.
+
+        Pass the source's own report: state that cannot be saved is reported there.
+        Without it, the warning is only logged."""
+        self._prepare_checkpoint_states_for_commit(
+            self.report if report is None else report
+        )
