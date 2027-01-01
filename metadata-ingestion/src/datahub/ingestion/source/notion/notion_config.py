@@ -23,6 +23,7 @@ from datahub.ingestion.source.unstructured.config import (
     HierarchyConfig,
     ProcessingConfig,
 )
+from datahub.ingestion.source.unstructured.notion_urls import is_notion_url
 
 
 class NotionSourceConfig(
@@ -141,13 +142,13 @@ class NotionSourceConfig(
         for item in v:
             item = item.strip()
 
-            # Check if it's a URL (contains notion.so)
-            if "notion.so" in item.lower():
+            if is_notion_url(item):
                 # Extract ID from URL
                 # URL formats:
                 # - https://www.notion.so/workspace/Page-Title-{PAGE_ID}
                 # - https://www.notion.so/Page-Title-{PAGE_ID}?param=value
                 # - https://notion.so/{PAGE_ID}
+                # - https://app.notion.com/p/Page-Title-{PAGE_ID}
 
                 # Remove query parameters and anchors
                 base_url = item.split("?")[0].split("#")[0]
@@ -213,8 +214,7 @@ class NotionSourceConfig(
         for item in v:
             item = item.strip()
 
-            # Check if it's a URL (contains notion.so)
-            if "notion.so" in item.lower():
+            if is_notion_url(item):
                 # Extract ID from URL (same logic as page_ids)
                 base_url = item.split("?")[0].split("#")[0]
                 path_parts = base_url.rstrip("/").split("/")
