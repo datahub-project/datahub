@@ -39,6 +39,7 @@ import com.linkedin.metadata.models.LogicalValueType;
 import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.utils.DataPlatformInstanceUtils;
+import com.linkedin.structured.AttributedPropertyValue;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.PropertyCardinality;
@@ -58,6 +59,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -412,8 +414,11 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
           }
         }
 
-        // Check values
-        for (PrimitivePropertyValue value : values) {
+        // Check every value, whether or not it applies: an entry may set only one of the two fields
+        Set<PrimitivePropertyValue> assignedValues = new LinkedHashSet<>(values);
+        StructuredPropertyUtils.getAllAttributedValues(structuredPropertyValueAssignment)
+            .forEach(attributed -> assignedValues.add(attributed.getValue()));
+        for (PrimitivePropertyValue value : assignedValues) {
           validateType(i, propertyUrn, structuredPropertyDefinition, value)
               .ifPresent(exceptions::addException);
           validateAllowedValues(i, propertyUrn, structuredPropertyDefinition, value)
@@ -428,6 +433,9 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
               .ifPresent(exceptions::addException);
         }
 
+        validateAttributedValues(i, structuredPropertyValueAssignment, structuredPropertyDefinition)
+            .forEach(exceptions::addException);
+
         // Check allowed platforms
         validateAllowedPlatforms(i, propertyUrn, structuredPropertyDefinition, entityPlatformUrns)
             .ifPresent(exceptions::addException);
@@ -435,6 +443,50 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
     }
 
     return exceptions.streamAllExceptions();
+  }
+
+  /**
+   * At most one {@code allAttributedValues} item per source and value, and for a single-valued
+   * property at most one without a source.
+   */
+  private static List<AspectValidationException> validateAttributedValues(
+      @Nonnull BatchItem item,
+      @Nonnull StructuredPropertyValueAssignment assignment,
+      @Nonnull StructuredPropertyDefinition definition) {
+    if (!assignment.hasAllAttributedValues()) {
+      return List.of();
+    }
+    Urn propertyUrn = assignment.getPropertyUrn();
+    boolean singleValued = definition.getCardinality() == PropertyCardinality.SINGLE;
+    List<AspectValidationException> failures = new ArrayList<>();
+    Set<Pair<Optional<Urn>, PrimitivePropertyValue>> seen = new HashSet<>();
+    Set<PrimitivePropertyValue> valuesWithoutSource = new LinkedHashSet<>();
+    for (AttributedPropertyValue attributed : assignment.getAllAttributedValues()) {
+      Optional<Urn> source = Optional.ofNullable(StructuredPropertyUtils.getSource(attributed));
+      PrimitivePropertyValue value = attributed.getValue();
+      if (!seen.add(Pair.of(source, value))) {
+        failures.add(
+            AspectValidationException.forItem(
+                item,
+                String.format(
+                    "Property: %s has more than one allAttributedValues item for source %s and"
+                        + " value %s",
+                    propertyUrn, source.orElse(null), value)));
+      }
+      if (source.isEmpty()) {
+        valuesWithoutSource.add(value);
+      }
+    }
+    if (singleValued && valuesWithoutSource.size() > 1) {
+      failures.add(
+          AspectValidationException.forItem(
+              item,
+              String.format(
+                  "Property: %s has cardinality 1, but multiple values were assigned without a"
+                      + " source: %s",
+                  propertyUrn, valuesWithoutSource)));
+    }
+    return failures;
   }
 
   public static Stream<AspectValidationException> validateImmutable(
@@ -484,7 +536,7 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
                   StructuredPropertyValueAssignment assignment = entry.getValue();
 
                   if (oldImmutablePropertyMap.containsKey(propertyUrn)
-                      && !oldImmutablePropertyMap.get(propertyUrn).equals(assignment)) {
+                      && changed(oldImmutablePropertyMap.get(propertyUrn), assignment)) {
                     exceptions.addException(
                         i, String.format("Cannot mutate an immutable property: %s", propertyUrn));
                   }
@@ -502,6 +554,24 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
     }
 
     return exceptions.streamAllExceptions();
+  }
+
+  /**
+   * Whether the applied values, or all the stored ones, differ. Who assigned them and when is
+   * ignored, so that a source can send the same value again.
+   */
+  private static boolean changed(
+      @Nonnull StructuredPropertyValueAssignment previous,
+      @Nonnull StructuredPropertyValueAssignment proposed) {
+    return !new HashSet<>(previous.getValues()).equals(new HashSet<>(proposed.getValues()))
+        || !storedValues(previous).equals(storedValues(proposed));
+  }
+
+  private static Set<PrimitivePropertyValue> storedValues(
+      @Nonnull StructuredPropertyValueAssignment assignment) {
+    return StructuredPropertyUtils.getAllAttributedValues(assignment).stream()
+        .map(AttributedPropertyValue::getValue)
+        .collect(Collectors.toSet());
   }
 
   private static Set<Urn> validateStructuredPropertyUrns(

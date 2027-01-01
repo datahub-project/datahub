@@ -11,9 +11,9 @@ record StructuredPropertyValueAssignment {
   propertyUrn: Urn
 
   /**
-   * The value assigned to the property.
+   * The values applied to the property: the ones search, lineage and the UI read.
    */
-   values: array[PrimitivePropertyValue]
+  values: array[PrimitivePropertyValue]
 
   /**
    * Audit stamp containing who created this relationship edge and when
@@ -25,7 +25,6 @@ record StructuredPropertyValueAssignment {
    */
   lastModified: optional AuditStamp
 
-  
   /**
    * Information about who, why, and how this metadata was applied
    */
@@ -47,6 +46,15 @@ record StructuredPropertyValueAssignment {
       },
   }
   attribution: optional MetadataAttribution
+
+  /**
+   * Every value each attribution source assigned, with that source's attribution. This can include
+   * backup values: ones that are not applied at the moment, so are not in values, but apply if the
+   * values ahead of them are removed. At most one item per source and value. For a single-valued
+   * property a source can still hold several, but only one item is applied, and it is first. Not
+   * written by any API yet.
+   */
+  allAttributedValues: optional array[AttributedPropertyValue]
 }
 
 
