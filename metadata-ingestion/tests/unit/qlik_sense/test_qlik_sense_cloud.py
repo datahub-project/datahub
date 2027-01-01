@@ -198,7 +198,7 @@ def test_unread_items_are_reported_as_failures(mock_api_cls: MagicMock) -> None:
         PipelineContext(run_id="test-cloud"),
     )
 
-    list(source.get_workunits_internal())
+    list(source._gen_metadata_workunits())
 
     (failure,) = source.reporter.failures
     assert failure.title == "Unable to read from Qlik"
@@ -353,7 +353,7 @@ def test_denied_load_script_is_a_warning(mock_api_cls: MagicMock) -> None:
     )
 
     with patch.object(source, "_gen_space_workunit", return_value=[]):
-        list(source.get_workunits_internal())
+        list(source._gen_metadata_workunits())
 
     assert not source.reporter.failures
     assert [warning.title for warning in source.reporter.warnings] == [
@@ -378,7 +378,7 @@ def test_unread_included_script_is_a_warning(mock_api_cls: MagicMock) -> None:
         PipelineContext(run_id="test-cloud"),
     )
 
-    list(source.get_workunits_internal())
+    list(source._gen_metadata_workunits())
 
     assert "Unable to read included Qlik scripts" in [
         warning.title for warning in source.reporter.warnings
@@ -856,7 +856,7 @@ def test_failed_owner_lookup_is_tried_once_and_reported_once(
     assert source.qlik_api.get_user_name("user-1") is None
     assert source.qlik_api.get_user_name("user-1") is None
     with patch.object(source.qlik_api, "get_spaces", return_value=[]):
-        list(source.get_workunits_internal())
+        list(source._gen_metadata_workunits())
 
     assert users.call_count == 1
     assert [warning.title for warning in source.reporter.warnings] == [
@@ -976,7 +976,6 @@ def test_data_model_app_without_lineage_graph_keeps_its_last_read(
         PipelineContext(run_id="test-cloud"),
     )
     source.app_state = MagicMock()
-    source.stale_entity_removal_handler = MagicMock()
     table_urn = "urn:li:dataset:(urn:li:dataPlatform:qlik-sense,app-1.orders,PROD)"
     source.app_state.previous.return_value = AppCheckpoint(
         urns=["urn:li:container:app-1", table_urn],

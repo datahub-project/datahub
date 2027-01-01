@@ -275,7 +275,7 @@ class SourceResolutionMixin(FileIdentityMixin):
         for urn in previous.urns:
             if urn.startswith(prefixes):
                 self._app_end_of_run_urns[app_id].add(urn)
-                self._keep_in_stale_state(urn)
+                self._kept_urns.add(urn)
         # Datasets a run left out are in no URNs, but the app still reads them.
         self._app_read_graph_named[app_id].update(previous.read_graph_named_urns)
 

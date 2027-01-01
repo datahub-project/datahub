@@ -143,7 +143,7 @@ class ItemsMixin(OnPremBinaryMixin):
             if previous.graph_tables_unresolved:
                 self._apps_graph_tables_unresolved.add(app_id)
         for urn in previous.urns:
-            self._keep_in_stale_state(urn)
+            self._kept_urns.add(urn)
         return previous
 
     def _storage_of_unmapped_store(

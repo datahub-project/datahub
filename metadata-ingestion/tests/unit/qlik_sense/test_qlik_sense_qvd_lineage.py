@@ -316,7 +316,7 @@ def _run(
             PipelineContext(run_id="test-qvd-lineage", graph=graph),
         )
         aspects: Dict[str, Dict[str, Any]] = {}
-        for wu in source.get_workunits_internal():
+        for wu in source._gen_metadata_workunits():
             if not wu.is_primary_source:
                 aspects.setdefault(wu.get_urn(), {})["not_primary_source"] = True
             for aspect_type in (

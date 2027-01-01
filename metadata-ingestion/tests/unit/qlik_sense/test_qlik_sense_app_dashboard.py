@@ -298,7 +298,7 @@ def test_app_without_sheets_and_charts_links_to_all_its_tables(
     )
 
     with patch.object(QlikOnPremAPI, "_get_sheet", return_value=sheet):
-        workunits = list(source.get_workunits_internal())
+        workunits = list(source._gen_metadata_workunits())
 
     methods = [
         call.kwargs["method"] for call in engine.websocket_send_request.mock_calls

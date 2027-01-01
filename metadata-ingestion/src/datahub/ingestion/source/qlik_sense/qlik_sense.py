@@ -8,6 +8,10 @@ from typing import (
 )
 
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.control_workunit import (
+    SourceWorkUnit,
+    StaleRemovalForceKeep,
+)
 from datahub.ingestion.api.decorators import (
     SourceCapability,
     SupportStatus,
@@ -172,8 +176,7 @@ class QlikSenseSource(EndOfRunMixin, StatefulIngestionSourceBase, TestableSource
         self._untyped_tables = {}
         self._dataset_field_types = {}
         self._field_names_by_id = {}
-        # Owned here rather than by the automatic processor so that entities of
-        # apps skipped as unchanged or only partly read can be kept in the state.
+        self._kept_urns = set()
         self.stale_entity_removal_handler = StaleEntityRemovalHandler(
             state_provider=self.state_provider,
             report=self.reporter,
@@ -256,10 +259,18 @@ class QlikSenseSource(EndOfRunMixin, StatefulIngestionSourceBase, TestableSource
         )
         return processors
 
-    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
+    def get_workunits_internal(self) -> Iterable[SourceWorkUnit]:
         """
         Datahub Ingestion framework invoke this method
         """
+        yield from self._gen_metadata_workunits()
+        if self._kept_urns:
+            yield StaleRemovalForceKeep(
+                urns=sorted(self._kept_urns),
+                reason="unchanged, or not fully read",
+            )
+
+    def _gen_metadata_workunits(self) -> Iterable[MetadataWorkUnit]:
         logger.info("Qlik Sense plugin execution is started")
         allowed_spaces = self._get_allowed_spaces()
         skip_unchanged = self._skips_unchanged_apps()

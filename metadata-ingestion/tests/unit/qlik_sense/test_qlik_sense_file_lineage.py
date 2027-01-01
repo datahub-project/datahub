@@ -1780,13 +1780,9 @@ def _keep_writer_of_unmapped_store(
             )
         },
     )
-    assert source.stale_entity_removal_handler is not None
     with (
         patch.object(source.app_state, "previous", return_value=previous),
         patch.object(source.app_state, "record") as record,
-        patch.object(
-            source.stale_entity_removal_handler, "add_entity_to_state"
-        ) as add_to_state,
     ):
         source._keep_unchanged_app(UnchangedApp(id="app-2", fingerprint="f"))
         # A fully read app's lineage graph reads the file.
@@ -1794,8 +1790,7 @@ def _keep_writer_of_unmapped_store(
             "app-1", _file_qri("adls", "lake", "qvd/orders.qvd")
         )
         workunits = list(source._gen_unmapped_file_entities())
-    pinned = [args.args[1] for args in add_to_state.call_args_list]
-    return record.call_args.args[1], workunits, pinned
+    return record.call_args.args[1], workunits, sorted(source._kept_urns)
 
 
 @patch("datahub.ingestion.source.qlik_sense.qlik_sense.QlikAPI")
