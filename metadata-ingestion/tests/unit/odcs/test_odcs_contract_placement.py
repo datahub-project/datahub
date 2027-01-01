@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 import time_machine
+from botocore.exceptions import ClientError
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.openapi import RelatedEntity, RelationshipDirection
@@ -1026,6 +1027,7 @@ _LFS_POINTER = (
         ),
         ("apiVersion: v3.1.0\nid: c2\n", {"strict_validation": True}),
         (_LFS_POINTER, {}),
+        ("id: c2\nschema: [{name: b}]\ntags: [unclosed\n", {}),
         ("- " + _contract("c2", ["b"]).replace("\n", "\n  "), {}),
         ("<<<<<<< HEAD\n" + _contract("c2", ["b"]), {}),
     ],
@@ -1040,6 +1042,7 @@ _LFS_POINTER = (
         "kind-typo",
         "no-kind-or-schema",
         "git-lfs-pointer",
+        "no-kind-inline-schema",
         "became-a-list",
         "merge-conflict",
     ],
@@ -1196,6 +1199,46 @@ def test_a_url_that_is_gone_does_not_pause_stale_removal(
                     i,
                     Run({"a.yaml": _contract("c1", ["a"])}, bind=False, config=config),
                 )
+    assert (_PAUSED in outcome.warnings) is paused
+    assert outcome.soft_deleted == ([] if paused else [_c("c2/b")])
+
+
+@pytest.mark.parametrize(
+    "code, paused",
+    [("NoSuchKey", False), ("SlowDown", True), ("AccessDenied", True)],
+)
+def test_an_object_that_is_gone_does_not_pause_stale_removal(
+    tmp_path: pathlib.Path, code: str, paused: bool
+) -> None:
+    datahub = FakeDataHub()
+    error = ClientError({"Error": {"Code": code}}, "GetObject")
+    body = _contract("c2", ["b"]).encode()
+    found = {"Body": io.BytesIO(body), "ContentLength": len(body)}
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+        patch(
+            "datahub.ingestion.source.aws.aws_common.AwsConnectionConfig.get_s3_client"
+        ) as s3_client,
+    ):
+        s3_client.return_value.get_object.side_effect = [found, error]
+        for i in range(2):
+            config = {
+                "path": [str(tmp_path / f"contracts{i}"), "s3://bucket/b.yaml"],
+                "aws_connection": {"aws_region": "us-east-1"},
+            }
+            outcome = _run(
+                tmp_path,
+                datahub,
+                i,
+                Run({"a.yaml": _contract("c1", ["a"])}, bind=False, config=config),
+            )
     assert (_PAUSED in outcome.warnings) is paused
     assert outcome.soft_deleted == ([] if paused else [_c("c2/b")])
 

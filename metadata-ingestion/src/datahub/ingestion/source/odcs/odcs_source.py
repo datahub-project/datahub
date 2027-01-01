@@ -40,6 +40,7 @@ from datahub.ingestion.graph.openapi import RelationshipDirection
 from datahub.ingestion.source.aws.s3_util import is_s3_uri
 from datahub.ingestion.source.common.object_store_files import (
     FileSizeExceededError,
+    ObjectNotFoundError,
     expand_object_store_glob,
     has_glob_characters,
     is_http_uri,
@@ -528,8 +529,9 @@ _ODCS_API_VERSION = re.compile(
     re.MULTILINE,
 )
 _ANY_KIND = re.compile(rb"""^["']?kind["']?[ \t]*:""", re.MULTILINE)
+# A block or an inline list, with comments before it.
 _SCHEMA_LIST = re.compile(
-    rb"""^["']?schema["']?[ \t]*:[^\S\n]*\n\s*-[ \t]""", re.MULTILINE
+    rb"""^["']?schema["']?[ \t]*:(?:\s|#[^\n]*\n)*(?:\[|-\s)""", re.MULTILINE
 )
 _GIT_LFS_POINTER = b"version https://git-lfs."
 
@@ -1381,7 +1383,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 message="Could not fetch file from the object store / URL; skipping",
                 read_error=e,
             )
-            if _http_status(e) in (404, 410):
+            if isinstance(e, ObjectNotFoundError) or _http_status(e) in (404, 410):
                 self._missing_files.add(_reportable_url(uri))
             return None
         if not _may_be_contract(raw_bytes):

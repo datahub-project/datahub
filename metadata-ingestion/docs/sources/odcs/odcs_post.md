@@ -142,7 +142,8 @@ The rest of this mapping:
   a data contract if it contains `kind: DataContract` or an ODCS `apiVersion` such as `v3.1.0`, or
   a `schema` list and no `kind`. An empty file or a Git LFS pointer counts too, since nothing shows
   what it was. A file named in `path` always counts.
-- A URL that returns 404 or 410 is treated like a path that doesn't exist, which pauses cleanup
+- A URL that returns 404 or 410, or an S3 or GCS object that doesn't exist, is treated like a path
+  that doesn't exist, which pauses cleanup
   only with `bind_to_physical_dataset`. With that option, cleanup also pauses for anything else
   the run couldn't read (see above).
 
