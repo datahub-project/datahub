@@ -1,13 +1,15 @@
 from typing import Iterable, Protocol, Union, runtime_checkable
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.ingestion.api.control_workunit import ControlWorkUnit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.sdk.entity import Entity
 
-# Type alias for metadata work units - Python 3.9 compatible
-MetadataWorkUnitIterable = Iterable[
-    Union[MetadataWorkUnit, MetadataChangeProposalWrapper, Entity]
-]
+ContentWorkUnit = Union[MetadataWorkUnit, MetadataChangeProposalWrapper, Entity]
+MetadataWorkUnitIterable = Iterable[ContentWorkUnit]
+
+# For sources that also yield control work units, such as stale-removal keeps.
+SourceWorkUnitIterable = Iterable[Union[ContentWorkUnit, ControlWorkUnit]]
 
 
 @runtime_checkable

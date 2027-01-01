@@ -14,6 +14,7 @@ import requests_mock
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.m_query.data_classes import (
     DataflowReference,
     DataPlatformTable,
@@ -1002,7 +1003,8 @@ def test_dataflows_are_emitted_even_when_their_workspace_fails_phase_2() -> None
     mcps = [
         wu.metadata
         for wu in workunits
-        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        if isinstance(wu, MetadataWorkUnit)
+        and isinstance(wu.metadata, MetadataChangeProposalWrapper)
     ]
     assert POLICIES_ENTITY_URN in {mcp.entityUrn for mcp in mcps}
     lineage = _lineage_by_urn(mcps)

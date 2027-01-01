@@ -31,14 +31,22 @@ from datahub.configuration.env_vars import (
 )
 from datahub.ingestion.api.closeable import Closeable
 from datahub.ingestion.api.common import PipelineContext, RecordEnvelope, WorkUnit
+from datahub.ingestion.api.control_workunit import (
+    ControlFamilies,
+    ControlWorkUnit,
+    SourceWorkUnit,
+    StaleRemovalControl,
+    apply_processors,
+    consumed_families,
+)
 from datahub.ingestion.api.report import ExamplesReport, Report
 from datahub.ingestion.api.source_helpers import (
     AutoSystemMetadata,
     auto_workunit,
 )
 from datahub.ingestion.api.source_protocols import (
-    MetadataWorkUnitIterable,
     ProfilingCapable,
+    SourceWorkUnitIterable,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.api.workunit_processor import WorkunitProcessorReport
@@ -283,6 +291,8 @@ class SourceReport(ExamplesReport, IngestionStageReport):
         )
 
     def report_workunit(self, wu: WorkUnit) -> None:
+        if isinstance(wu, ControlWorkUnit):
+            return
         self.events_produced += 1
         if not isinstance(wu, MetadataWorkUnit):
             return
@@ -723,24 +733,75 @@ class Source(Closeable, metaclass=ABCMeta):
             else:
                 logger.info(f"Workunit processor '{name}' disabled by should_enable()")
 
-        return [p.process for p in processors]
+        # What a processor returns besides metadata are control work units it was
+        # given, which the chain hands to the stage that consumes them.
+        return [cast(MetadataWorkUnitProcessor, p.process) for p in processors]
 
-    @staticmethod
     def _apply_workunit_processors(
+        self,
         workunit_processors: Sequence[Optional[MetadataWorkUnitProcessor]],
-        stream: Iterable[MetadataWorkUnit],
+        stream: Iterable[SourceWorkUnit],
+    ) -> Iterable[SourceWorkUnit]:
+        handled = tuple(
+            family
+            for processor in workunit_processors
+            if processor is not None
+            for family in consumed_families(processor)
+        )
+        return apply_processors(
+            workunit_processors, self._reject_unhandled_controls(stream, handled)
+        )
+
+    def _reject_unhandled_controls(
+        self, stream: Iterable[SourceWorkUnit], handled: ControlFamilies
+    ) -> Iterable[SourceWorkUnit]:
+        """Before any stage runs, so stale removal, which decides once the stream
+        ends, always sees the failure."""
+        for wu in stream:
+            if isinstance(wu, ControlWorkUnit) and not isinstance(wu, handled):
+                self._report_unhandled_control(wu)
+            else:
+                yield wu
+
+    def _drop_control_workunits(
+        self, stream: Iterable[SourceWorkUnit]
     ) -> Iterable[MetadataWorkUnit]:
-        for processor in workunit_processors:
-            if processor is not None:
-                stream = processor(stream)
-        return stream
+        """Last in the source's chain, so nothing after it sees a control work unit."""
+        for wu in stream:
+            if not isinstance(wu, ControlWorkUnit):
+                yield wu
+            else:
+                self._report_unhandled_control(wu)
+
+    def _report_unhandled_control(self, wu: ControlWorkUnit) -> None:
+        if isinstance(wu, StaleRemovalControl) and not self._removes_stale():
+            return
+        # A failure, so stale removal doesn't delete what a lost keep named.
+        self.get_report().failure(
+            title="Control work unit not handled",
+            message="The source yielded a control work unit that no stage "
+            "of this run receives.",
+            context=type(wu).__name__,
+        )
+
+    def _removes_stale(self) -> bool:
+        state_provider = getattr(self, "state_provider", None)
+        return (
+            state_provider is not None
+            and state_provider.is_stateful_ingestion_configured()
+            and getattr(
+                state_provider.stateful_ingestion_config, "remove_stale_metadata", False
+            )
+        )
 
     def get_workunits(self) -> Iterable[MetadataWorkUnit]:
         workunit_processors = self.get_workunit_processors()
         workunit_processors.append(AutoSystemMetadata(self.ctx).stamp)
         # Process main workunits
-        yield from self._apply_workunit_processors(
-            workunit_processors, auto_workunit(self.get_workunits_internal())
+        yield from self._drop_control_workunits(
+            self._apply_workunit_processors(
+                workunit_processors, auto_workunit(self.get_workunits_internal())
+            )
         )
         # Process profiling workunits
         yield from self._process_profiling_stage(workunit_processors)
@@ -755,14 +816,22 @@ class Source(Closeable, metaclass=ABCMeta):
         ):
             return
         with self.get_report().new_high_stage(IngestionHighStage.PROFILING):
-            profiling_stream = self._apply_workunit_processors(
-                processors, auto_workunit(self.get_profiling_internal())
+            # Stale removal already ran at the end of the main stream. A second run
+            # would not know that stream's keeps.
+            profiling_processors = [
+                p
+                for p in processors
+                if p is not None and StaleRemovalControl not in consumed_families(p)
+            ]
+            yield from self._drop_control_workunits(
+                self._apply_workunit_processors(
+                    profiling_processors, auto_workunit(self.get_profiling_internal())
+                )
             )
-            yield from profiling_stream
 
     def get_workunits_internal(
         self,
-    ) -> MetadataWorkUnitIterable:
+    ) -> SourceWorkUnitIterable:
         raise NotImplementedError(
             "get_workunits_internal must be implemented if get_workunits is not overriden."
         )

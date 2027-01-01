@@ -168,8 +168,10 @@ class DataHubMockDataSource(Source):
 
     def get_workunits(self) -> Iterable[MetadataWorkUnit]:
         workunit_processors = [AutoSystemMetadata(self.ctx).stamp]
-        return self._apply_workunit_processors(
-            workunit_processors, auto_workunit(self.get_workunits_internal())
+        return self._drop_control_workunits(
+            self._apply_workunit_processors(
+                workunit_processors, auto_workunit(self.get_workunits_internal())
+            )
         )
 
     def get_workunits_internal(

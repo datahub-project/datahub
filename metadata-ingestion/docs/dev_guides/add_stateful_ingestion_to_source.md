@@ -109,6 +109,69 @@ def get_stale_entity_state_type(self):
     return MyCustomCheckpointState
 ```
 
+#### Advanced: Keeping entities the run did not emit
+
+Stale removal soft-deletes every entity the last run had and this run did not emit. If your source
+knows that some of those still exist, for example because an incremental run skipped what had not
+changed, yield a control work unit in the same stream as the metadata:
+
+| Yield                             | When you know                                       | What is kept                                            |
+| --------------------------------- | --------------------------------------------------- | ------------------------------------------------------- |
+| `StaleRemovalKeepPrevious(where)` | which parts you skipped, but not the URNs in them   | the last run's URNs for which `where(urn)` returns true |
+| `StaleRemovalForceKeep(urns)`     | the exact URNs, even ones the last run did not have | those URNs                                              |
+
+```python
+from datahub.ingestion.api.control_workunit import StaleRemovalKeepPrevious
+from datahub.ingestion.api.source_protocols import SourceWorkUnitIterable
+
+def get_workunits_internal(self) -> SourceWorkUnitIterable:
+    self.unchanged_projects: Set[str] = set()
+    # Yield it first, so that no early return can skip it. It is called once the
+    # stream has ended, when `unchanged_projects` is complete.
+    yield StaleRemovalKeepPrevious(where=self._is_unchanged, reason="project unchanged")
+
+    for project in self.projects():
+        if self.changed_since_last_run(project):
+            yield from self.emit_project(project)
+        else:
+            self.unchanged_projects.add(project.id)
+
+def _is_unchanged(self, urn: str) -> bool:
+    # A container URN is a hash, and a tag or glossary term belongs to no project.
+    # Keep what you can't place: once soft-deleted, a tag isn't restored by a later run.
+    project = project_of(urn)
+    return project is None or project in self.unchanged_projects
+```
+
+- Kept entities count as present for `fail_safe_threshold`. The report counts what
+  `StaleRemovalKeepPrevious` selected in `stale_removal_kept_entities`, what `StaleRemovalForceKeep`
+  named in `stale_removal_force_kept`, and both by `reason` in `stale_removal_keep_reasons`. Give a reason, so a user can see why nothing was removed.
+- If `where` raises, the run fails and nothing is soft-deleted.
+- `where` also gets URNs that don't say what they belong to, such as containers, and the tags and
+  glossary terms your metadata refers to, which the framework adds unless your source turns that off. Return true for those, as above,
+  unless you know they are gone. The cost is that a removed project's container stays until a run
+  in which no keep selects it.
+- `where` gets URNs as they were stored. With `convert_urns_to_lowercase` in the recipe, dataset URNs
+  are lowercase. `StaleRemovalForceKeep` is lowercased for you.
+- If everything can be unchanged, so that a run emits nothing, use `StaleRemovalKeepPrevious`, even if
+  you know the URNs. A run that emits nothing and only yields `StaleRemovalForceKeep` fails, because
+  that doesn't show that the source was read.
+- `StaleRemovalForceKeep` makes your source track the entity: once you stop naming it, it is
+  soft-deleted. Don't name entities that another source or a user created.
+- `StaleRemovalKeepPrevious` needs a last run to select from. Without one, for example after a state reset, do a full
+  run, or the parts you skip are never cleaned up.
+- Yield keeps from `get_workunits_internal()`, not while profiling: stale removal has already run by
+  then, so the entities are soft-deleted before the run reports the lost keep.
+- `where` runs after the loop that created it. To make one keep per item, bind the item with
+  `functools.partial`, not a lambda.
+- You don't need to check whether stateful ingestion is on: without it, keeps are dropped.
+- If you run another source inside yours through its `get_workunits_internal()`, pass everything it
+  yields on. Its control work units have no URN, so check for `MetadataWorkUnit` before you call
+  `get_urn()`. Don't wrap it through `get_workunits()`: with its own stale removal off, that drops
+  its keeps.
+- An inner source reports failures in its own report, which your stale removal doesn't read. Copy
+  them into yours before your stream ends, or a failed listing inside it deletes entities.
+
 ## Adding Redundant Run Elimination to a Source
 
 This use-case applies to the sources that drive ingestion by querying logs over a specified duration via the config(such

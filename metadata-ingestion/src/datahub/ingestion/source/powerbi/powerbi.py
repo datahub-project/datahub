@@ -55,6 +55,7 @@ from datahub.ingestion.api.source import (
     TestConnectionReport,
 )
 from datahub.ingestion.api.source_helpers import auto_workunit
+from datahub.ingestion.api.source_protocols import SourceWorkUnitIterable
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.m_query import native_sql_parser, parser
 from datahub.ingestion.source.common.m_query.config import (
@@ -4403,7 +4404,7 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             return []  # All processing handled per-workspace in get_workunits_internal
         return super().get_workunit_processors()
 
-    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
+    def get_workunits_internal(self) -> SourceWorkUnitIterable:
         """
         Datahub Ingestion framework invokes this method
         """

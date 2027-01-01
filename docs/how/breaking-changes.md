@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Ingestion: stale entity removal no longer runs on what only profiling emits ([#22712](https://github.com/datahub-project/datahub/pull/22712))
+
+**Affected:** recipes with stale entity removal (`stateful_ingestion.remove_stale_metadata`) and profiling on, in which a dataset is profiled but not ingested, for example SQL sources with `include_tables: false`.
+
+**Before:** these datasets were soft-deleted and re-created in every run, and soft-deleted for good once they were gone from the source.
+
+**Now:** they are left alone. A dataset that only profiling emits stays in DataHub after it is dropped at the source.
+
+**Action:** none if the tables are ingested too. Otherwise, set `include_tables: true`, or delete dropped datasets with `datahub delete`.
+
 ### Docker images: the JVM serial filter rejects relocated library copies ([#22699](https://github.com/datahub-project/datahub/pull/22699))
 
 - **Affected:** code that Java-deserializes (`ObjectInputStream`) a Jackson `JsonNode` (through `NodeSerialization`), a protobuf-java message (through `GeneratedMessageLite$SerializedForm`), or a class under one of the relocated-library prefixes listed below, in a JVM that has no serial filter of its own. DataHub itself does not Java-serialize any of these.
