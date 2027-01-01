@@ -1,4 +1,4 @@
-from typing import Dict, List
+from typing import Dict, List, Tuple
 from unittest.mock import MagicMock
 
 import pytest
@@ -6,6 +6,7 @@ import requests_mock
 
 from datahub.configuration.common import ConfigurationWarning
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.control_workunit import StaleRemovalForceKeep
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.gitlab_documents.gitlab_documents_config import (
     GitLabDocumentsSourceConfig,
@@ -50,12 +51,22 @@ def _mock_group(m: requests_mock.Mocker, projects: List[Dict[str, object]]) -> N
 
 
 def _infos(source: GitLabDocumentsSource) -> List[DocumentInfoClass]:
-    return [
-        info
-        for wu in source.get_workunits_internal()
-        if isinstance(wu, MetadataWorkUnit)
-        and (info := wu.get_aspect_of_type(DocumentInfoClass)) is not None
-    ]
+    return _infos_and_kept(source)[0]
+
+
+def _infos_and_kept(
+    source: GitLabDocumentsSource,
+) -> Tuple[List[DocumentInfoClass], List[str]]:
+    infos: List[DocumentInfoClass] = []
+    kept: List[str] = []
+    for wu in source.get_workunits_internal():
+        if isinstance(wu, StaleRemovalForceKeep):
+            kept.extend(wu.urns)
+        elif isinstance(wu, MetadataWorkUnit):
+            info = wu.get_aspect_of_type(DocumentInfoClass)
+            if info is not None:
+                infos.append(info)
+    return infos, kept
 
 
 def test_config_needs_repositories_or_a_group() -> None:
@@ -180,20 +191,18 @@ def test_configured_branch_overrides_each_projects_default_branch() -> None:
     assert [info.customProperties["gitlab_branch"] for info in infos] == ["docs"]
 
 
-def _keep_previous_urns(source: GitLabDocumentsSource, urn: str) -> MagicMock:
+def _set_last_run(source: GitLabDocumentsSource, urn: str) -> None:
     handler = source.stale_entity_removal_handler
     handler.checkpointing_enabled = True
-    handler.add_entity_to_state = MagicMock()  # type: ignore[method-assign]
     source.state_provider.get_last_checkpoint = MagicMock(  # type: ignore[method-assign]
         return_value=MagicMock(state=MagicMock(urns=[urn]))
     )
-    return handler.add_entity_to_state  # type: ignore[return-value]
 
 
 def test_a_failing_project_is_skipped_and_previous_documents_are_kept() -> None:
     source = _source(group="acme/data", create_repo_root_document=False)
     previous_urn = "urn:li:document:gitlab.acme.data.broken.old-1234"
-    add_entity_to_state = _keep_previous_urns(source, previous_urn)
+    _set_last_run(source, previous_urn)
     with requests_mock.Mocker() as m:
         _mock_group(
             m,
@@ -207,13 +216,13 @@ def test_a_failing_project_is_skipped_and_previous_documents_are_kept() -> None:
             status_code=404,
         )
         _mock_project(m, "acme/data/ok", "main", {"ok.md": "# OK"})
-        infos = _infos(source)
+        infos, kept = _infos_and_kept(source)
 
     assert {info.customProperties["gitlab_repo"] for info in infos} == {"acme/data/ok"}
     assert list(source.report.repositories_failed) == ["acme/data/broken"]
     assert "Repository skipped" in {w.title for w in source.report.warnings}
     assert not source.report.failures
-    add_entity_to_state.assert_any_call("", previous_urn)
+    assert previous_urn in kept
 
 
 def test_run_fails_when_no_project_could_be_imported() -> None:
@@ -245,7 +254,7 @@ def test_projects_without_a_default_branch_are_skipped_and_named() -> None:
 def test_group_larger_than_max_projects_keeps_previous_documents() -> None:
     source = _source(group="acme/data", max_projects=1, create_repo_root_document=False)
     previous_urn = "urn:li:document:gitlab.acme.data.b.old-1234"
-    add_entity_to_state = _keep_previous_urns(source, previous_urn)
+    _set_last_run(source, previous_urn)
     with requests_mock.Mocker() as m:
         _mock_group(
             m,
@@ -255,24 +264,25 @@ def test_group_larger_than_max_projects_keeps_previous_documents() -> None:
             ],
         )
         _mock_project(m, "acme/data/a", "main", {"a.md": "# A"})
-        _infos(source)
+        _, kept = _infos_and_kept(source)
 
     assert "Group projects truncated by max_projects" in {
         w.title for w in source.report.warnings
     }
-    add_entity_to_state.assert_any_call("", previous_urn)
+    assert previous_urn in kept
 
 
 def test_empty_group_imports_nothing_and_keeps_previous_documents() -> None:
     source = _source(group="acme/data")
     previous_urn = "urn:li:document:gitlab.acme.data.a.old-1234"
-    add_entity_to_state = _keep_previous_urns(source, previous_urn)
+    _set_last_run(source, previous_urn)
     with requests_mock.Mocker() as m:
         _mock_group(m, [])
-        assert _infos(source) == []
+        infos, kept = _infos_and_kept(source)
 
     assert "No repositories to import" in {w.title for w in source.report.warnings}
-    add_entity_to_state.assert_called_once_with("", previous_urn)
+    assert infos == []
+    assert kept == [previous_urn]
 
 
 def test_test_connection_checks_the_first_group_project() -> None:
@@ -388,18 +398,18 @@ def test_named_repositories_are_imported_when_the_group_cannot_be_listed() -> No
         create_repo_root_document=False,
     )
     previous_urn = "urn:li:document:gitlab.acme.data.a.old-1234"
-    add_entity_to_state = _keep_previous_urns(source, previous_urn)
+    _set_last_run(source, previous_urn)
     with requests_mock.Mocker() as m:
         m.get(GROUP_API, status_code=403)
         m.get(_project_api("acme/other/named"), json={"default_branch": "main"})
         _mock_project(m, "acme/other/named", "main", {"n.md": "# N"})
-        infos = _infos(source)
+        infos, kept = _infos_and_kept(source)
 
     assert {info.customProperties["gitlab_repo"] for info in infos} == {
         "acme/other/named"
     }
     assert "Group projects not listed" in {w.title for w in source.report.warnings}
-    add_entity_to_state.assert_any_call("", previous_urn)
+    assert previous_urn in kept
 
 
 def test_a_group_listing_failure_fails_a_group_only_run() -> None:
