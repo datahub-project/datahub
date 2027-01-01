@@ -17,6 +17,7 @@ from datahub.ingestion.extractor.schema_util import avro_schema_to_mce_fields
 from datahub.metadata.com.linkedin.pegasus2avro.schema import (
     DateTypeClass,
     NumberTypeClass,
+    RecordTypeClass,
     SchemaField,
     StringTypeClass,
     TimeTypeClass,
@@ -1082,3 +1083,165 @@ def test_avro_schema_to_mce_fields_with_hyphenated_namespace():
         avro_schema_to_mce_fields(
             schema_str, validate_names=True, swallow_exceptions=False
         )
+
+
+@pytest.mark.parametrize(
+    "union_types",
+    [
+        ["null", "demo.TreeNode"],
+        ["demo.TreeNode", "null"],
+    ],
+    ids=["null_first", "null_second"],
+)
+def test_avro_schema_with_recursion_in_optional_union(union_types: List[str]) -> None:
+    schema_str = json.dumps(
+        {
+            "type": "record",
+            "name": "TreeNode",
+            "namespace": "demo",
+            "fields": [
+                {"name": "value", "type": "string"},
+                {"name": "left", "type": union_types, "default": None},
+                {"name": "right", "type": union_types, "default": None},
+            ],
+        }
+    )
+
+    fields = avro_schema_to_mce_fields(schema_str, swallow_exceptions=False)
+
+    expected_field_paths = [
+        "[version=2.0].[type=TreeNode].[type=string].value",
+        "[version=2.0].[type=TreeNode].[type=TreeNode].left",
+        "[version=2.0].[type=TreeNode].[type=TreeNode].right",
+    ]
+    assert_field_paths_match(fields, expected_field_paths)
+    assert fields[0].nullable is False
+    assert fields[1].nullable is True
+    assert fields[2].nullable is True
+    assert isinstance(fields[1].type.type, RecordTypeClass)
+    assert isinstance(fields[2].type.type, RecordTypeClass)
+    assert fields[1].nativeDataType == "TreeNode"
+    assert fields[2].nativeDataType == "TreeNode"
+
+
+def test_avro_schema_with_mutual_recursion_in_optional_unions() -> None:
+    schema_str = json.dumps(
+        {
+            "type": "record",
+            "name": "NodeA",
+            "namespace": "demo",
+            "fields": [
+                {"name": "id", "type": "string"},
+                {
+                    "name": "next_b",
+                    "type": [
+                        "null",
+                        {
+                            "type": "record",
+                            "name": "NodeB",
+                            "fields": [
+                                {"name": "label", "type": "string"},
+                                {"name": "back_a", "type": ["null", "demo.NodeA"]},
+                                {"name": "self_b", "type": ["null", "demo.NodeB"]},
+                            ],
+                        },
+                    ],
+                },
+                {"name": "other_a", "type": ["null", "demo.NodeA"]},
+            ],
+        }
+    )
+
+    fields = avro_schema_to_mce_fields(schema_str, swallow_exceptions=False)
+
+    expected_field_paths = [
+        "[version=2.0].[type=NodeA].[type=string].id",
+        "[version=2.0].[type=NodeA].[type=NodeB].next_b",
+        "[version=2.0].[type=NodeA].[type=NodeB].next_b.[type=string].label",
+        "[version=2.0].[type=NodeA].[type=NodeB].next_b.[type=NodeA].back_a",
+        "[version=2.0].[type=NodeA].[type=NodeB].next_b.[type=NodeB].self_b",
+        "[version=2.0].[type=NodeA].[type=NodeA].other_a",
+    ]
+    assert_field_paths_match(fields, expected_field_paths)
+
+
+def test_avro_schema_with_recursion_in_containers_and_multi_union() -> None:
+    schema_str = json.dumps(
+        {
+            "type": "record",
+            "name": "GraphNode",
+            "namespace": "demo",
+            "fields": [
+                {"name": "name", "type": "string"},
+                {
+                    "name": "neighbors",
+                    "type": [
+                        "null",
+                        {"type": "array", "items": ["null", "demo.GraphNode"]},
+                    ],
+                },
+                {
+                    "name": "links",
+                    "type": [
+                        "null",
+                        {"type": "map", "values": ["null", "demo.GraphNode"]},
+                    ],
+                },
+                {
+                    "name": "ref",
+                    "type": ["null", "string", "demo.GraphNode"],
+                },
+            ],
+        }
+    )
+
+    fields = avro_schema_to_mce_fields(schema_str, swallow_exceptions=False)
+
+    expected_field_paths = [
+        "[version=2.0].[type=GraphNode].[type=string].name",
+        "[version=2.0].[type=GraphNode].[type=array].[type=GraphNode].neighbors",
+        "[version=2.0].[type=GraphNode].[type=map].[type=GraphNode].links",
+        "[version=2.0].[type=GraphNode].[type=union].ref",
+        "[version=2.0].[type=GraphNode].[type=union].[type=string].ref",
+        "[version=2.0].[type=GraphNode].[type=union].[type=GraphNode].ref",
+    ]
+    assert_field_paths_match(fields, expected_field_paths)
+
+
+def test_avro_schema_optional_recursive_record_reused_in_sibling_fields() -> None:
+    schema_str = json.dumps(
+        {
+            "type": "record",
+            "name": "Container",
+            "namespace": "demo",
+            "fields": [
+                {
+                    "name": "primary",
+                    "type": [
+                        "null",
+                        {
+                            "type": "record",
+                            "name": "Item",
+                            "fields": [
+                                {"name": "code", "type": "string"},
+                                {"name": "parent", "type": ["null", "demo.Item"]},
+                            ],
+                        },
+                    ],
+                },
+                {"name": "secondary", "type": ["null", "demo.Item"]},
+            ],
+        }
+    )
+
+    fields = avro_schema_to_mce_fields(schema_str, swallow_exceptions=False)
+
+    expected_field_paths = [
+        "[version=2.0].[type=Container].[type=Item].primary",
+        "[version=2.0].[type=Container].[type=Item].primary.[type=string].code",
+        "[version=2.0].[type=Container].[type=Item].primary.[type=Item].parent",
+        "[version=2.0].[type=Container].[type=Item].secondary",
+        "[version=2.0].[type=Container].[type=Item].secondary.[type=string].code",
+        "[version=2.0].[type=Container].[type=Item].secondary.[type=Item].parent",
+    ]
+    assert_field_paths_match(fields, expected_field_paths)
