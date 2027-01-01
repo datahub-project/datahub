@@ -260,6 +260,7 @@ public abstract class GenericEntitiesController<
           Boolean includeExplain)
       throws URISyntaxException {
 
+    notFoundIfRetired(entityName, null, null);
     EntitySpec entitySpec = entityRegistry.getEntitySpec(entityName);
     Authentication authentication = AuthenticationContext.getAuthentication();
 
@@ -977,7 +978,9 @@ public abstract class GenericEntitiesController<
 
   /** A read of a retired entity type or aspect is answered 404, saying it was retired. */
   protected void notFoundIfRetired(
-      @Nonnull final String entityName, @Nonnull final Urn urn, @Nullable final String aspectName) {
+      @Nonnull final String entityName,
+      @Nullable final Urn urn,
+      @Nullable final String aspectName) {
     final Optional<RetiredNameException> retired = findRetired(entityName, urn, aspectName);
     if (retired.isPresent()) {
       throw new RetiredNameNotFoundException(retired.get().getMessage());

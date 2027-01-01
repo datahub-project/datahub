@@ -173,7 +173,12 @@ public class RetiredNameControllerTest extends AbstractTestNGSpringContextTests 
           .andExpect(jsonPath("$.error", containsString("retired")));
       expectRetiredNotFound(mockMvc.perform(MockMvcRequestBuilders.head(path)));
     }
-    verifyNoInteractions(mockEntityService, mockTimeseriesAspectService);
+    expectRetiredNotFound(
+            mockMvc.perform(
+                MockMvcRequestBuilders.get(entitiesPath(version, RETIRED_ENTITY_TYPE))
+                    .accept(MediaType.APPLICATION_JSON)))
+        .andExpect(jsonPath("$.error", containsString("retired")));
+    verifyNoInteractions(mockEntityService, mockTimeseriesAspectService, mockSearchService);
   }
 
   @Test(dataProvider = "versionsAndModes")

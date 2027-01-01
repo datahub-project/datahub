@@ -158,6 +158,29 @@ public class KnownEntitiesTest {
     assertEquals(KnownEntities.mayOmitReferences(context), mode.toleratesUnknownEntityAspect());
   }
 
+  @Test
+  public void testStrictOmissionIsDecidedPerReference() {
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    QueryContext retiring =
+        TestUtils.getMockAllowContextWithRetiredNames(RetiredNamesForTests.TOMBSTONE);
+    Urn retired = UrnUtils.getUrn(RetiredNamesForTests.RETIRED_ENTITY_URN);
+    Urn nestsRetired =
+        UrnUtils.getUrn("urn:li:schemaField:(" + RetiredNamesForTests.RETIRED_ENTITY_URN + ",col)");
+
+    assertTrue(KnownEntities.isOmitted(retiring, retired));
+    assertTrue(KnownEntities.isOmitted(retiring, nestsRetired));
+    assertFalse(KnownEntities.isOmitted(retiring, FROM_NEWER_BUILD));
+    assertFalse(KnownEntities.isOmitted(retiring, DATASET));
+
+    assertTrue(KnownEntities.mayHaveOmittedAll(retiring, List.of(retired)));
+    // Reads strip references to retired types, which can leave none.
+    assertTrue(KnownEntities.mayHaveOmittedAll(retiring, List.of()));
+    assertFalse(KnownEntities.mayHaveOmittedAll(retiring, List.of(FROM_NEWER_BUILD)));
+    assertFalse(KnownEntities.mayHaveOmittedAll(retiring, List.of(retired, FROM_NEWER_BUILD)));
+    // Nothing retired: strict handling keeps everything.
+    assertFalse(KnownEntities.mayHaveOmittedAll(context, List.of()));
+  }
+
   /** The urns of the mapped entities, null for an urn mapped to null. */
   private static List<String> urns(List<Entity> entities) {
     return entities.stream().map(entity -> entity == null ? null : entity.getUrn()).toList();
