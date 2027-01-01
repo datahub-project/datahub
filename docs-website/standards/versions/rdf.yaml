@@ -1,6 +1,6 @@
 standard: rdf
 checker: rdf
-last_checked: '2026-12-07'
+last_checked: '2026-12-30'
 upstream_commit: 4a2f1d94e3cd035f0c230b482febc08612e68a1c
 repository: https://github.com/w3c/rdf-concepts
 other_repositories:
@@ -59,38 +59,38 @@ versions:
   changes: []
 - label: RDF 1.2 Semantics
   collapsed: true
-  period: '2026-09-24'
+  period: '2026-12-17'
   status: Candidate Recommendation Draft
   use: Test tool support first.
   sources:
-  - https://www.w3.org/TR/2026/CRD-rdf12-semantics-20260924/
+  - https://www.w3.org/TR/2026/CRD-rdf12-semantics-20261217/
   commits: []
   changes: []
 - label: Turtle 1.2
   collapsed: true
-  period: '2026-11-11'
+  period: '2026-12-18'
   status: Working Draft
   use: Wait for parser support.
   sources:
-  - https://www.w3.org/TR/2026/WD-rdf12-turtle-20261111/
+  - https://www.w3.org/TR/2026/WD-rdf12-turtle-20261218/
   commits: []
   changes: []
 - label: RDF 1.2 N-Triples
   collapsed: true
-  period: '2026-11-22'
-  status: Working Draft
+  period: '2026-12-22'
+  status: Candidate Recommendation Snapshot
   use: Test tool support first.
   sources:
-  - https://www.w3.org/TR/2026/WD-rdf12-n-triples-20261122/
+  - https://www.w3.org/TR/2026/CR-rdf12-n-triples-20261222/
   commits: []
   changes: []
 - label: RDF 1.2 N-Quads
   collapsed: true
-  period: '2026-11-20'
+  period: '2026-12-18'
   status: Working Draft
   use: Test tool support first.
   sources:
-  - https://www.w3.org/TR/2026/WD-rdf12-n-quads-20261120/
+  - https://www.w3.org/TR/2026/WD-rdf12-n-quads-20261218/
   commits: []
   changes: []
 - label: RDF 1.2 TriG
@@ -113,18 +113,18 @@ versions:
   changes: []
 - label: RDF 1.2 XML Syntax
   collapsed: true
-  period: '2026-10-25'
+  period: '2026-12-10'
   status: Working Draft
   use: Test tool support first.
   sources:
-  - https://www.w3.org/TR/2026/WD-rdf12-xml-20261025/
+  - https://www.w3.org/TR/2026/WD-rdf12-xml-20261210/
   commits: []
   changes: []
 - label: What's New in RDF 1.2
   collapsed: true
   period: '2026-07-14'
   status: Draft Note
-  use: Background reading.
+  use: Incomplete; don't rely on it yet.
   sources:
   - https://www.w3.org/TR/2026/DNOTE-rdf12-new-20260714/
   commits: []
@@ -181,11 +181,11 @@ versions:
   changes: []
 - label: SHACL 1.2 Core
   collapsed: true
-  period: '2026-12-04'
+  period: '2026-12-17'
   status: Working Draft
   use: Check validator support.
   sources:
-  - https://www.w3.org/TR/2026/WD-shacl12-core-20261204/
+  - https://www.w3.org/TR/2026/WD-shacl12-core-20261217/
   commits: []
   changes: []
 - label: RDF Dataset Canonicalization 1.0

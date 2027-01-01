@@ -1,13 +1,13 @@
 ---
 title: What is RDF? Turtle, SKOS and OWL for data teams
-description: "Write and validate a business glossary in Turtle or JSON-LD, choose SKOS or OWL, and import terms into DataHub."
+description: "RDF (Resource Description Framework) is the W3C standard for recording facts as triples. Write a SKOS glossary in Turtle, validate it, and import it into DataHub."
 ---
 
 # What is RDF? Turtle, SKOS and OWL for data teams
 
-**When someone says your AI agents need an ontology, they usually mean a business glossary: shared names, synonyms, definitions, and hierarchy. In RDF, that's SKOS, written in Turtle.** This page shows how to write one, check it, import it into DataHub, and attach its terms to your tables so agents can use them.
+RDF (Resource Description Framework) is a W3C standard for recording facts as triples. Each triple has a subject, a predicate, and an object: “Completed order” (subject) “has the broader term” (predicate) “Order” (object) ([RDF 1.1 Concepts](https://www.w3.org/TR/rdf11-concepts/#section-triples)). Turtle is a readable text format for RDF. SKOS (Simple Knowledge Organization System) is the RDF vocabulary for glossaries and taxonomies ([SKOS primer](https://www.w3.org/TR/skos-primer/)). Write RDF 1.1 Turtle today: RDF 1.2 isn't a finished W3C standard yet ([status](#rdf-12-should-i-use-it-yet)).
 
-RDF (Resource Description Framework) records subject-predicate-object facts. Turtle is a readable text format for them. SKOS (Simple Knowledge Organization System) is the RDF vocabulary for glossaries and taxonomies ([SKOS primer](https://www.w3.org/TR/skos-primer/)). Write RDF 1.1 Turtle today: RDF 1.2 isn't a finished W3C standard yet ([status](#rdf-12-should-i-use-it-yet)).
+**If you've been told your AI agents need an ontology, a business glossary is a practical place to start: shared names, synonyms, definitions, and hierarchy. In RDF, that's SKOS, written in Turtle.** This page shows how to write one, check it, import it into DataHub, and attach its terms to your tables so agents can use them.
 
 If your glossary only needs to live in DataHub, DataHub's [YAML business glossary](../generated/ingestion/sources/business-glossary.md) is simpler. Use RDF when the glossary is shared with other tools, or already exists as SKOS.
 
@@ -45,7 +45,7 @@ ex:CompletedOrder a skos:Concept ;
 
 <!-- generated:turtle end -->
 
-`PREFIX` abbreviates Internationalized Resource Identifiers (IRIs): `ex:Customer` means `https://example.org/glossary/Customer`. Choose your own base, such as a domain your organization controls. `a` means “is an instance of.” `prefLabel` names a concept, `altLabel` gives a synonym, and `definition` explains it. `@en` marks English. A semicolon continues the same subject, and a period ends its block ([Turtle syntax](https://www.w3.org/TR/turtle/#turtle-language)).
+`PREFIX` abbreviates Internationalized Resource Identifiers (IRIs): `ex:Customer` means `https://example.org/glossary/Customer`. Choose your own base, such as a domain your organization controls. `a` means “is an instance of.” `prefLabel` names a concept, `altLabel` gives a synonym, and `definition` explains it. `@en` marks English. A semicolon continues the same subject, and a period ends its block ([Turtle syntax](https://www.w3.org/TR/turtle/#language-features)).
 
 For DataHub, give each term its own path (`/glossary/Customer`, not `/glossary#Customer`): the importer ignores the part after `#`.
 
@@ -132,6 +132,8 @@ Keep one concept per block and review these rules:
 First check syntax with [RDFLib](https://rdflib.readthedocs.io/en/7.6.0/intro_to_parsing/):
 
 ```bash
+python -m venv rdf-check
+source rdf-check/bin/activate
 python -m pip install rdflib==7.6.0
 python -c 'from rdflib import Graph; g = Graph().parse("glossary.ttl", format="turtle"); print(f"Parsed {len(g)} triples")'
 ```
@@ -160,7 +162,7 @@ ex:ConceptShape a sh:NodeShape ;
 Run [pySHACL 0.40.2's CLI](https://github.com/RDFLib/pySHACL/tree/v0.40.2#command-line-use):
 
 ```bash
-pip install pyshacl==0.40.2
+python -m pip install pyshacl==0.40.2
 pyshacl -s glossary-shapes.ttl -f human glossary.ttl
 ```
 
@@ -168,9 +170,11 @@ A pass prints `Conforms: True` and exits `0`. A failure prints `Conforms: False`
 
 ## How do I import the glossary into DataHub?
 
-Install the [`rdf` source](../generated/ingestion/sources/rdf.md) extra:
+Install the [`rdf` source](../generated/ingestion/sources/rdf.md) extra in its own virtual environment, not the one you used for pySHACL: it needs RDFLib 6.3.2, and pySHACL 0.40.2 needs 7.3 or later. If the glossary is in git, add both environment folders to `.gitignore`. If `rdf-check` is still active, run `deactivate` first.
 
 ```bash
+python -m venv datahub-rdf
+source datahub-rdf/bin/activate
 python -m pip install 'acryl-datahub[rdf]'
 ```
 
@@ -191,7 +195,7 @@ sink:
     token: "${DATAHUB_GMS_TOKEN}" # Settings > Access Tokens > Generate Personal Access Token
 ```
 
-See [personal access tokens](../authentication/personal-access-tokens.md) for permissions and setup, then run `datahub ingest -c recipe.yml`. `dialect` accepts `default` (SKOS), `fibo`, or `generic` (mixed SKOS/OWL). Omitting it enables auto-detection. To check the import, open **Govern > Glossary** in DataHub and look for the three terms.
+See [personal access tokens](../authentication/personal-access-tokens.md) for permissions and setup, then run `datahub ingest -c recipe.yml` in the `datahub-rdf` environment. `dialect` accepts `default` (SKOS), `fibo`, or `generic` (mixed SKOS/OWL). Omitting it enables auto-detection. To check the import, open **Govern > Glossary** in DataHub and look for the three terms.
 
 The example creates three terms inside Term Groups `example.org` → `glossary`, derived from the IRI host and path. `ConceptScheme` and `inScheme` do not create groups. The term's **Related Terms** tab shows `broader`/`narrower` parents as **Inherits** relationships, separate from the group tree ([term relationships](../features/feature-guides/ontology/relating-glossary-terms.md)).
 
@@ -224,7 +228,9 @@ SKOS describes **concepts people name**. OWL describes **classes of things and r
 
 ## RDF 1.2: should I use it yet?
 
-A SKOS glossary needs no RDF 1.2 features, and RDFLib 7.6.0 rejects its triple terms, annotation blocks, and version directives. When your tools support the 1.2 features you need, announce `VERSION "1.2"` ([Turtle version directive](https://www.w3.org/TR/rdf12-turtle/#sec-version)). Older RDF-star examples differ from RDF 1.2's object-only triple terms and reifiers, so check which model a tool supports ([change guide](https://www.w3.org/TR/rdf12-new/)).
+Not for a shared glossary: SKOS needs no RDF 1.2 features, and no RDF 1.2 document is a W3C Recommendation yet. RDF 1.2 N-Triples, a simpler format with one triple per line, became a Candidate Recommendation Snapshot on December 22, 2026, and W3C doesn't expect it to become a Recommendation before January 26, 2027 ([status section](https://www.w3.org/TR/2026/CR-rdf12-n-triples-20261222/#sotd)). Turtle 1.2 is still a Working Draft ([versions](#versions-and-status)).
+
+RDFLib 7.6.0 rejects RDF 1.2's triple terms, annotation blocks, and version directives. When your tools support the 1.2 features you need, announce `VERSION "1.2"` ([Turtle version directive](https://www.w3.org/TR/rdf12-turtle/#sec-version)). Older RDF-star examples may not match RDF 1.2, where a triple term can only be the object of another triple. Check which model a tool supports ([RDF 1.2 triple terms](https://www.w3.org/TR/rdf12-concepts/#section-triple-terms)).
 
 ## Versions and status
 
@@ -243,22 +249,22 @@ A SKOS glossary needs no RDF 1.2 features, and RDFLib 7.6.0 rejects its triple t
 <details>
 <summary>More W3C documents</summary>
 
-| Document                                                                               | Publication date | W3C status                     | Use it?                           |
-| -------------------------------------------------------------------------------------- | ---------------- | ------------------------------ | --------------------------------- |
-| [RDF 1.1 Semantics](https://www.w3.org/TR/2014/REC-rdf11-mt-20140225/)                 | 2014-02-25       | Recommendation                 | For inference implementations.    |
-| [RDF Schema 1.1](https://www.w3.org/TR/2014/REC-rdf-schema-20140225/)                  | 2014-02-25       | Recommendation                 | Basic classes and properties.     |
-| [RDF 1.2 Semantics](https://www.w3.org/TR/2026/CRD-rdf12-semantics-20260924/)          | 2026-09-24       | Candidate Recommendation Draft | Test tool support first.          |
-| [Turtle 1.2](https://www.w3.org/TR/2026/WD-rdf12-turtle-20261111/)                     | 2026-11-11       | Working Draft                  | Wait for parser support.          |
-| [RDF 1.2 N-Triples](https://www.w3.org/TR/2026/WD-rdf12-n-triples-20261122/)           | 2026-11-22       | Working Draft                  | Test tool support first.          |
-| [RDF 1.2 N-Quads](https://www.w3.org/TR/2026/WD-rdf12-n-quads-20261120/)               | 2026-11-20       | Working Draft                  | Test tool support first.          |
-| [RDF 1.2 TriG](https://www.w3.org/TR/2026/WD-rdf12-trig-20261126/)                     | 2026-11-26       | Working Draft                  | Test tool support first.          |
-| [RDF 1.2 Schema](https://www.w3.org/TR/2026/WD-rdf12-schema-20261123/)                 | 2026-11-23       | Working Draft                  | Test tool support first.          |
-| [RDF 1.2 XML Syntax](https://www.w3.org/TR/2026/WD-rdf12-xml-20261025/)                | 2026-10-25       | Working Draft                  | Test tool support first.          |
-| [What's New in RDF 1.2](https://www.w3.org/TR/2026/DNOTE-rdf12-new-20260714/)          | 2026-07-14       | Draft Note                     | Background reading.               |
-| [RDF 1.2 Primer](https://www.w3.org/TR/2026/DNOTE-rdf12-primer-20261204/)              | 2026-12-04       | Draft Note                     | Introduction to the draft.        |
-| [RDF 1.2 Interoperability](https://www.w3.org/TR/2026/DNOTE-rdf12-interop-20260723/)   | 2026-07-23       | Draft Note                     | Implementation guidance.          |
-| [SHACL 1.2 Core](https://www.w3.org/TR/2026/WD-shacl12-core-20261204/)                 | 2026-12-04       | Working Draft                  | Check validator support.          |
-| [RDF Dataset Canonicalization 1.0](https://www.w3.org/TR/2024/REC-rdf-canon-20240521/) | 2024-05-21       | Recommendation                 | Canonical comparison and hashing. |
+| Document                                                                               | Publication date | W3C status                        | Use it?                           |
+| -------------------------------------------------------------------------------------- | ---------------- | --------------------------------- | --------------------------------- |
+| [RDF 1.1 Semantics](https://www.w3.org/TR/2014/REC-rdf11-mt-20140225/)                 | 2014-02-25       | Recommendation                    | For inference implementations.    |
+| [RDF Schema 1.1](https://www.w3.org/TR/2014/REC-rdf-schema-20140225/)                  | 2014-02-25       | Recommendation                    | Basic classes and properties.     |
+| [RDF 1.2 Semantics](https://www.w3.org/TR/2026/CRD-rdf12-semantics-20261217/)          | 2026-12-17       | Candidate Recommendation Draft    | Test tool support first.          |
+| [Turtle 1.2](https://www.w3.org/TR/2026/WD-rdf12-turtle-20261218/)                     | 2026-12-18       | Working Draft                     | Wait for parser support.          |
+| [RDF 1.2 N-Triples](https://www.w3.org/TR/2026/CR-rdf12-n-triples-20261222/)           | 2026-12-22       | Candidate Recommendation Snapshot | Test tool support first.          |
+| [RDF 1.2 N-Quads](https://www.w3.org/TR/2026/WD-rdf12-n-quads-20261218/)               | 2026-12-18       | Working Draft                     | Test tool support first.          |
+| [RDF 1.2 TriG](https://www.w3.org/TR/2026/WD-rdf12-trig-20261126/)                     | 2026-11-26       | Working Draft                     | Test tool support first.          |
+| [RDF 1.2 Schema](https://www.w3.org/TR/2026/WD-rdf12-schema-20261123/)                 | 2026-11-23       | Working Draft                     | Test tool support first.          |
+| [RDF 1.2 XML Syntax](https://www.w3.org/TR/2026/WD-rdf12-xml-20261210/)                | 2026-12-10       | Working Draft                     | Test tool support first.          |
+| [What's New in RDF 1.2](https://www.w3.org/TR/2026/DNOTE-rdf12-new-20260714/)          | 2026-07-14       | Draft Note                        | Incomplete; don't rely on it yet. |
+| [RDF 1.2 Primer](https://www.w3.org/TR/2026/DNOTE-rdf12-primer-20261204/)              | 2026-12-04       | Draft Note                        | Introduction to the draft.        |
+| [RDF 1.2 Interoperability](https://www.w3.org/TR/2026/DNOTE-rdf12-interop-20260723/)   | 2026-07-23       | Draft Note                        | Implementation guidance.          |
+| [SHACL 1.2 Core](https://www.w3.org/TR/2026/WD-shacl12-core-20261217/)                 | 2026-12-17       | Working Draft                     | Check validator support.          |
+| [RDF Dataset Canonicalization 1.0](https://www.w3.org/TR/2024/REC-rdf-canon-20240521/) | 2024-05-21       | Recommendation                    | Canonical comparison and hashing. |
 
 </details>
 
@@ -266,6 +272,6 @@ A SKOS glossary needs no RDF 1.2 features, and RDFLib 7.6.0 rejects its triple t
 
 <!-- generated:checked start -->
 
-Last checked against [W3C publications](https://www.w3.org/groups/wg/rdf-star/publications/) and the linked Recommendations: 2026-12-07.
+Last checked against [W3C publications](https://www.w3.org/groups/wg/rdf-star/publications/) and the linked Recommendations: 2026-12-30.
 
 <!-- generated:checked end -->

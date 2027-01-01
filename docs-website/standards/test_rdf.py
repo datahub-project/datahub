@@ -157,7 +157,7 @@ class RDFTest(unittest.TestCase):
             page.write_text((generate.REPO / "docs/standards/rdf.md").read_text())
             with patch.object(generate, "ROOT", root), patch.object(generate, "REPO", repo), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertTrue(generate.generate("rdf", check=True))
-                for old in ('PREFIX skos:', '"@context"', 'sh:uniqueLang true', '<summary>More W3C documents</summary>', '2014-02-25', ': 2026-12-07.'):
+                for old in ('PREFIX skos:', '"@context"', 'sh:uniqueLang true', '<summary>More W3C documents</summary>', '2014-02-25', f': {config["last_checked"]}.'):
                     original = page.read_text()
                     stale = original.replace(old, "stale", 1)
                     page.write_text(stale)
