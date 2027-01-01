@@ -33,6 +33,7 @@ from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
     AutoStaleEntityRemovalProcessor,
 )
 from datahub.metadata.schema_classes import StatusClass
+from datahub.utilities.urns.urn import Urn
 
 Item = Union[MetadataWorkUnit, ControlWorkUnit]
 
@@ -49,6 +50,7 @@ def _emit(name: str) -> MetadataWorkUnit:
 
 class _Config(StatefulIngestionConfigBase):
     stateful_ingestion: Optional[StatefulStaleMetadataRemovalConfig] = None
+    convert_urns_to_lowercase: bool = False
 
 
 @dataclass(kw_only=True)
@@ -130,6 +132,7 @@ class _Runner:
         stateful: bool = True,
         profiled: Optional[List[str]] = None,
         wire_by_hand: bool = False,
+        lowercase: bool = False,
         stream: Optional[Callable[[], Iterable[Item]]] = None,
     ) -> List[str]:
         """Runs the source over `items`, or over what `stream` yields as the run
@@ -146,6 +149,7 @@ class _Runner:
                 "source": {
                     "type": f"{__name__}._Source",
                     "config": {
+                        "convert_urns_to_lowercase": lowercase,
                         "stateful_ingestion": {
                             "enabled": stateful,
                             "fail_safe_threshold": threshold,
@@ -153,7 +157,7 @@ class _Runner:
                                 "type": "file",
                                 "config": {"filename": str(self.tmp_path / "state")},
                             },
-                        }
+                        },
                     },
                 },
                 "sink": {
@@ -181,9 +185,12 @@ def test_keep_previous_keeps_what_it_selects_and_deletes_the_rest(
     run = functools.partial(runner.run, wire_by_hand=wire_by_hand)
     run(_emit("a"), _emit("b"), _emit("gone"))
 
-    keep = StaleRemovalKeepPrevious(where=lambda urn: urn == _urn("b"))
+    keep = StaleRemovalKeepPrevious(
+        where=lambda urn: urn == _urn("b"), reason="b can't be read"
+    )
     assert run(keep, _emit("a")) == [_urn("gone")]
     assert runner.report.stale_removal_kept_entities == 1
+    assert runner.report.stale_removal_keep_reasons == {"b can't be read": 1}
     # Still tracked: once nothing keeps it, it is removed.
     assert run(_emit("a")) == [_urn("b")]
 
@@ -217,6 +224,7 @@ def test_force_keep_tracks_a_urn_the_last_run_did_not_have(runner: _Runner) -> N
     runner.run(_emit("a"))
     assert runner.run(_emit("a"), StaleRemovalForceKeep(urns=[_urn("linked")])) == []
     assert runner.report.stale_removal_force_kept == 1
+    assert runner.report.stale_removal_keep_reasons == {"force-kept": 1}
     assert runner.run(_emit("a")) == [_urn("linked")]
 
 
@@ -230,10 +238,49 @@ def test_kept_entities_count_as_present_for_the_fail_safe(runner: _Runner) -> No
     assert not runner.report.failures
 
 
+def test_a_drop_above_the_fail_safe_threshold_removes_nothing(
+    runner: _Runner,
+) -> None:
+    names = [f"t{i}" for i in range(10)]
+    runner.run(*[_emit(n) for n in names])
+
+    half = [_emit(n) for n in names[:5]]
+    assert runner.run(*half, threshold=49) == []
+    assert runner.report.failures
+    assert runner.run(*half, threshold=50) == [_urn(n) for n in names[5:]]
+    assert not runner.report.failures
+
+
+def test_every_keep_previous_counts(runner: _Runner) -> None:
+    runner.run(_emit("a"), _emit("b"), _emit("gone"))
+    keeps = [
+        StaleRemovalKeepPrevious(where=_urn(name).__eq__, reason=name)
+        for name in ("a", "b")
+    ]
+    assert runner.run(*keeps) == [_urn("gone")]
+
+
+def test_a_force_keep_is_lowercased_as_the_metadata_is(runner: _Runner) -> None:
+    runner.run(_emit("DB.a"), _emit("DB.b"), lowercase=True)
+    keep = StaleRemovalForceKeep(urns=[_urn("DB.b")])
+    assert runner.run(_emit("DB.a"), keep, lowercase=True) == []
+    assert runner.run(_emit("DB.a"), lowercase=True) == [_urn("db.b")]
+
+
 def test_a_run_that_only_keeps_still_removes_what_is_gone(runner: _Runner) -> None:
     runner.run(_emit("a"), _emit("gone"))
     keep = StaleRemovalKeepPrevious(where=lambda urn: urn == _urn("a"))
     assert runner.run(keep) == [_urn("gone")]
+    assert not runner.report.failures
+
+
+def test_a_run_whose_keeps_overlap_still_shows_the_source_was_read(
+    runner: _Runner,
+) -> None:
+    runner.run(_emit("a"), _emit("gone"))
+    by_name = StaleRemovalForceKeep(urns=[_urn("a")])
+    selected = StaleRemovalKeepPrevious(where=lambda urn: urn == _urn("a"))
+    assert runner.run(by_name, selected) == [_urn("gone")]
     assert not runner.report.failures
 
 
@@ -320,10 +367,19 @@ def test_a_handler_written_before_keeps_still_works(
     assert not runner.report.failures
 
 
-@pytest.mark.parametrize("urns", [_urn("a"), ["a"], ["urn:li:dataset:a"]])
-def test_force_keep_rejects_what_is_not_a_list_of_urns(
-    urns: Union[str, List[str]],
-) -> None:
+def test_force_keep_takes_urns_that_the_urn_parser_rejects(runner: _Runner) -> None:
+    """DataHub may hold such an entity, and a source may have to keep it."""
+    term = "urn:li:glossaryTerm:Revenue (net), yearly"
+    assert runner.run(_emit("a"), StaleRemovalForceKeep(urns=[term])) == []
+    assert runner.run(_emit("a"), StaleRemovalForceKeep(urns=[term])) == []
+    assert not runner.report.failures
+    assert runner.run(_emit("a")) == [term]
+
+
+@pytest.mark.parametrize(
+    "urns", [_urn("a"), ["a"], ["urn:li:dataset:"], [Urn.from_string(_urn("a"))]]
+)
+def test_force_keep_rejects_what_is_not_a_list_of_urns(urns: Any) -> None:
     # A string is a sequence of strings too. Its characters would be saved as
     # URNs, and every later run would fail to read that state.
     with pytest.raises(ValueError):
