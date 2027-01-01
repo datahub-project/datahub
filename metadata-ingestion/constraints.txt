@@ -714,6 +714,8 @@ looker-sdk==25.20.0 ; python_full_version >= '3.11' and python_full_version < '3
     # via acryl-datahub
 lxml==6.1.1 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via
+    #   python-docx
+    #   python-pptx
     #   redshift-connector
     #   unstructured
     #   zeep
@@ -944,6 +946,8 @@ pathvalidate==3.3.1 ; python_full_version >= '3.11' and python_full_version < '3
     # via dlt
 pendulum==3.2.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via dlt
+pillow==13.0.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
+    # via python-pptx
 pinecone-client==5.0.1 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via acryl-datahub
 pinecone-plugin-inference==1.1.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
@@ -1178,6 +1182,8 @@ python-dateutil==2.9.0.post0 ; python_full_version >= '3.11' and python_full_ver
     #   trino
     #   unstructured-ingest
     #   vertica-python
+python-docx==1.2.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
+    # via unstructured
 python-dotenv==1.2.2 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via uvicorn
 python-iso639==2026.1.31 ; python_full_version >= '3.11' and python_full_version < '3.14'
@@ -1193,6 +1199,8 @@ python-liquid==2.1.0 ; python_full_version >= '3.11' and python_full_version < '
 python-magic==0.4.27 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via unstructured
 python-oxmsg==0.0.2 ; python_full_version >= '3.11' and python_full_version < '3.14'
+    # via unstructured
+python-pptx==1.0.2 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via unstructured
 python-snappy==0.7.3 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via pyiceberg
@@ -1649,7 +1657,9 @@ typing-extensions==4.16.0 ; python_full_version >= '3.11' and python_full_versio
     #   pydash
     #   pyopenssl
     #   pytest-asyncio
+    #   python-docx
     #   python-oxmsg
+    #   python-pptx
     #   python-utils
     #   referencing
     #   simple-salesforce
@@ -1765,6 +1775,8 @@ wrapt==2.1.2 ; python_full_version >= '3.11' and python_full_version < '3.14'
     #   vcrpy
 xlrd==2.0.2 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via dataflows-tabulator
+xlsxwriter==3.3.7 ; python_full_version >= '3.11' and python_full_version < '3.14'
+    # via python-pptx
 xmltodict==1.0.4 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via
     #   moto

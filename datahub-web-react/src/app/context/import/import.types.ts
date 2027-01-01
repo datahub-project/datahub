@@ -9,6 +9,7 @@ export enum ImportSourceType {
     GITLAB = 'GITLAB',
     NOTION = 'NOTION',
     CONFLUENCE = 'CONFLUENCE',
+    SHAREPOINT = 'SHAREPOINT',
 }
 
 /** Context docs import always creates editable native documents by default. */

@@ -27,6 +27,7 @@ const SCHEDULED_SOURCES = new Set<ImportSourceType>([
     ImportSourceType.GITLAB,
     ImportSourceType.NOTION,
     ImportSourceType.CONFLUENCE,
+    ImportSourceType.SHAREPOINT,
 ]);
 
 export default function ImportDocumentsModal({

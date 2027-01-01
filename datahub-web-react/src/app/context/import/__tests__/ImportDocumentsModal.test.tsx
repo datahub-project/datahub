@@ -100,6 +100,20 @@ describe('ImportDocumentsModal', () => {
         expect(onClose).toHaveBeenCalled();
     });
 
+    it('launches ingestion setup immediately when SharePoint is selected', () => {
+        const onClose = vi.fn();
+        render(
+            <Wrapper>
+                <ImportDocumentsModal visible onClose={onClose} />
+            </Wrapper>,
+        );
+
+        fireEvent.click(screen.getByText('SharePoint'));
+
+        expect(mockLaunchDocumentIngestion).toHaveBeenCalledWith({ source: 'SHAREPOINT' });
+        expect(onClose).toHaveBeenCalled();
+    });
+
     it('shows Cancel button on source step', () => {
         render(
             <Wrapper>
