@@ -13,8 +13,8 @@ import javax.annotation.Nonnull;
 public interface RetiredRecordDeleter {
 
   /**
-   * @throws Exception if the delete fails; {@link DeleteRetiredRecordsHandler} counts it and
-   *     carries on
+   * @throws Exception if the delete fails; {@link DeleteRetiredRecordsHandler} and {@link
+   *     RemoveRetiredReferencesHandler} count it and carry on
    */
   void delete(@Nonnull OperationContext opContext, @Nonnull Urn record) throws Exception;
 }

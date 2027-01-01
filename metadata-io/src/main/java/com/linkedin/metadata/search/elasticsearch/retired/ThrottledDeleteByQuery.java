@@ -139,12 +139,11 @@ public class ThrottledDeleteByQuery {
     }
     final SearchClientShim<?> client = SearchClients.forComponent(opContext, target.component());
     long changed = 0;
-    long remaining;
     int tasks = 0;
-    do {
+    while (true) {
       changed += runTask(opContext, client, target, change, betweenPolls);
       tasks++;
-      remaining = count(opContext, client, target);
+      final long remaining = count(opContext, client, target);
       if (remaining > 0) {
         log.info(
             "{} document(s) still match in {} after {} task {} of at most {}",
@@ -154,11 +153,13 @@ public class ThrottledDeleteByQuery {
             tasks,
             settings.retries() + 1);
       }
-    } while (remaining > 0 && tasks <= settings.retries());
-    return new Outcome(changed, remaining, tasks);
+      if (remaining == 0 || tasks > settings.retries()) {
+        return new Outcome(changed, remaining, tasks);
+      }
+    }
   }
 
-  /** Runs one task to its end and returns how many documents it changed. */
+  /** Runs one task to its end, and returns how many documents it changed. */
   private long runTask(
       OperationContext opContext,
       @Nonnull final SearchClientShim<?> client,
@@ -289,6 +290,7 @@ public class ThrottledDeleteByQuery {
     return value instanceof Number number ? number.longValue() : 0;
   }
 
+  /** Asks the engine to cancel the task. */
   private static void cancel(
       OperationContext opContext,
       @Nonnull final SearchClientShim<?> client,

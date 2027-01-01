@@ -15,9 +15,12 @@ import javax.annotation.Nullable;
  * @param samples up to {@link RetiredRecordKeys#MAX_SAMPLES} of the referrers; longer lists are cut
  * @param skipReason why the lookup didn't look at all, such as an unsupported backend; the counts
  *     are then zero and mean nothing
- * @param kept for a {@link RetiredReferenceLookup.Level#DELETE} lookup, the records it found but
- *     keeps because each also names an entity of another type; they stop the tombstone as a {@link
- *     RetiredReferenceLookup.Level#STOP} reference would. Null for other lookups.
+ * @param kept the referrers the lookup found but the cleanup keeps; they stop the tombstone as a
+ *     {@link RetiredReferenceLookup.Level#STOP} reference would. For a {@link
+ *     RetiredReferenceLookup.Level#DELETE} lookup, the records that also name an entity of another
+ *     type; for a {@link RetiredReferenceLookup.Level#WARN} lookup, the referrers its place leaves
+ *     (see {@link PlaceReferrers}). Null when the lookup keeps none by design, and always for a
+ *     Stop lookup.
  */
 public record RetiredReferenceFindings(
     long found,

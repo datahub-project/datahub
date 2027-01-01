@@ -125,7 +125,7 @@ public class RetiredRecordStoreTest {
   }
 
   @Test
-  public void testBlockersCountWhatStopAndWarnStoresFound() {
+  public void testBlockersCountOnlyWhatStopStoresFound() {
     Map<String, String> record = new LinkedHashMap<>();
     record.put("count.views.found", "2");
     record.put("views.level", "STOP");
@@ -137,7 +137,9 @@ public class RetiredRecordStoreTest {
     record.put("edges.level", "DELETE");
     record.put("count.rows.found", "9");
 
-    assertEquals(RetiredRecordStore.blockers(stores(record)), 5L);
+    // The cleanup removes what the Warn store found, deletes what the Delete store found and only
+    // reports what the Support store found.
+    assertEquals(RetiredRecordStore.blockers(stores(record)), 2L);
   }
 
   private static List<RetiredRecordStore> stores(Map<String, String> record) {

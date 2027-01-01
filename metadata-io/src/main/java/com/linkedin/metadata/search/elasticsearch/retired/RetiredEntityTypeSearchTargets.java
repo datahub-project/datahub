@@ -103,6 +103,18 @@ public final class RetiredEntityTypeSearchTargets {
   @Nonnull
   public static DeleteByQueryTarget systemMetadata(
       OperationContext opContext, @Nonnull final String entityType) {
+    return new DeleteByQueryTarget(
+        SearchComponent.SYSTEM_METADATA,
+        systemMetadataIndices(opContext),
+        urnQuery(ElasticSearchSystemMetadataService.FIELD_URN, entityType));
+  }
+
+  /**
+   * The system metadata index, if it exists, with its reindex backing and rollback copies: a copy
+   * kept for a swap-back still holds the rows.
+   */
+  @Nonnull
+  static List<String> systemMetadataIndices(OperationContext opContext) {
     final String index =
         opContext
             .getSearchContext()
@@ -111,20 +123,24 @@ public final class RetiredEntityTypeSearchTargets {
                 opContext,
                 SearchComponent.SYSTEM_METADATA,
                 ElasticSearchSystemMetadataService.INDEX_NAME);
-    return new DeleteByQueryTarget(
-        SearchComponent.SYSTEM_METADATA,
-        existing(opContext, SearchComponent.SYSTEM_METADATA, Set.of(index)),
-        urnQuery("urn", entityType));
+    return RetiredEntityTypeIndices.indexAndCopies(
+        opContext, SearchComponent.SYSTEM_METADATA, index, new ArrayList<>());
   }
 
+  /**
+   * The graph index, if it exists, with its reindex backing and rollback copies: a copy kept for a
+   * swap-back still holds the edges.
+   */
   @Nonnull
-  private static List<String> graphIndices(OperationContext opContext) {
+  static List<String> graphIndices(OperationContext opContext) {
     final String index =
         opContext
             .getSearchContext()
             .getIndexConvention()
             .getIndexName(opContext, SearchComponent.GRAPH, ElasticSearchGraphService.INDEX_NAME);
-    return existing(opContext, SearchComponent.GRAPH, Set.of(index));
+    // Names the wildcard matches that aren't copies belong to other indices, so they're dropped.
+    return RetiredEntityTypeIndices.indexAndCopies(
+        opContext, SearchComponent.GRAPH, index, new ArrayList<>());
   }
 
   @Nonnull
@@ -137,15 +153,13 @@ public final class RetiredEntityTypeSearchTargets {
   }
 
   @Nonnull
-  private static QueryBuilder typeQuery(
-      @Nonnull final String field, @Nonnull final String entityType) {
+  static QueryBuilder typeQuery(@Nonnull final String field, @Nonnull final String entityType) {
     return QueryBuilders.termQuery(field, entityType).caseInsensitive(true);
   }
 
   /** A keyword field that holds a urn of the type. */
   @Nonnull
-  private static QueryBuilder urnQuery(
-      @Nonnull final String field, @Nonnull final String entityType) {
+  static QueryBuilder urnQuery(@Nonnull final String field, @Nonnull final String entityType) {
     return QueryBuilders.prefixQuery(field, "urn:li:" + entityType + ":").caseInsensitive(true);
   }
 

@@ -74,15 +74,26 @@ public class PolicyReferenceLookup extends StoredFilterReferenceLookup<DataHubPo
     return "policies: resource filters, privilege constraints and the older resource fields";
   }
 
-  /** Each place in {@code policy} that names {@code entityType}, described for the record. */
+  /**
+   * No: a policy criterion's field is a kind of resource field, such as {@code TAG}, which the
+   * policy engine reads from aspects, not a search field.
+   */
+  @Override
+  public boolean looksUpAspects() {
+    return false;
+  }
+
+  /** Each place in {@code policy} that names the target's entity type, described for the record. */
   @Nonnull
   @Override
-  List<String> placesNamingType(
-      @Nonnull final DataHubPolicyInfo policy, @Nonnull final String entityType) {
+  List<String> placesNaming(
+      @Nonnull final DataHubPolicyInfo policy, @Nonnull final StoredFilterMatching.Target target) {
     final List<String> places = new ArrayList<>();
-    if (!policy.hasResources()) {
+    // The check doesn't look up an aspect tombstone here: a policy names no search fields.
+    if (target.tombstone().isAspect() || !policy.hasResources()) {
       return places;
     }
+    final String entityType = target.tombstone().entityType();
     final DataHubResourceFilter resources = policy.getResources();
     if (resources.hasFilter()) {
       addCriteria(places, FILTER, resources.getFilter(), entityType);
@@ -171,6 +182,12 @@ public class PolicyReferenceLookup extends StoredFilterReferenceLookup<DataHubPo
   private static boolean isTypeName(
       @Nullable final String value, @Nonnull final String entityType) {
     return value != null && value.trim().equalsIgnoreCase(entityType);
+  }
+
+  @Nonnull
+  @Override
+  public List<CoveredField> coveredFields() {
+    return List.of(CoveredField.field("dataHubPolicyInfo", "/resources"));
   }
 
   @Override

@@ -8,7 +8,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
-import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
@@ -16,16 +15,24 @@ import com.linkedin.metadata.config.search.SearchComponent;
 import com.linkedin.metadata.search.elasticsearch.retired.ByQueryChange;
 import com.linkedin.metadata.search.elasticsearch.retired.DeleteByQueryTarget;
 import com.linkedin.metadata.search.elasticsearch.retired.ThrottledDeleteByQuery;
+import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Consumer;
 import org.mockito.ArgumentCaptor;
+import org.opensearch.client.core.CountRequest;
+import org.opensearch.client.core.CountResponse;
+import org.opensearch.client.tasks.GetTaskResponse;
+import org.opensearch.common.unit.TimeValue;
+import org.opensearch.core.tasks.TaskId;
 import org.opensearch.index.query.QueryBuilders;
+import org.opensearch.index.reindex.BulkByScrollTask;
 import org.opensearch.script.Script;
+import org.opensearch.tasks.TaskInfo;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -58,7 +65,7 @@ public class RetiredSearchStoreHandlerTest {
         run -> {
           throw new RetiredTombstoneSkippedException("a new rollout started");
         };
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint"), false);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint", false), false);
 
     expectThrows(RetiredTombstoneSkippedException.class, () -> handler().handle(run));
 
@@ -70,7 +77,7 @@ public class RetiredSearchStoreHandlerTest {
     when(deleter.count(OP_CONTEXT, TARGET)).thenReturn(12L);
     when(deleter.run(eq(OP_CONTEXT), eq(TARGET), eq(ByQueryChange.DELETE), any()))
         .thenReturn(new ThrottledDeleteByQuery.Outcome(12, 0, 1));
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint"), false);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint", false), false);
 
     handler().handle(run);
 
@@ -89,7 +96,7 @@ public class RetiredSearchStoreHandlerTest {
     when(deleter.run(eq(OP_CONTEXT), eq(TARGET), eq(ByQueryChange.DELETE), any()))
         .thenReturn(new ThrottledDeleteByQuery.Outcome(0, 0, 1));
 
-    handler().handle(run(RetiredTombstone.ofEntityType("constraint"), false));
+    handler().handle(run(RetiredTombstone.ofEntityType("constraint", false), false));
 
     ArgumentCaptor<Runnable> betweenPolls = ArgumentCaptor.forClass(Runnable.class);
     verify(deleter)
@@ -103,7 +110,7 @@ public class RetiredSearchStoreHandlerTest {
     when(deleter.count(OP_CONTEXT, TARGET)).thenReturn(0L);
     when(deleter.run(eq(OP_CONTEXT), eq(TARGET), eq(ByQueryChange.DELETE), any()))
         .thenReturn(new ThrottledDeleteByQuery.Outcome(3, 0, 1));
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint"), false);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint", false), false);
 
     handler().handle(run);
 
@@ -116,7 +123,7 @@ public class RetiredSearchStoreHandlerTest {
     when(deleter.count(OP_CONTEXT, TARGET)).thenReturn(20L);
     when(deleter.run(eq(OP_CONTEXT), eq(TARGET), eq(ByQueryChange.DELETE), any()))
         .thenReturn(new ThrottledDeleteByQuery.Outcome(15, 5, 4));
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint"), false);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint", false), false);
 
     expectThrows(IllegalStateException.class, () -> handler().handle(run));
 
@@ -127,7 +134,7 @@ public class RetiredSearchStoreHandlerTest {
   @Test
   public void testReportOnlyCountsAndDeletesNothing() {
     when(deleter.count(OP_CONTEXT, TARGET)).thenReturn(7L);
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint"), true);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint", false), true);
 
     handler().handle(run);
 
@@ -139,14 +146,16 @@ public class RetiredSearchStoreHandlerTest {
 
   @Test
   public void testAnAspectTombstoneLeavesTheStoreAlone() {
-    RetiredTombstoneRun run = run(RetiredTombstone.ofAspect("dataset", "oldAspect"), false);
+    RetiredTombstoneRun run =
+        run(
+            RetiredTombstone.ofAspect("dataset", "oldAspect", List.of("oldField"), List.of()),
+            false);
 
     handler().handle(run);
 
     verifyNoInteractions(deleter);
     assertTrue(targetsAskedFor.isEmpty());
-    assertEquals(run.getReport().keySet(), Set.of("graphEdges.skipReason"));
-    assertFalse(run.getReport().keySet().stream().anyMatch(key -> key.startsWith("count.")));
+    assertTrue(run.getReport().isEmpty());
   }
 
   @Test
@@ -155,7 +164,7 @@ public class RetiredSearchStoreHandlerTest {
         new DeleteByQueryTarget(SearchComponent.GRAPH, List.of(), QueryBuilders.matchAllQuery());
     when(deleter.run(eq(OP_CONTEXT), eq(none), eq(ByQueryChange.DELETE), any()))
         .thenReturn(new ThrottledDeleteByQuery.Outcome(0, 0, 0));
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint"), false);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint", false), false);
 
     new RetiredSearchStoreHandler(
             "deleteGraphEdges",
@@ -177,7 +186,7 @@ public class RetiredSearchStoreHandlerTest {
     when(deleter.count(OP_CONTEXT, TARGET)).thenReturn(4L);
     when(deleter.run(eq(OP_CONTEXT), eq(TARGET), eq(clearVia), any()))
         .thenReturn(new ThrottledDeleteByQuery.Outcome(4, 0, 1));
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint"), false);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint", false), false);
 
     new RetiredSearchStoreHandler(
             "clearGraphVia", "graphVia", (op, type) -> TARGET, clearVia, deleter, rolloutRecheck)
@@ -191,6 +200,64 @@ public class RetiredSearchStoreHandlerTest {
             "count.graphVia.found", "4",
             "count.graphVia.deleted", "4",
             "count.graphVia.failed", "0"));
+  }
+
+  private RetiredSearchStoreHandler handler(ThrottledDeleteByQuery runner) {
+    return new RetiredSearchStoreHandler(
+        "deleteGraphEdges",
+        "graphEdges",
+        (op, type) -> TARGET,
+        ByQueryChange.DELETE,
+        runner,
+        rolloutRecheck);
+  }
+
+  private RetiredTombstoneRun run(SearchClientShim<?> client, RetiredTombstone tombstone) {
+    return new RetiredTombstoneRun(
+        TestOperationContexts.withFixedSearchClient(OP_CONTEXT, client),
+        "run-1",
+        tombstone,
+        false,
+        Map.of(),
+        () -> true);
+  }
+
+  private static void counts(SearchClientShim<?> client, long first, long... rest)
+      throws IOException {
+    CountResponse firstResponse = countResponse(first);
+    CountResponse[] others = new CountResponse[rest.length];
+    for (int i = 0; i < rest.length; i++) {
+      others[i] = countResponse(rest[i]);
+    }
+    when(client.count(any(), any(CountRequest.class), any())).thenReturn(firstResponse, others);
+  }
+
+  private static CountResponse countResponse(long count) {
+    CountResponse response = mock(CountResponse.class);
+    when(response.getCount()).thenReturn(count);
+    return response;
+  }
+
+  /** A delete-by-query task that has deleted {@code deleted} documents. */
+  private static GetTaskResponse task(boolean completed, long deleted) {
+    BulkByScrollTask.Status status =
+        new BulkByScrollTask.Status(
+            null, deleted, 0, 0, deleted, 1, 0, 0, 0, 0, TimeValue.ZERO, -1f, null, TimeValue.ZERO);
+    TaskInfo info =
+        new TaskInfo(
+            new TaskId("node-1", 42),
+            "transport",
+            "indices:data/write/delete/byquery",
+            null,
+            status,
+            1,
+            1,
+            true,
+            false,
+            TaskId.EMPTY_TASK_ID,
+            Map.of(),
+            null);
+    return new GetTaskResponse(completed, info);
   }
 
   private RetiredSearchStoreHandler handler() {
@@ -212,6 +279,7 @@ public class RetiredSearchStoreHandlerTest {
         "run-1",
         tombstone,
         reportOnly,
+        Map.of(),
         () -> {
           lockRenewals++;
           return true;

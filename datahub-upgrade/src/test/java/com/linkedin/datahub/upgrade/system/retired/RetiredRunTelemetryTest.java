@@ -31,9 +31,10 @@ public class RetiredRunTelemetryTest {
   private static final OperationContext OP_CONTEXT =
       TestOperationContexts.systemContextNoSearchAuthorization();
   private static final ObjectMapper JSON = new ObjectMapper();
-  private static final RetiredTombstone CONSTRAINT = RetiredTombstone.ofEntityType("constraint");
+  private static final RetiredTombstone CONSTRAINT =
+      RetiredTombstone.ofEntityType("constraint", false);
   private static final RetiredTombstone OLD_ASPECT =
-      RetiredTombstone.ofAspect("dataset", "oldAspect");
+      RetiredTombstone.ofAspect("dataset", "oldAspect", List.of(), List.of());
 
   private SimpleMeterRegistry registry;
   private Logger logger;
@@ -113,6 +114,7 @@ public class RetiredRunTelemetryTest {
   @Test
   public void testTombstoneLineHoldsStatusReasonCountsLevelAndTheFirstSamples() throws Exception {
     Map<String, String> record = new LinkedHashMap<>();
+    record.put("origins", "core, plugin acme 1.2.0");
     record.put("reason", "referenceLookups: references found: savedViews=5");
     record.put("count.savedViews.found", "5");
     record.put("count.savedViews.failed", "0");
@@ -131,6 +133,9 @@ public class RetiredRunTelemetryTest {
     assertEquals(line.get("tombstone").asText(), "constraint");
     assertEquals(line.get("mode").asText(), "delete");
     assertEquals(line.get("status").asText(), "SKIPPED");
+    assertEquals(line.get("origins").size(), 2);
+    assertEquals(line.get("origins").get(0).asText(), "core");
+    assertEquals(line.get("origins").get(1).asText(), "plugin acme 1.2.0");
     assertEquals(line.get("reason").asText(), "referenceLookups: references found: savedViews=5");
     assertFalse(line.has("truncated"));
     JsonNode views = line.get("stores").get("savedViews");
@@ -225,7 +230,7 @@ public class RetiredRunTelemetryTest {
   private static RetiredTombstoneRun finished(
       RetiredTombstone tombstone, String status, Map<String, String> record) {
     RetiredTombstoneRun run =
-        new RetiredTombstoneRun(OP_CONTEXT, "run-1", tombstone, false, () -> true);
+        new RetiredTombstoneRun(OP_CONTEXT, "run-1", tombstone, false, Map.of(), () -> true);
     record.forEach(run::recordOutcome);
     run.recordOutcome(DeleteRetiredEntitiesStep.STATUS_KEY, status);
     return run;

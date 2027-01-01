@@ -1067,6 +1067,7 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "systemUpdate.deleteRetiredEntities.primaryStorageBatchSize",
           "systemUpdate.deleteRetiredEntities.searchDeleteBatchSize",
           "systemUpdate.deleteRetiredEntities.searchDeleteRequestsPerSecond",
+          "systemUpdate.deleteRetiredEntities.writers",
           "systemUpdate.domainDescription.batchSize",
           "systemUpdate.domainDescription.delayMs",
           "systemUpdate.domainDescription.enabled",

@@ -18,13 +18,14 @@ public class RecordRetiredReleaseStepTest {
 
   private static final OperationContext OP_CONTEXT =
       TestOperationContexts.systemContextNoSearchAuthorization();
-  private static final RetiredTombstone CONSTRAINT = RetiredTombstone.ofEntityType("constraint");
+  private static final RetiredTombstone CONSTRAINT =
+      RetiredTombstone.ofEntityType("constraint", false);
 
   @Test
   public void testRecordsTheVersionWithItsTombstonesOnce() {
     InMemoryRetiredCleanupHistoryStore store = new InMemoryRetiredCleanupHistoryStore();
     RecordRetiredReleaseStep step =
-        new RecordRetiredReleaseStep(store, () -> List.of(CONSTRAINT), "v1.2.3", () -> 42L);
+        new RecordRetiredReleaseStep(store, opContext -> List.of(CONSTRAINT), "v1.2.3", () -> 42L);
 
     assertEquals(step.executable().apply(context()).result(), DataHubUpgradeState.SUCCEEDED);
     assertEquals(step.executable().apply(context()).result(), DataHubUpgradeState.SUCCEEDED);
@@ -54,7 +55,7 @@ public class RecordRetiredReleaseStepTest {
           }
         };
     RecordRetiredReleaseStep step =
-        new RecordRetiredReleaseStep(failing, () -> List.of(CONSTRAINT), "v1.2.3", () -> 0L);
+        new RecordRetiredReleaseStep(failing, opContext -> List.of(CONSTRAINT), "v1.2.3", () -> 0L);
 
     assertEquals(step.executable().apply(context()).result(), DataHubUpgradeState.FAILED);
     assertTrue(step.isOptional());

@@ -70,4 +70,10 @@ public class SchemaFieldRecordLookup extends RetiredRecordLookup {
     }
     return List.of(urnSubject(FIELD, record.getEntityKey().get(0), entityType));
   }
+
+  @Nonnull
+  @Override
+  public List<CoveredField> coveredFields() {
+    return List.of(CoveredField.field("schemaFieldKey", "/parent"));
+  }
 }

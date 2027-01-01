@@ -17,6 +17,11 @@ import lombok.extern.slf4j.Slf4j;
  * can widen what a filter matches, and an empty type list there means every type. So the cleanup
  * never edits the record; an admin changes or deletes it, and the next run carries on.
  *
+ * <p>Where the record holds a search filter, it also finds, for an aspect tombstone, the filters
+ * that name a search field of the retired aspect, as {@link StoredFilterMatching} decides. These
+ * are Stop places too: the cleanup clears the field, and the filter would quietly match nothing
+ * there. A subclass says whether its place holds one with {@link #looksUpAspects()}.
+ *
  * <p>It reads every record of the kind from primary storage, soft-deleted ones included, since a
  * record can be restored later. The rows are read as stored: a normal read removes urns of entity
  * types the registry doesn't know, a retired one included, so it would hide the references this
@@ -65,7 +70,9 @@ public abstract class StoredFilterReferenceLookup<T extends RecordTemplate>
   @Nonnull
   @Override
   public RetiredReferenceFindings find(@Nonnull final RetiredTombstoneRun run) {
-    final String entityType = run.getTombstone().entityType();
+    final RetiredTombstone tombstone = run.getTombstone();
+    final StoredFilterMatching.Target target =
+        StoredFilterMatching.Target.of(tombstone, run.getOpContext().getEntityRegistry());
     final RetiredReferenceFindings.Collector collector = RetiredReferenceFindings.collector();
     long read = 0;
     try (Stream<EntityAspect> rows = aspectDao.streamAspects(entityName, aspectName)) {
@@ -78,14 +85,13 @@ public abstract class StoredFilterReferenceLookup<T extends RecordTemplate>
         final List<String> places;
         try {
           places =
-              placesNamingType(
-                  RecordUtils.toRecordTemplate(aspectClass, row.getMetadata()), entityType);
+              placesNaming(RecordUtils.toRecordTemplate(aspectClass, row.getMetadata()), target);
         } catch (RuntimeException e) {
           log.warn(
-              "Couldn't read {} {} while looking for entity type {}",
+              "Couldn't read {} {} while looking for references to {}",
               aspectName,
               row.getUrn(),
-              entityType,
+              tombstone.key(),
               e);
           collector.failed();
           continue;
@@ -99,9 +105,10 @@ public abstract class StoredFilterReferenceLookup<T extends RecordTemplate>
   }
 
   /**
-   * Each place in {@code aspect} that names {@code entityType}, as {@code <aspect>.<field>: <what
-   * names it>}. Throws if the aspect can't be read, which counts the record as failed.
+   * Each place in {@code aspect} that names {@code target}, as {@code <aspect>.<field>: <what names
+   * it>}. Throws if the aspect can't be read, which counts the record as failed.
    */
   @Nonnull
-  abstract List<String> placesNamingType(@Nonnull T aspect, @Nonnull String entityType);
+  abstract List<String> placesNaming(
+      @Nonnull T aspect, @Nonnull StoredFilterMatching.Target target);
 }

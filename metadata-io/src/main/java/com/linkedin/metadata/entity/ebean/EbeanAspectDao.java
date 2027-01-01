@@ -1216,6 +1216,9 @@ public class EbeanAspectDao implements AspectDao, AspectMigrationsDao {
       final boolean indexRange) {
     final ExpressionList<T> rows =
         UrnPrefixScan.matching(where, EbeanAspectV2.URN_COLUMN, entityType, indexRange);
+    // With the urn range, the primary key (urn, aspect, version) serves the aspect too: it is
+    // checked within the range, as an index condition on PostgreSQL. Without the range, as for
+    // the type alone, every row is filtered.
     return aspectName == null ? rows : rows.eq(EbeanAspectV2.ASPECT_COLUMN, aspectName);
   }
 

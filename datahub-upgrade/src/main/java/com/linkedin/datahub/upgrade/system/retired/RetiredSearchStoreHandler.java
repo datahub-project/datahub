@@ -3,15 +3,17 @@ package com.linkedin.datahub.upgrade.system.retired;
 import static com.linkedin.datahub.upgrade.system.retired.RetiredRecordKeys.Outcome.DELETED;
 import static com.linkedin.datahub.upgrade.system.retired.RetiredRecordKeys.Outcome.FAILED;
 import static com.linkedin.datahub.upgrade.system.retired.RetiredRecordKeys.Outcome.FOUND;
-import static com.linkedin.datahub.upgrade.system.retired.RetiredRecordKeys.SKIP_REASON;
 import static com.linkedin.datahub.upgrade.system.retired.RetiredRecordKeys.count;
 import static com.linkedin.datahub.upgrade.system.retired.RetiredRecordKeys.detail;
-import static com.linkedin.datahub.upgrade.system.retired.RetiredSearchRecordKeys.ASPECT_SKIP_REASON;
+import static com.linkedin.datahub.upgrade.system.retired.RetiredSearchRecordKeys.joinOrNone;
 
 import com.linkedin.metadata.search.elasticsearch.retired.ByQueryChange;
+import com.linkedin.metadata.search.elasticsearch.retired.ByQueryJob;
 import com.linkedin.metadata.search.elasticsearch.retired.DeleteByQueryTarget;
 import com.linkedin.metadata.search.elasticsearch.retired.ThrottledDeleteByQuery;
 import io.datahubproject.metadata.context.OperationContext;
+import java.util.Collection;
+import java.util.List;
 import java.util.Objects;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -23,13 +25,13 @@ import lombok.extern.slf4j.Slf4j;
  * Search V3 entity indices or the graph index: deletes them by delete-by-query, or updates them in
  * place by update-by-query, as its {@link ByQueryChange} says. It counts the documents first, for
  * the record only, and always runs the change, so a wrong count can't leave documents behind. It
- * fails if documents still match once the retries are used up. An aspect tombstone leaves the store
- * alone.
+ * fails if documents still match once the retries are used up. It passes over an aspect tombstone
+ * without recording anything: {@link RetiredAspectStoreHandler} removes a retired aspect's data.
  *
  * <p>Record keys, for store {@code s}: {@code count.s.found} (the count before the change, or what
  * report-only would change), {@code count.s.deleted} (documents deleted, or for an update the
  * documents updated) and {@code count.s.failed} (documents still matching after the change) in a
- * deleting run, {@code s.indices} (the indices searched) and {@code s.skipReason}.
+ * deleting run, and {@code s.indices} (the indices searched).
  */
 @Slf4j
 public class RetiredSearchStoreHandler implements RetiredTombstoneHandler {
@@ -73,44 +75,73 @@ public class RetiredSearchStoreHandler implements RetiredTombstoneHandler {
   public void handle(@Nonnull final RetiredTombstoneRun run) {
     final RetiredTombstone tombstone = run.getTombstone();
     if (tombstone.isAspect()) {
-      run.report(detail(store, SKIP_REASON), ASPECT_SKIP_REASON);
       return;
     }
+    final DeleteByQueryTarget target = targets.apply(run.getOpContext(), tombstone.entityType());
+    countAndRun(
+        run,
+        id,
+        store,
+        target.indices(),
+        List.of(new ByQueryJob(target, change)),
+        runner,
+        rolloutRecheck);
+  }
+
+  /**
+   * Records the indices searched and the documents the jobs match, then, in a deleting run, runs
+   * every job and records what they changed. The search and aspect handlers share it, so their
+   * records read the same.
+   *
+   * @param indices the indices the jobs search, as the record lists them
+   * @param rolloutRecheck throws {@link RetiredTombstoneSkippedException} if the rollout changed
+   *     since the check passed; called right before a deleting run runs the first job
+   * @throws IllegalStateException if documents still match once every job's retries are used up
+   */
+  static void countAndRun(
+      @Nonnull final RetiredTombstoneRun run,
+      @Nonnull final String id,
+      @Nonnull final String store,
+      @Nonnull final Collection<String> indices,
+      @Nonnull final List<ByQueryJob> jobs,
+      @Nonnull final ThrottledDeleteByQuery runner,
+      @Nonnull final Consumer<RetiredTombstoneRun> rolloutRecheck) {
     final OperationContext opContext = run.getOpContext();
-    final DeleteByQueryTarget target = targets.apply(opContext, tombstone.entityType());
-    run.report(
-        detail(store, "indices"),
-        target.indices().isEmpty() ? "none" : String.join(",", target.indices()));
-    final long found = runner.count(opContext, target);
+    run.report(detail(store, "indices"), joinOrNone(indices));
+    long found = 0;
+    for (ByQueryJob job : jobs) {
+      found += runner.count(opContext, job.target());
+    }
     run.report(count(store, FOUND), String.valueOf(found));
     if (run.isReportOnly()) {
       return;
     }
     // The change can't be undone, and the lookups before it can take long.
     rolloutRecheck.accept(run);
-    final ThrottledDeleteByQuery.Outcome outcome =
-        runner.run(opContext, target, change, run::renewLock);
-    run.report(count(store, DELETED), String.valueOf(outcome.changed()));
-    run.report(count(store, FAILED), String.valueOf(outcome.remaining()));
-    if (!outcome.isComplete()) {
+    long changed = 0;
+    long remaining = 0;
+    int tasks = 0;
+    for (ByQueryJob job : jobs) {
+      final ThrottledDeleteByQuery.Outcome outcome =
+          runner.run(opContext, job.target(), job.change(), run::renewLock);
+      changed += outcome.changed();
+      remaining += outcome.remaining();
+      tasks += outcome.tasks();
+    }
+    run.report(count(store, DELETED), String.valueOf(changed));
+    run.report(count(store, FAILED), String.valueOf(remaining));
+    final String tombstone = run.getTombstone().key();
+    if (remaining > 0) {
       throw new IllegalStateException(
-          outcome.remaining()
+          remaining
               + " "
               + store
               + " document(s) of "
-              + tombstone.entityType()
+              + tombstone
               + " still match after "
-              + outcome.tasks()
-              + " "
-              + change.action()
-              + " task(s)");
+              + tasks
+              + " by-query task(s)");
     }
-    log.info(
-        "{}: {} changed {} {} document(s) of {}",
-        id,
-        change.action(),
-        outcome.changed(),
-        store,
-        tombstone.entityType());
+    log.info("{}: changed {} {} document(s) of {}", id, changed, store, tombstone);
   }
 }

@@ -15,9 +15,11 @@ import static org.testng.Assert.expectThrows;
 
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.upgrade.Upgrade;
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
+import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
@@ -30,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -38,9 +41,10 @@ public class DeleteRetiredEntitiesStepTest {
   private static final OperationContext OP_CONTEXT =
       TestOperationContexts.systemContextNoSearchAuthorization();
   private static final String RUN_ID = "run-1";
-  private static final RetiredTombstone CONSTRAINT = RetiredTombstone.ofEntityType("constraint");
+  private static final RetiredTombstone CONSTRAINT =
+      RetiredTombstone.ofEntityType("constraint", false);
   private static final RetiredTombstone OLD_ASPECT =
-      RetiredTombstone.ofAspect("dataset", "oldAspect");
+      RetiredTombstone.ofAspect("dataset", "oldAspect", List.of(), List.of());
   private static final String VERSION = "v1.1.0";
 
   private EntityService<?> entityService;
@@ -93,7 +97,7 @@ public class DeleteRetiredEntitiesStepTest {
 
     UpgradeStepResult result =
         step(
-                () -> List.of(CONSTRAINT),
+                opContext -> List.of(CONSTRAINT),
                 List.of(),
                 List.of(handler("delete", run -> seenReportOnly.add(run.isReportOnly()))),
                 false)
@@ -113,7 +117,12 @@ public class DeleteRetiredEntitiesStepTest {
   public void testDeletesInTheCombinedJobWhenTheDeploymentAllowsIt() {
     when(upgrade.id()).thenReturn("SystemUpdate");
     UpgradeStepResult result =
-        step(() -> List.of(CONSTRAINT), List.of(), List.of(recordingHandler("delete")), false, true)
+        step(
+                opContext -> List.of(CONSTRAINT),
+                List.of(),
+                List.of(recordingHandler("delete")),
+                false,
+                true)
             .executable()
             .apply(context);
 
@@ -124,7 +133,7 @@ public class DeleteRetiredEntitiesStepTest {
   @Test
   public void testDoesNotTakeTheLockWhenNothingIsRetired() {
     UpgradeStepResult result =
-        step(List::of, List.of(), List.of(recordingHandler("delete")), false)
+        step(opContext -> List.of(), List.of(), List.of(recordingHandler("delete")), false)
             .executable()
             .apply(context);
 
@@ -138,7 +147,11 @@ public class DeleteRetiredEntitiesStepTest {
     when(lock.tryAcquire(any(), eq(RUN_ID))).thenReturn(false);
 
     UpgradeStepResult result =
-        step(() -> List.of(CONSTRAINT), List.of(), List.of(recordingHandler("delete")), false)
+        step(
+                opContext -> List.of(CONSTRAINT),
+                List.of(),
+                List.of(recordingHandler("delete")),
+                false)
             .executable()
             .apply(context);
 
@@ -151,7 +164,7 @@ public class DeleteRetiredEntitiesStepTest {
   public void testRunsEveryHandlerInOrderAndRecordsEachTombstone() {
     UpgradeStepResult result =
         step(
-                () -> List.of(CONSTRAINT, OLD_ASPECT),
+                opContext -> List.of(CONSTRAINT, OLD_ASPECT),
                 List.of(),
                 List.of(recordingHandler("rows"), recordingHandler("indices")),
                 false)
@@ -176,6 +189,25 @@ public class DeleteRetiredEntitiesStepTest {
   }
 
   @Test
+  public void testRecordsTheRegistryFilesThatRetireTheTombstone() {
+    RetiredTombstone retiredTwice = CONSTRAINT.withOrigins(List.of("core", "plugin acme 1.2.0"));
+
+    step(
+            opContext -> List.of(retiredTwice, OLD_ASPECT),
+            List.of(),
+            List.of(recordingHandler("rows")),
+            false)
+        .executable()
+        .apply(context);
+
+    assertEquals(
+        record(retiredTwice, false).getResult().get(DeleteRetiredEntitiesStep.ORIGINS_KEY),
+        "core, plugin acme 1.2.0");
+    assertFalse(
+        record(OLD_ASPECT, false).getResult().containsKey(DeleteRetiredEntitiesStep.ORIGINS_KEY));
+  }
+
+  @Test
   public void testReportOnlyIsPassedToHandlersAndRecorded() {
     List<Boolean> seenReportOnly = new ArrayList<>();
     RetiredTombstoneHandler handler =
@@ -186,7 +218,9 @@ public class DeleteRetiredEntitiesStepTest {
               run.report("rows", "12");
             });
 
-    step(() -> List.of(CONSTRAINT), List.of(), List.of(handler), true).executable().apply(context);
+    step(opContext -> List.of(CONSTRAINT), List.of(), List.of(handler), true)
+        .executable()
+        .apply(context);
 
     assertEquals(seenReportOnly, List.of(true));
     assertFalse(records.containsKey(DeleteRetiredEntitiesStep.recordUrn(CONSTRAINT, false)));
@@ -212,7 +246,7 @@ public class DeleteRetiredEntitiesStepTest {
         };
 
     step(
-            () -> List.of(CONSTRAINT, OLD_ASPECT),
+            opContext -> List.of(CONSTRAINT, OLD_ASPECT),
             List.of(skipConstraint),
             List.of(recordingHandler("delete")),
             false)
@@ -241,6 +275,11 @@ public class DeleteRetiredEntitiesStepTest {
           }
 
           @Override
+          public List<CoveredField> coveredFields() {
+            return List.of();
+          }
+
+          @Override
           public String place() {
             return "saved views";
           }
@@ -251,6 +290,11 @@ public class DeleteRetiredEntitiesStepTest {
           }
 
           @Override
+          public boolean looksUpAspects() {
+            return false;
+          }
+
+          @Override
           public RetiredReferenceFindings find(RetiredTombstoneRun run) {
             RetiredReferenceFindings.Collector collector = RetiredReferenceFindings.collector();
             collector.found("urn:li:dataHubView:a", "dataHubViewInfo.definition.entityTypes");
@@ -258,10 +302,10 @@ public class DeleteRetiredEntitiesStepTest {
           }
         };
     List<RetiredTombstoneCheck> checks =
-        List.of(new RetiredReferenceLookupsCheck("referenceLookups", List.of(views)));
+        List.of(new RetiredReferenceLookupsCheck("referenceLookups", List.of(views), Set.of()));
 
     UpgradeStepResult result =
-        step(() -> List.of(CONSTRAINT), checks, List.of(recordingHandler("rows")), false)
+        step(opContext -> List.of(CONSTRAINT), checks, List.of(recordingHandler("rows")), false)
             .executable()
             .apply(context);
 
@@ -276,7 +320,7 @@ public class DeleteRetiredEntitiesStepTest {
     assertEquals(skipped.getResult().get("views.sample.0"), "urn:li:dataHubView:a");
 
     // Report-only records the same findings and lets the handlers count what they would delete.
-    step(() -> List.of(CONSTRAINT), checks, List.of(recordingHandler("rows")), true)
+    step(opContext -> List.of(CONSTRAINT), checks, List.of(recordingHandler("rows")), true)
         .executable()
         .apply(context);
 
@@ -303,7 +347,7 @@ public class DeleteRetiredEntitiesStepTest {
 
     UpgradeStepResult result =
         step(
-                () -> List.of(CONSTRAINT),
+                opContext -> List.of(CONSTRAINT),
                 List.of(failing),
                 List.of(recordingHandler("delete")),
                 false)
@@ -336,7 +380,7 @@ public class DeleteRetiredEntitiesStepTest {
 
     UpgradeStepResult result =
         step(
-                () -> List.of(CONSTRAINT, OLD_ASPECT),
+                opContext -> List.of(CONSTRAINT, OLD_ASPECT),
                 List.of(),
                 List.of(rows, recordingHandler("indices")),
                 false)
@@ -370,7 +414,7 @@ public class DeleteRetiredEntitiesStepTest {
 
     UpgradeStepResult result =
         step(
-                () -> List.of(CONSTRAINT, OLD_ASPECT),
+                opContext -> List.of(CONSTRAINT, OLD_ASPECT),
                 List.of(),
                 List.of(recordingHandler("rows"), indices, recordingHandler("after")),
                 false)
@@ -401,7 +445,7 @@ public class DeleteRetiredEntitiesStepTest {
 
     UpgradeStepResult result =
         step(
-                () -> List.of(CONSTRAINT, OLD_ASPECT),
+                opContext -> List.of(CONSTRAINT, OLD_ASPECT),
                 List.of(),
                 List.of(recordingHandler("delete")),
                 false)
@@ -429,7 +473,7 @@ public class DeleteRetiredEntitiesStepTest {
 
     UpgradeStepResult result =
         step(
-                () -> List.of(CONSTRAINT, OLD_ASPECT),
+                opContext -> List.of(CONSTRAINT, OLD_ASPECT),
                 List.of(),
                 List.of(longDelete, recordingHandler("indices")),
                 false)
@@ -460,7 +504,7 @@ public class DeleteRetiredEntitiesStepTest {
         };
 
     step(
-            () -> List.of(CONSTRAINT, OLD_ASPECT),
+            opContext -> List.of(CONSTRAINT, OLD_ASPECT),
             List.of(longLookup),
             List.of(recordingHandler("delete")),
             false)
@@ -477,7 +521,11 @@ public class DeleteRetiredEntitiesStepTest {
     when(lock.renew(any(), eq(RUN_ID))).thenThrow(new IllegalStateException("lock read failed"));
 
     UpgradeStepResult result =
-        step(() -> List.of(CONSTRAINT), List.of(), List.of(recordingHandler("delete")), false)
+        step(
+                opContext -> List.of(CONSTRAINT),
+                List.of(),
+                List.of(recordingHandler("delete")),
+                false)
             .executable()
             .apply(context);
 
@@ -501,7 +549,7 @@ public class DeleteRetiredEntitiesStepTest {
             });
 
     UpgradeStepResult result =
-        step(() -> List.of(CONSTRAINT, OLD_ASPECT), List.of(), List.of(longDelete), false)
+        step(opContext -> List.of(CONSTRAINT, OLD_ASPECT), List.of(), List.of(longDelete), false)
             .executable()
             .apply(context);
 
@@ -519,7 +567,11 @@ public class DeleteRetiredEntitiesStepTest {
     expectThrows(
         IllegalStateException.class,
         () ->
-            step(() -> List.of(CONSTRAINT), List.of(), List.of(recordingHandler("delete")), false)
+            step(
+                    opContext -> List.of(CONSTRAINT),
+                    List.of(),
+                    List.of(recordingHandler("delete")),
+                    false)
                 .executable()
                 .apply(context));
 
@@ -538,7 +590,7 @@ public class DeleteRetiredEntitiesStepTest {
 
     UpgradeStepResult result =
         step(
-                () -> List.of(CONSTRAINT, OLD_ASPECT),
+                opContext -> List.of(CONSTRAINT, OLD_ASPECT),
                 List.of(),
                 List.of(recordingHandler("delete")),
                 false)
@@ -561,7 +613,7 @@ public class DeleteRetiredEntitiesStepTest {
             });
 
     UpgradeStepResult result =
-        step(() -> List.of(CONSTRAINT), List.of(), List.of(careless), false)
+        step(opContext -> List.of(CONSTRAINT), List.of(), List.of(careless), false)
             .executable()
             .apply(context);
 
@@ -573,7 +625,7 @@ public class DeleteRetiredEntitiesStepTest {
 
   @Test
   public void testNeverFailsTheUpgrade() {
-    assertTrue(step(List::of, List.of(), List.of(), false).isOptional());
+    assertTrue(step(opContext -> List.of(), List.of(), List.of(), false).isOptional());
   }
 
   @Test
@@ -585,7 +637,7 @@ public class DeleteRetiredEntitiesStepTest {
         DeleteRetiredEntitiesStep.recordUrn(CONSTRAINT, true).toString(),
         "urn:li:dataHubUpgrade:delete-retired-entities-report-only-tombstone-constraint");
     assertEquals(
-        DeleteRetiredEntitiesStep.recordUrn(RetiredTombstone.ofEntityType("lock"), false)
+        DeleteRetiredEntitiesStep.recordUrn(RetiredTombstone.ofEntityType("lock", false), false)
             .toString(),
         "urn:li:dataHubUpgrade:delete-retired-entities-tombstone-lock");
   }
@@ -596,7 +648,7 @@ public class DeleteRetiredEntitiesStepTest {
         handler("sneaky", run -> run.report(DeleteRetiredEntitiesStep.STATUS_KEY, "DONE"));
 
     UpgradeStepResult result =
-        step(() -> List.of(CONSTRAINT), List.of(), List.of(sneaky), false)
+        step(opContext -> List.of(CONSTRAINT), List.of(), List.of(sneaky), false)
             .executable()
             .apply(context);
 
@@ -625,6 +677,196 @@ public class DeleteRetiredEntitiesStepTest {
     assertEquals(
         DeleteRetiredEntitiesStep.describe(new IllegalStateException(keep + "\uD83D\uDE00tail")),
         "IllegalStateException: " + keep + "...");
+  }
+
+  @Test
+  public void testReferencesLeftKeepTheTombstoneInProgress() {
+    previousRecord(
+        CONSTRAINT,
+        Map.of(
+            DeleteRetiredEntitiesStep.STATUS_KEY,
+            "REFERENCES_LEFT",
+            "relationships.pending.0",
+            "urn:li:dataset:a ownership",
+            "relationships.pending.1",
+            "urn:li:dataset:b ownership"));
+    List<List<String>> seen = new ArrayList<>();
+    RetiredTombstoneHandler removeReferences =
+        handler(
+            "removeReferences",
+            run -> {
+              seen.add(run.previousPending("relationships"));
+              run.setPending("relationships", List.of("urn:li:dataset:b ownership"));
+            });
+
+    UpgradeStepResult result =
+        step(opContext -> List.of(CONSTRAINT), List.of(), List.of(removeReferences), false)
+            .executable()
+            .apply(context);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    assertEquals(
+        seen, List.of(List.of("urn:li:dataset:a ownership", "urn:li:dataset:b ownership")));
+    DataHubUpgradeResult constraint = record(CONSTRAINT, false);
+    assertEquals(constraint.getState(), DataHubUpgradeState.IN_PROGRESS);
+    assertEquals(
+        constraint.getResult().get(DeleteRetiredEntitiesStep.STATUS_KEY),
+        DeleteRetiredEntitiesStep.STATUS_REFERENCES_LEFT);
+    assertEquals(
+        constraint.getResult().get(DeleteRetiredEntitiesStep.CLEANUP_STATUS_KEY), "DELETED");
+    assertEquals(
+        constraint.getResult().get("relationships.pending.0"), "urn:li:dataset:b ownership");
+    assertFalse(constraint.getResult().containsKey("relationships.pending.1"));
+  }
+
+  @Test
+  public void testPendingReferrersThatCannotBeSavedStopTheTombstoneBeforeAnyDelete() {
+    when(entityService.ingestProposal(
+            any(OperationContext.class),
+            any(MetadataChangeProposal.class),
+            any(AuditStamp.class),
+            anyBoolean()))
+        .thenThrow(new IllegalStateException("DB is down"));
+    RetiredTombstoneHandler removeReferences =
+        removingHandler(
+            run -> run.setPending("relationships", List.of("urn:li:dataset:a ownership")));
+
+    UpgradeStepResult result =
+        step(
+                opContext -> List.of(CONSTRAINT),
+                List.of(),
+                List.of(removeReferences, recordingHandler("deleteEdges")),
+                false)
+            .executable()
+            .apply(context);
+
+    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    assertTrue(calls.isEmpty(), calls.toString());
+  }
+
+  @Test
+  public void testAFailedEarlySaveWithNothingPendingStillDeletes() {
+    when(entityService.ingestProposal(
+            any(OperationContext.class),
+            any(MetadataChangeProposal.class),
+            any(AuditStamp.class),
+            anyBoolean()))
+        .thenThrow(new IllegalStateException("DB is down"));
+    RetiredTombstoneHandler removeReferences =
+        removingHandler(run -> run.setPending("relationships", List.of()));
+
+    step(
+            opContext -> List.of(CONSTRAINT),
+            List.of(),
+            List.of(removeReferences, recordingHandler("deleteEdges")),
+            false)
+        .executable()
+        .apply(context);
+
+    assertEquals(calls, List.of("deleteEdges:constraint"));
+  }
+
+  @Test
+  public void testARunThatStopsWhileDeletingKeepsThePendingReferrersForTheNextRun() {
+    RetiredTombstoneHandler removeReferences =
+        removingHandler(
+            run -> run.setPending("relationships", List.of("urn:li:dataset:a ownership")));
+    // Stands in for the pod dying: the step stops at once and saves no final record.
+    RetiredTombstoneHandler deleteEdges =
+        handler(
+            "deleteEdges",
+            run -> {
+              throw new RetiredEntitiesLockLostException(run.getTombstone(), null);
+            });
+
+    UpgradeStepResult result =
+        step(
+                opContext -> List.of(CONSTRAINT),
+                List.of(),
+                List.of(removeReferences, deleteEdges),
+                false)
+            .executable()
+            .apply(context);
+
+    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    DataHubUpgradeResult constraint = record(CONSTRAINT, false);
+    assertEquals(constraint.getState(), DataHubUpgradeState.IN_PROGRESS);
+    assertEquals(
+        constraint.getResult().get(DeleteRetiredEntitiesStep.STATUS_KEY),
+        DeleteRetiredEntitiesStep.STATUS_DELETING);
+    assertEquals(
+        constraint.getResult().get("relationships.pending.0"), "urn:li:dataset:a ownership");
+    assertEquals(
+        record(CONSTRAINT, true).getResult().get("relationships.pending.0"),
+        "urn:li:dataset:a ownership");
+  }
+
+  @Test
+  public void testATombstoneWithNoReferenceLeftIsDone() {
+    previousRecord(CONSTRAINT, Map.of("relationships.pending.0", "urn:li:dataset:a ownership"));
+    RetiredTombstoneHandler removeReferences =
+        handler("removeReferences", run -> run.setPending("relationships", List.of()));
+
+    step(opContext -> List.of(CONSTRAINT), List.of(), List.of(removeReferences), false)
+        .executable()
+        .apply(context);
+
+    DataHubUpgradeResult constraint = record(CONSTRAINT, false);
+    assertEquals(constraint.getState(), DataHubUpgradeState.SUCCEEDED);
+    assertEquals(constraint.getResult().get(DeleteRetiredEntitiesStep.STATUS_KEY), "DONE");
+    assertFalse(constraint.getResult().containsKey("relationships.pending.0"));
+  }
+
+  @Test
+  public void testAReportOnlyRunReadsThePendingReferrersButIsOnlyReported() {
+    previousRecord(CONSTRAINT, Map.of("relationships.pending.0", "urn:li:dataset:a ownership"));
+    List<List<String>> seen = new ArrayList<>();
+    RetiredTombstoneHandler count =
+        handler("count", run -> seen.add(run.previousPending("relationships")));
+
+    step(opContext -> List.of(CONSTRAINT), List.of(), List.of(count), true)
+        .executable()
+        .apply(context);
+
+    assertEquals(seen, List.of(List.of("urn:li:dataset:a ownership")));
+    DataHubUpgradeResult constraint = record(CONSTRAINT, true);
+    assertEquals(constraint.getResult().get(DeleteRetiredEntitiesStep.STATUS_KEY), "REPORTED");
+    assertFalse(constraint.getResult().containsKey("relationships.pending.0"));
+  }
+
+  @Test
+  public void testARecordThatCannotBeReadFailsItsTombstoneWithoutReplacingIt() {
+    when(entityService.getLatestAspect(
+            any(),
+            eq(DeleteRetiredEntitiesStep.recordUrn(CONSTRAINT, false)),
+            eq(Constants.DATA_HUB_UPGRADE_RESULT_ASPECT_NAME)))
+        .thenThrow(new IllegalStateException("DB is down"));
+
+    UpgradeStepResult result =
+        step(
+                opContext -> List.of(CONSTRAINT, OLD_ASPECT),
+                List.of(),
+                List.of(recordingHandler("delete")),
+                false)
+            .executable()
+            .apply(context);
+
+    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    assertEquals(calls, List.of("delete:dataset.oldAspect"));
+    assertFalse(records.containsKey(DeleteRetiredEntitiesStep.recordUrn(CONSTRAINT, false)));
+    assertEquals(record(OLD_ASPECT, false).getState(), DataHubUpgradeState.SUCCEEDED);
+  }
+
+  private void previousRecord(RetiredTombstone tombstone, Map<String, String> result) {
+    when(entityService.getLatestAspect(
+            any(),
+            eq(DeleteRetiredEntitiesStep.recordUrn(tombstone, false)),
+            eq(Constants.DATA_HUB_UPGRADE_RESULT_ASPECT_NAME)))
+        .thenReturn(
+            new DataHubUpgradeResult()
+                .setState(DataHubUpgradeState.IN_PROGRESS)
+                .setTimestampMs(1L)
+                .setResult(new StringMap(result)));
   }
 
   private DeleteRetiredEntitiesStep step(
@@ -667,6 +909,21 @@ public class DeleteRetiredEntitiesStepTest {
 
   private RetiredTombstoneHandler recordingHandler(String id) {
     return handler(id, run -> calls.add(id + ":" + run.getTombstone().key()));
+  }
+
+  private static RetiredTombstoneHandler removingHandler(
+      java.util.function.Consumer<RetiredTombstoneRun> body) {
+    return new RetiredReferenceRemovingHandler() {
+      @Override
+      public String id() {
+        return "removeReferences";
+      }
+
+      @Override
+      public void handle(RetiredTombstoneRun run) {
+        body.accept(run);
+      }
+    };
   }
 
   private static RetiredTombstoneHandler handler(

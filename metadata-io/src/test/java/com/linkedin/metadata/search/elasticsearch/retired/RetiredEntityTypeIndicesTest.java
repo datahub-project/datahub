@@ -140,6 +140,26 @@ public class RetiredEntityTypeIndicesTest {
   }
 
   @Test
+  public void testFindsAnAspectsTimeseriesIndexBehindItsAliasAndItsCopies() throws IOException {
+    indices("acme_foo_foostatsaspect_v1", "acme_foo_foostatsaspect_v1_1712345678900");
+    indices(
+        "acme_foo_foostatsaspect_v1*",
+        "acme_foo_foostatsaspect_v1_1712345678900",
+        "acme_foo_foostatsaspect_v1_1712345678901",
+        "acme_foo_foostatsaspect_v1_old");
+
+    RetiredEntityTypeIndices.Found found =
+        new RetiredEntityTypeIndices().findTimeseries(opContext, "foo", "fooStats");
+
+    assertEquals(
+        found.indices(),
+        List.of(
+            new OwnIndex(TIMESERIES, "acme_foo_foostatsaspect_v1_1712345678900"),
+            new OwnIndex(TIMESERIES, "acme_foo_foostatsaspect_v1_1712345678901")));
+    assertEquals(found.ignored(), List.of("acme_foo_foostatsaspect_v1_old"));
+  }
+
+  @Test
   public void testFindsNothingWhenNoIndexMatches() throws IOException {
     when(client.getIndex(any(), any(GetIndexRequest.class), any()))
         .thenThrow(

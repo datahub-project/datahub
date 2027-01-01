@@ -2,12 +2,15 @@ package com.linkedin.metadata.graph.neo4j;
 
 import static io.datahubproject.test.search.SearchTestUtils.TEST_GRAPH_SERVICE_CONFIG;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.expectThrows;
 
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.graph.neo4j.Neo4jGraphService.LabelCounts;
+import com.linkedin.metadata.graph.neo4j.Neo4jGraphService.LabelRelationship;
+import com.linkedin.metadata.graph.neo4j.Neo4jGraphService.PairCount;
 import com.linkedin.metadata.models.registry.LineageRegistry;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
@@ -119,9 +122,10 @@ public class Neo4jGraphServiceLabelDeleteTest {
   }
 
   @Test
-  public void testFindsTheRelationshipsIntoTheLabelsFromOtherNodes() {
+  public void testCountsAndPagesTheRelationshipsIntoTheLabelsFromOtherNodes() {
     addEdge(DATASET_B, oldThing(1), "DownstreamOf");
     addEdge(DATASET_A, oldThing(2), "OwnedBy");
+    addEdge(DATASET_A, oldThing(1), "OwnedBy");
     // Edges out of the type and between two of its nodes are its own data.
     addEdge(oldThing(1), DATASET_A, "Produces");
     addEdge(oldThing(1), oldThing(2), "IsRelatedTo");
@@ -131,25 +135,31 @@ public class Neo4jGraphServiceLabelDeleteTest {
             + " CREATE (i:incident {urn: 'urn:li:incident:1'})-[:IncidentOn]->(o),"
             + " (i)-[:Mentions]->(o)");
     cypher("CREATE (:corpuser {urn: 'urn:li:corpuser:c'})-[:OwnedBy]->(:OldThing {urn: 'x'})");
+    List<String> labels = service.findLabelsIgnoringCase("oldThing");
+    Map<String, Set<String>> excluded = Map.of("incident", Set.of("IncidentOn"));
 
-    Neo4jGraphService.LabelRelationships found =
-        service.findRelationshipsOfLabels(
-            service.findLabelsIgnoringCase("oldThing"),
-            Map.of("incident", Set.of("IncidentOn")),
-            3);
-
-    assertEquals(found.incoming(), 4);
-    assertEquals(found.outgoing(), 2);
     assertEquals(
-        found.incomingSamples(),
+        service.countIncomingByLabelAndType(labels, excluded),
         List.of(
-            new Neo4jGraphService.LabelRelationship("urn:li:corpuser:c", "corpuser", "OwnedBy"),
-            new Neo4jGraphService.LabelRelationship(DATASET_A.toString(), "dataset", "OwnedBy"),
-            new Neo4jGraphService.LabelRelationship(
-                DATASET_B.toString(), "dataset", "DownstreamOf")));
+            new PairCount("corpuser", "OwnedBy", 1),
+            new PairCount("dataset", "DownstreamOf", 1),
+            new PairCount("dataset", "OwnedBy", 2),
+            new PairCount("incident", "Mentions", 1)));
+    assertEquals(service.countOutgoing(labels), 2);
+
+    Map<String, Set<String>> owned = Map.of("dataset", Set.of("OwnedBy"));
+    List<LabelRelationship> first = service.findIncoming(labels, excluded, owned, true, null, 1);
+    assertEquals(destinations(first), List.of(DATASET_A + " dataset OwnedBy " + oldThing(1)));
     assertEquals(
-        service.findRelationshipsOfLabels(List.of(), Map.of(), 3),
-        new Neo4jGraphService.LabelRelationships(0, 0, List.of()));
+        destinations(service.findIncoming(labels, excluded, owned, true, first.get(0), 10)),
+        List.of(DATASET_A + " dataset OwnedBy " + oldThing(2)));
+    assertEquals(
+        service.findIncoming(labels, excluded, owned, false, null, 10).stream()
+            .map(LabelRelationship::sourceUrn)
+            .toList(),
+        List.of("urn:li:corpuser:c", DATASET_B.toString(), "urn:li:incident:1"));
+    assertEquals(service.countIncomingByLabelAndType(List.of(), excluded), List.of());
+    assertEquals(service.findIncoming(labels, excluded, Map.of(), true, null, 10), List.of());
   }
 
   @Test
@@ -183,6 +193,54 @@ public class Neo4jGraphServiceLabelDeleteTest {
     assertEquals(count("MATCH (n) RETURN count(n)"), 2);
   }
 
+  /** Two nodes whose labels differ in case can share a urn; paging loses neither relationship. */
+  @Test
+  public void testPagesRelationshipsThatTieOnEveryUrn() {
+    cypher(
+        "CREATE (d:dataset {urn: 'urn:li:dataset:d'}),"
+            + " (d)-[:OwnedBy]->(:oldThing {urn: 'urn:li:oldThing:1'}),"
+            + " (d)-[:OwnedBy]->(:OldThing {urn: 'urn:li:oldThing:1'})");
+    List<String> labels = service.findLabelsIgnoringCase("oldThing");
+    Map<String, Set<String>> owned = Map.of("dataset", Set.of("OwnedBy"));
+
+    List<LabelRelationship> first = service.findIncoming(labels, Map.of(), owned, true, null, 1);
+    List<LabelRelationship> second =
+        service.findIncoming(labels, Map.of(), owned, true, first.get(0), 1);
+
+    assertEquals(first.size(), 1);
+    assertEquals(second.size(), 1);
+    assertNotEquals(second.get(0).id(), first.get(0).id());
+    assertEquals(service.findIncoming(labels, Map.of(), owned, true, second.get(0), 1), List.of());
+  }
+
+  @Test
+  public void testCountsAndFindsTheRelationshipsIntoUrnsThatNestTheType() {
+    cypher(
+        "CREATE (d:dataset {urn: 'urn:li:dataset:d'}),"
+            + " (f:schemaField {urn: 'urn:li:schemaField:(urn:li:OLDTHING:1,col)'}),"
+            + " (d)-[:DownstreamOf]->(f),"
+            // The type's own schema fields and nodes: their edges are its data.
+            + " (:schemaField {urn: 'urn:li:schemaField:(urn:li:oldThing:1,other)'})"
+            + "-[:DownstreamOf]->(f),"
+            + " (:oldThing {urn: 'urn:li:oldThing:2'})-[:DownstreamOf]->(f),"
+            // Decided by a record lookup.
+            + " (:incident {urn: 'urn:li:incident:1'})-[:IncidentOn]->(f),"
+            // Into another type's schema field.
+            + " (d)-[:DownstreamOf]->(:schemaField {urn: 'urn:li:schemaField:(urn:li:dataset:x,c)'})");
+    Neo4jGraphService.UrnPrefixMatch match =
+        new Neo4jGraphService.UrnPrefixMatch(
+            List.of("urn:li:schemaField:(urn:li:oldThing:"),
+            service.findLabelsIgnoringCase("oldThing"),
+            "urn:li:schemaField:(urn:li:oldThing:",
+            Map.of("incident", Set.of("IncidentOn")));
+
+    assertEquals(service.countIncomingByUrnPrefix(match), 1);
+    assertEquals(
+        destinations(service.findIncomingByUrnPrefix(match, 10)),
+        List.of(
+            "urn:li:dataset:d dataset DownstreamOf urn:li:schemaField:(urn:li:OLDTHING:1,col)"));
+  }
+
   @Test
   public void testStopsWhenTheCallbackThrows() {
     for (int i = 1; i <= 3; i++) {
@@ -200,6 +258,12 @@ public class Neo4jGraphServiceLabelDeleteTest {
                 }));
 
     assertEquals(count("MATCH (n:oldThing) RETURN count(n)"), 2);
+  }
+
+  private static List<String> destinations(List<LabelRelationship> relationships) {
+    return relationships.stream()
+        .map(r -> r.sourceUrn() + " " + r.sourceLabel() + " " + r.type() + " " + r.destinationUrn())
+        .toList();
   }
 
   private Neo4jGraphService newService() {

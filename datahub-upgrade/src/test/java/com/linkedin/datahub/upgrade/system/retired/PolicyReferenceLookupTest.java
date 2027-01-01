@@ -21,7 +21,9 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.DataProvider;
@@ -31,7 +33,8 @@ public class PolicyReferenceLookupTest {
 
   private static final OperationContext OP_CONTEXT =
       TestOperationContexts.systemContextNoSearchAuthorization();
-  private static final RetiredTombstone OLD_THING = RetiredTombstone.ofEntityType("oldThing");
+  private static final RetiredTombstone OLD_THING =
+      RetiredTombstone.ofEntityType("oldThing", false);
   private static final String POLICY = "urn:li:dataHubPolicy:p1";
 
   private AspectDao aspectDao;
@@ -210,6 +213,7 @@ public class PolicyReferenceLookupTest {
                 "run-1",
                 OLD_THING,
                 false,
+                Map.of(),
                 () -> {
                   renewals.incrementAndGet();
                   return true;
@@ -229,7 +233,7 @@ public class PolicyReferenceLookupTest {
                     .setFilter(
                         filter(criterion("TYPE", PolicyMatchCondition.EQUALS, "oldThing"))))));
     RetiredReferenceLookupsCheck check =
-        new RetiredReferenceLookupsCheck("policies", List.of(lookup()));
+        new RetiredReferenceLookupsCheck("policies", List.of(lookup()), Set.of());
     RetiredTombstoneRun real = run(false);
     RetiredTombstoneRun reportOnly = run(true);
 
@@ -256,7 +260,8 @@ public class PolicyReferenceLookupTest {
   }
 
   private static RetiredTombstoneRun run(boolean reportOnly) {
-    return new RetiredTombstoneRun(OP_CONTEXT, "run-1", OLD_THING, reportOnly, () -> true);
+    return new RetiredTombstoneRun(
+        OP_CONTEXT, "run-1", OLD_THING, reportOnly, Map.of(), () -> true);
   }
 
   private static EntityAspect row(String urn, DataHubPolicyInfo policy) {

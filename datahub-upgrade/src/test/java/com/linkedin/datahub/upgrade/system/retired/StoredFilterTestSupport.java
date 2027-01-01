@@ -16,18 +16,19 @@ import com.linkedin.metadata.query.filter.Filter;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.List;
+import java.util.Map;
 
 /** Rows, filters and runs for the stored-filter lookup tests. */
 final class StoredFilterTestSupport {
 
   static final OperationContext OP_CONTEXT =
       TestOperationContexts.systemContextNoSearchAuthorization();
-  static final RetiredTombstone OLD_THING = RetiredTombstone.ofEntityType("oldThing");
+  static final RetiredTombstone OLD_THING = RetiredTombstone.ofEntityType("oldThing", false);
 
   private StoredFilterTestSupport() {}
 
   static RetiredTombstoneRun run() {
-    return new RetiredTombstoneRun(OP_CONTEXT, "run-1", OLD_THING, false, () -> true);
+    return new RetiredTombstoneRun(OP_CONTEXT, "run-1", OLD_THING, false, Map.of(), () -> true);
   }
 
   /** Makes {@code aspectDao} return {@code rows} for every read of the aspect. */

@@ -9,8 +9,9 @@ import javax.annotation.Nullable;
 
 /**
  * A table that holds a retired entity type's rows by urn, read and deleted by the urn prefix {@code
- * urn:li:<entityType>:} without the entity registry. {@link DeleteRetiredRowsHandler} deletes from
- * it in batches.
+ * urn:li:<entityType>:} without the entity registry; for an aspect tombstone, only that aspect's
+ * rows, if the table keeps rows per aspect. {@link DeleteRetiredRowsHandler} deletes from it in
+ * batches.
  */
 public interface RetiredUrnRows {
 
@@ -22,29 +23,34 @@ public interface RetiredUrnRows {
   String store();
 
   /**
-   * Why the store holds nothing to delete in the operation's catalog, such as a table that doesn't
-   * exist; empty when it may hold rows.
+   * Why the store leaves the tombstone alone, such as a table that doesn't exist in the operation's
+   * catalog; empty when it may hold rows to delete. When there is a reason, nothing else is called.
    */
   @Nonnull
-  Optional<String> missingReason(@Nonnull OperationContext opContext);
+  Optional<String> skipReason(
+      @Nonnull OperationContext opContext, @Nonnull RetiredTombstone tombstone);
 
   /**
-   * The type's rows, before anything is deleted; empty when counting would read the whole table.
+   * The tombstone's rows, every version, before anything is deleted; empty when counting would read
+   * the whole table.
    */
   @Nonnull
-  OptionalLong count(@Nonnull OperationContext opContext, @Nonnull String entityType);
+  OptionalLong count(@Nonnull OperationContext opContext, @Nonnull RetiredTombstone tombstone);
 
   /**
-   * Up to {@code limit} of the type's urns after {@code afterUrn} ({@code null} for the first
-   * page). An empty page means none is left.
+   * Up to {@code limit} urns with rows of the tombstone after {@code afterUrn} ({@code null} for
+   * the first page). An empty page means none is left.
    */
   @Nonnull
   List<String> listUrns(
       @Nonnull OperationContext opContext,
-      @Nonnull String entityType,
+      @Nonnull RetiredTombstone tombstone,
       @Nullable String afterUrn,
       int limit);
 
-  /** Deletes every row of {@code urns}, returning how many. */
-  int delete(@Nonnull OperationContext opContext, @Nonnull List<String> urns);
+  /** Deletes the tombstone's rows of {@code urns}, every version, returning how many. */
+  int delete(
+      @Nonnull OperationContext opContext,
+      @Nonnull RetiredTombstone tombstone,
+      @Nonnull List<String> urns);
 }

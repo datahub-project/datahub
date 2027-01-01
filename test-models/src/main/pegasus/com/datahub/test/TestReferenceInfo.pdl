@@ -1,0 +1,39 @@
+namespace com.datahub.test
+
+import com.linkedin.common.Urn
+import com.linkedin.common.CustomProperties
+
+/**
+ * An aspect with search fields and relationships that tests can add to the core entity registry:
+ * none of its search fields has a Search V3 label, so none clashes with a core field. It shares
+ * customProperties with the core aspects that declare it.
+ */
+@Aspect = {
+  "name": "testReferenceInfo"
+}
+record TestReferenceInfo includes CustomProperties {
+
+  @Searchable = {
+    "fieldName": "testReferenceText",
+    "fieldType": "TEXT"
+  }
+  text: optional string
+
+  @Relationship = {
+    "name": "testReferenceTo",
+    "entityTypes": [ "dataset", "corpuser" ]
+  }
+  @Searchable = {
+    "fieldName": "testReferenceTarget",
+    "fieldType": "URN"
+  }
+  target: optional Urn
+
+  @Relationship = {
+    "/*": {
+      "name": "testReferenceToMany",
+      "entityTypes": [ "testRefEntity" ]
+    }
+  }
+  targets: optional array[Urn]
+}

@@ -86,11 +86,31 @@ public class EbeanAspectDaoStoredRowsTest {
   }
 
   @Test
-  public void testDeletesOnlyTheNamedAspect() {
-    assertEquals(dao.deleteStoredRows(opContext, List.of("urn:li:foo:1"), "status"), 2);
+  public void testDeletesEveryVersionOfTheNamedAspectOfTheTypeOnly() {
+    for (int version = 0; version < 3; version++) {
+      insert("urn:li:foo:2", "status", version);
+    }
+    // The same aspect on a type whose name starts with the retired one, on a urn that only
+    // contains it, and on another type.
+    insert("urn:li:foobar:1", "status", 0);
+    insert("urn:li:dataset:(urn:li:foo:1,x)", "status", 0);
+    insert("urn:li:bar:1", "status", 0);
+    assertEquals(dao.countStoredRows(opContext, "foo", "status"), OptionalLong.of(5));
 
+    int deleted = 0;
+    for (List<String> page = dao.listStoredUrns(opContext, "foo", "status", null, 1);
+        !page.isEmpty();
+        page = dao.listStoredUrns(opContext, "foo", "status", page.get(page.size() - 1), 1)) {
+      deleted += dao.deleteStoredRows(opContext, page, "status");
+    }
+
+    assertEquals(deleted, 5);
+    assertEquals(dao.countStoredRows(opContext, "foo", "status"), OptionalLong.of(0));
     assertEquals(dao.countStoredRows(opContext, "foo", null), OptionalLong.of(3));
     assertEquals(dao.listStoredUrns(opContext, "foo", null, null, 10), FOO_URNS);
+    assertEquals(dao.countStoredRows(opContext, "foobar", "status"), OptionalLong.of(1));
+    assertEquals(dao.countStoredRows(opContext, "dataset", "status"), OptionalLong.of(1));
+    assertEquals(dao.countStoredRows(opContext, "bar", "status"), OptionalLong.of(1));
   }
 
   @Test

@@ -26,7 +26,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.data.template.StringArray;
-import com.linkedin.datahub.upgrade.system.retired.GraphEdgeReferenceLookup.GraphIndexSearch;
+import com.linkedin.datahub.upgrade.system.retired.IncomingEdgeIndex.GraphIndexSearch;
 import com.linkedin.incident.IncidentInfo;
 import com.linkedin.incident.IncidentState;
 import com.linkedin.incident.IncidentStatus;
@@ -34,6 +34,8 @@ import com.linkedin.incident.IncidentType;
 import com.linkedin.metadata.aspect.EntityAspect;
 import com.linkedin.metadata.entity.AspectDao;
 import com.linkedin.metadata.entity.EntityAspectIdentifier;
+import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.RetiredReferenceRemover;
 import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.Criterion;
 import com.linkedin.metadata.query.filter.Filter;
@@ -83,8 +85,10 @@ public class DeleteRetiredRecordsHandlerTest {
   private final Map<String, List<List<String>>> pagesByEntity = new HashMap<>();
   private final Map<String, Filter> filtersByEntity = new HashMap<>();
   private final Map<String, EntityAspect> rows = new HashMap<>();
-  private final List<Urn> deleted = new ArrayList<>();
+  // Writers delete from several threads.
+  private final List<Urn> deleted = Collections.synchronizedList(new ArrayList<>());
   private final Set<Urn> failing = new HashSet<>();
+  private int writers;
   private final List<List<String>> edgePages = new ArrayList<>();
   private final List<SearchSourceBuilder> graphQueries = new ArrayList<>();
 
@@ -97,6 +101,7 @@ public class DeleteRetiredRecordsHandlerTest {
     rows.clear();
     deleted.clear();
     failing.clear();
+    writers = 1;
     edgePages.clear();
     graphQueries.clear();
     when(searchService.scrollAcrossEntities(
@@ -202,7 +207,8 @@ public class DeleteRetiredRecordsHandlerTest {
   }
 
   @Test
-  public void testARecordThatAlsoNamesAnotherEntityIsKeptAndStopsTheTombstone() {
+  public void testARecordThatAlsoNamesAnotherEntityIsKeptAndReported() {
+    // The mixed incident isn't kept: IncidentEntitiesPlace removes the type's urn from it.
     found("incident", "urn:li:incident:only", "urn:li:incident:mixed");
     stored("urn:li:incident:only", "incidentInfo", incident(OLD_A));
     stored("urn:li:incident:mixed", "incidentInfo", incident(OLD_A, DATASET));
@@ -216,17 +222,16 @@ public class DeleteRetiredRecordsHandlerTest {
     RetiredTombstoneRun run = run(false);
 
     Optional<String> reason =
-        new RetiredReferenceLookupsCheck("referenceLookups", List.of(incidents, assertions))
+        new RetiredReferenceLookupsCheck(
+                "referenceLookups", List.of(incidents, assertions), Set.of())
             .skipReason(run);
 
-    assertEquals(reason, Optional.of("references found: incidentsKept=1, assertionsKept=1"));
+    assertEquals(reason, Optional.empty());
     Map<String, String> report = run.getReport();
     assertEquals(report.get("count.incidents.found"), "1");
     assertEquals(report.get("incidents.level"), "DELETE");
-    assertEquals(report.get("count.incidentsKept.found"), "1");
-    assertEquals(report.get("incidentsKept.level"), "STOP");
-    assertEquals(report.get("incidentsKept.sample.0"), "urn:li:incident:mixed");
-    assertEquals(report.get("incidentsKept.sample.0.field"), "incidentInfo.entities: " + DATASET);
+    assertFalse(report.containsKey("count.incidentsKept.found"));
+    assertEquals(report.get("assertionsKept.level"), "SUPPORT");
     assertEquals(
         report.get("assertionsKept.sample.0.field"),
         "assertionInfo.customAssertion.entity: " + DATASET);
@@ -271,7 +276,8 @@ public class DeleteRetiredRecordsHandlerTest {
     RetiredTombstoneRun run = run(true);
 
     assertEquals(
-        new RetiredReferenceLookupsCheck("referenceLookups", List.of(lookup)).skipReason(run),
+        new RetiredReferenceLookupsCheck("referenceLookups", List.of(lookup), Set.of())
+            .skipReason(run),
         Optional.empty());
     handle(run, lookup);
 
@@ -290,7 +296,8 @@ public class DeleteRetiredRecordsHandlerTest {
     DeleteRetiredRecordsHandler handler =
         new DeleteRetiredRecordsHandler(
             List.of(new IncidentRecordLookup(searchService, null, aspectDao, this::delete)),
-            rollout);
+            rollout,
+            new RetiredWriterPool(1, millis -> {}, () -> 0L));
     RetiredTombstoneRun run = run(false);
 
     RetiredTombstoneSkippedException e =
@@ -375,7 +382,7 @@ public class DeleteRetiredRecordsHandlerTest {
     found("assertion", "urn:li:assertion:a");
     stored("urn:li:assertion:a", "assertionInfo", assertion(OLD_A, OLD_A));
     stored("urn:li:assertion:b", "assertionInfo", assertion(OLD_COLUMN, OLD_COLUMN));
-    edgePages.add(Collections.nCopies(RetiredRecordLookup.PAGE_SIZE, "urn:li:assertion:a"));
+    edgePages.add(Collections.nCopies(RetiredPaging.PAGE_SIZE, "urn:li:assertion:a"));
     edgePages.add(List.of("urn:li:assertion:a", "urn:li:assertion:b"));
 
     assertFoundAndDeleted(
@@ -411,8 +418,9 @@ public class DeleteRetiredRecordsHandlerTest {
         new RetiredTombstoneRun(
             OP_CONTEXT,
             "run-1",
-            RetiredTombstone.ofEntityType(TYPE),
+            RetiredTombstone.ofEntityType(TYPE, false),
             false,
+            Map.of(),
             () -> {
               renewals.incrementAndGet();
               return true;
@@ -424,10 +432,109 @@ public class DeleteRetiredRecordsHandlerTest {
     assertEquals(renewals.get(), 1);
   }
 
+  @Test
+  public void testParallelDeletesRecordWhatOneWriterRecords() {
+    List<String> incidents = new ArrayList<>();
+    for (int i = 0; i < 12; i++) {
+      String urn = "urn:li:incident:i" + i;
+      incidents.add(urn);
+      stored(urn, "incidentInfo", incident(OLD_A));
+    }
+    pagesByEntity.put("incident", List.of(incidents.subList(0, 7), incidents.subList(7, 12)));
+    failing.add(UrnUtils.getUrn("urn:li:incident:i3"));
+    failing.add(UrnUtils.getUrn("urn:li:incident:i9"));
+    Map<String, String> serial = reportOfDeletes(1);
+    Set<Urn> serialDeleted = Set.copyOf(deleted);
+
+    for (int attempt = 0; attempt < 20; attempt++) {
+      assertEquals(reportOfDeletes(4), serial);
+      assertEquals(Set.copyOf(deleted), serialDeleted);
+    }
+    assertEquals(serial.get("count.incidents.deleted"), "10");
+    assertEquals(serial.get("count.incidents.failed"), "2");
+    assertEquals(
+        serial.get("incidents.deleteError"),
+        "urn:li:incident:i3: IllegalStateException: delete refused");
+  }
+
+  @Test
+  public void testEveryRecordIsDeletedBeforeTheNextHandlerRuns() {
+    writers = 4;
+    List<String> columns = new ArrayList<>();
+    for (int i = 0; i < 8; i++) {
+      columns.add("urn:li:schemaField:(urn:li:oldThing:a,c" + i + ")");
+    }
+    pagesByEntity.put("schemaField", List.of(columns.subList(0, 5), columns.subList(5, 8)));
+    RetiredRecordLookup slowDeletes =
+        new SchemaFieldRecordLookup(
+            searchService,
+            (opContext, urn) -> {
+              try {
+                Thread.sleep(20);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+              delete(opContext, urn);
+            });
+    List<Integer> deletedWhenReferencesStart = new ArrayList<>();
+    RetiredTombstoneHandler references =
+        RemoveRetiredReferencesHandler.builder()
+            .places(
+                List.of(
+                    new RemoveRetiredReferencesHandlerTest.FakePlace("relationships")
+                        .page(
+                            new RetiredReferencePlace.Referrer(
+                                new RetiredReferencePlace.AspectRef(
+                                    UrnUtils.getUrn(DATASET), "ownership"),
+                                List.of("ownership.owners.owner"),
+                                List.of("/owners/*/owner"),
+                                RetiredReferencePlace.Removal.EDIT,
+                                null,
+                                null))))
+            .writer(
+                TestRemovers.of(
+                    (opContext, urn, aspectName, edit) -> {
+                      deletedWhenReferencesStart.add(deleted.size());
+                      return new RetiredReferenceRemover.Result(
+                          RetiredReferenceRemover.Outcome.REMOVED, 0, null);
+                    }))
+            .entityService(mock(EntityService.class))
+            .entityDeleter(mock(RetiredRecordDeleter.class))
+            .rolloutFinishedCheck(inCombinedJob())
+            .writeDelayMs(0)
+            .writerPool(new RetiredWriterPool(4, millis -> {}, () -> 0L))
+            .build();
+    RetiredTombstoneRun run = run(false);
+
+    // As the step runs them: the records handler (order 50), then the references one (order 60).
+    for (RetiredTombstoneHandler handler :
+        List.of(
+            new DeleteRetiredRecordsHandler(
+                List.of(slowDeletes),
+                inCombinedJob(),
+                new RetiredWriterPool(writers, millis -> {}, () -> 0L)),
+            references)) {
+      handler.handle(run);
+    }
+
+    assertEquals(deletedWhenReferencesStart, List.of(columns.size()));
+  }
+
+  private Map<String, String> reportOfDeletes(int writerCount) {
+    writers = writerCount;
+    deleted.clear();
+    RetiredTombstoneRun run = run(false);
+    // Records left behind fail the tombstone, after every lookup has run and reported.
+    expectThrows(
+        IllegalStateException.class,
+        () -> handle(run, new IncidentRecordLookup(searchService, null, aspectDao, this::delete)));
+    return run.getReport();
+  }
+
   private void assertFoundAndDeleted(RetiredRecordLookup lookup, String... urns) {
     RetiredReferenceFindings findings = lookup.find(run(false));
     assertEquals(findings.found(), urns.length);
-    assertEquals(findings.kept().found(), 0);
+    assertTrue(findings.kept() == null || findings.kept().found() == 0);
     assertEquals(findings.samples().get(0).urn(), urns[0]);
 
     RetiredTombstoneRun run = run(false);
@@ -452,7 +559,11 @@ public class DeleteRetiredRecordsHandlerTest {
   }
 
   private void handle(RetiredTombstoneRun run, RetiredRecordLookup... lookups) {
-    new DeleteRetiredRecordsHandler(List.of(lookups), inCombinedJob()).handle(run);
+    new DeleteRetiredRecordsHandler(
+            List.of(lookups),
+            inCombinedJob(),
+            new RetiredWriterPool(writers, millis -> {}, () -> 0L))
+        .handle(run);
   }
 
   private void delete(OperationContext opContext, Urn urn) {
@@ -529,7 +640,12 @@ public class DeleteRetiredRecordsHandlerTest {
 
   private static RetiredTombstoneRun run(boolean reportOnly) {
     return new RetiredTombstoneRun(
-        OP_CONTEXT, "run-1", RetiredTombstone.ofEntityType(TYPE), reportOnly, () -> true);
+        OP_CONTEXT,
+        "run-1",
+        RetiredTombstone.ofEntityType(TYPE, false),
+        reportOnly,
+        Map.of(),
+        () -> true);
   }
 
   /** Lets deletes through without Kubernetes. */

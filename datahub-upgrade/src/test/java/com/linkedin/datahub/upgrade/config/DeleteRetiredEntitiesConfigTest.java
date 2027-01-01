@@ -9,20 +9,27 @@ import static org.testng.Assert.assertTrue;
 
 import com.linkedin.datahub.upgrade.system.FirstNonBlockingSystemUpgrade;
 import com.linkedin.datahub.upgrade.system.NonBlockingSystemUpgrade;
+import com.linkedin.datahub.upgrade.system.retired.IncomingEdgeIndex;
+import com.linkedin.datahub.upgrade.system.retired.RelationshipFields;
+import com.linkedin.datahub.upgrade.system.retired.RelationshipReferencePlace;
 import com.linkedin.datahub.upgrade.system.retired.RetiredCleanupHistoryStore;
 import com.linkedin.datahub.upgrade.system.retired.RetiredRecordLookup;
+import com.linkedin.datahub.upgrade.system.retired.RetiredReferencePlace;
 import com.linkedin.datahub.upgrade.system.retired.RetiredTombstone;
 import com.linkedin.datahub.upgrade.system.retired.RetiredTombstoneCheck;
 import com.linkedin.datahub.upgrade.system.retired.RetiredTombstoneHandler;
 import com.linkedin.datahub.upgrade.system.retired.RetiredTombstoneRun;
 import com.linkedin.datahub.upgrade.system.retired.RetiredTombstoneSource;
 import com.linkedin.datahub.upgrade.system.retired.RolloutFinishedCheck;
+import com.linkedin.metadata.entity.AspectDao;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.graph.GraphService;
 import com.linkedin.metadata.graph.elastic.ElasticSearchGraphService;
 import com.linkedin.metadata.version.GitVersion;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Stream;
 import org.springframework.beans.factory.ObjectProvider;
@@ -32,14 +39,15 @@ public class DeleteRetiredEntitiesConfigTest {
 
   @Test
   public void testTheStepStillRunsWhenTheCleanupIsOffSoItCanReport() {
-    assertEquals(upgrade(List::of, false).steps().size(), 1);
+    assertEquals(upgrade(opContext -> List.of(), false).steps().size(), 1);
   }
 
   @Test
   public void testTheReleaseIsRecordedFirstWhetherOrNotTheCleanupIsOn() {
     NonBlockingSystemUpgrade record =
         new DeleteRetiredEntitiesConfig()
-            .recordRetiredRelease(mock(RetiredCleanupHistoryStore.class), List::of, gitVersion());
+            .recordRetiredRelease(
+                mock(RetiredCleanupHistoryStore.class), opContext -> List.of(), gitVersion());
 
     assertTrue(record instanceof FirstNonBlockingSystemUpgrade);
     assertEquals(record.steps().size(), 1);
@@ -48,7 +56,7 @@ public class DeleteRetiredEntitiesConfigTest {
   @Test
   public void testTheTombstonesAreNotReadWhenTheJobStarts() {
     RetiredTombstoneSource failing =
-        () -> {
+        opContext -> {
           throw new IllegalStateException("registry unavailable");
         };
 
@@ -70,15 +78,29 @@ public class DeleteRetiredEntitiesConfigTest {
         new RetiredTombstoneRun(
             TestOperationContexts.systemContextNoSearchAuthorization(),
             "run-1",
-            RetiredTombstone.ofEntityType("oldThing"),
+            RetiredTombstone.ofEntityType("oldThing", false),
             false,
+            Map.of(),
             () -> true);
 
-    assertNotNull(
-        config
-            .graphEdgeReferenceLookup(mock(GraphService.class), recordLookups)
-            .find(run)
-            .skipReason());
+    IncomingEdgeIndex index =
+        config.retiredIncomingEdgeIndex(mock(GraphService.class), recordLookups);
+    RelationshipFields fields =
+        config.retiredRelationshipFields(
+            TestOperationContexts.systemContextNoSearchAuthorization().getEntityRegistry());
+
+    assertNotNull(config.graphEdgeReferenceLookup(index, fields).find(run).skipReason());
+    RelationshipReferencePlace place =
+        config.relationshipReferencePlace(index, fields, mock(AspectDao.class));
+    assertNotNull(config.relationshipReferenceLookup(index, fields, place).find(run).skipReason());
+    List<RetiredReferencePlace.AspectRef> candidates = new ArrayList<>();
+    place.forEachCandidatePage(run, candidates::addAll);
+    assertTrue(candidates.isEmpty());
+  }
+
+  @Test
+  public void testFewerThanOneWriterMeansOne() {
+    assertEquals(new DeleteRetiredEntitiesConfig().retiredWriterPool(0).getWriters(), 1);
   }
 
   @Test
