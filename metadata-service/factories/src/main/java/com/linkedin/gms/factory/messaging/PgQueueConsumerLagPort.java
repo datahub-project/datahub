@@ -107,7 +107,7 @@ public class PgQueueConsumerLagPort implements ConsumerLagPort {
       long lastSeq = maxSeqs.getOrDefault(p, 0L);
       long committed = metadataQueueStore.getCommittedOffset(consumerGroupId, topicId, p);
       long lag = Math.max(0L, lastSeq - committed);
-      long aheadBy = Math.max(0L, committed - lastSeq);
+      long aheadBy = PartitionOffsetSkew.aheadBy(committed, lastSeq);
       if (aheadBy > 0) {
         PgQueueOffsetSkewWarnings.getInstance()
             .warnIfAhead(

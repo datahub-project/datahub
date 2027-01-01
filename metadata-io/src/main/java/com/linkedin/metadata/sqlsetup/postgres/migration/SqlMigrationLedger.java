@@ -6,6 +6,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.List;
 import java.util.Optional;
 import javax.annotation.Nonnull;
 
@@ -67,6 +68,41 @@ final class SqlMigrationLedger {
                 rs.getString("version"),
                 rs.getString("checksum"),
                 SqlMigrationType.valueOf(rs.getString("type"))));
+      }
+    }
+  }
+
+  /**
+   * Gives REPEATABLE rows the rank of their script again. They rank after all VERSIONED scripts, so
+   * a new version takes a rank that one of them already has in {@code version_rank}, the primary
+   * key.
+   */
+  static void renumberRepeatable(
+      @Nonnull Connection connection,
+      @Nonnull String schema,
+      @Nonnull String ledgerTableName,
+      @Nonnull List<SqlMigrationScript> scripts)
+      throws SQLException {
+    String qualified =
+        PostgresSqlUtils.quotePgIdentifier(schema)
+            + "."
+            + PostgresSqlUtils.quotePgIdentifier(ledgerTableName);
+    // Out of the way first: the key is checked for every single row
+    try (Statement st = connection.createStatement()) {
+      st.execute(
+          "UPDATE "
+              + qualified
+              + " SET version_rank = -version_rank WHERE type = 'REPEATABLE' AND version_rank > 0");
+    }
+    try (PreparedStatement ps =
+        connection.prepareStatement(
+            "UPDATE " + qualified + " SET version_rank = ? WHERE version = ?")) {
+      for (SqlMigrationScript script : scripts) {
+        if (script.getType() == SqlMigrationType.REPEATABLE) {
+          ps.setInt(1, script.getVersionRank());
+          ps.setString(2, script.getVersion());
+          ps.executeUpdate();
+        }
       }
     }
   }

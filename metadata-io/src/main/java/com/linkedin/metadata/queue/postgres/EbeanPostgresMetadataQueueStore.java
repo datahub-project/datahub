@@ -316,7 +316,8 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
     for (int p = 0; p < partitionCount; p++) {
       long maxSeq = maxSeqs.getOrDefault(p, 0L);
       long committed = getCommittedOffset(consumerGroup, topicId, p);
-      if (committed > maxSeq) {
+      long aheadBy = PartitionOffsetSkew.aheadBy(committed, maxSeq);
+      if (aheadBy > 0) {
         skewed.add(
             PartitionOffsetSkew.builder()
                 .consumerGroup(consumerGroup)
@@ -324,7 +325,7 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
                 .partitionId(p)
                 .committedOffset(committed)
                 .maxSeq(maxSeq)
-                .aheadBy(committed - maxSeq)
+                .aheadBy(aheadBy)
                 .build());
       }
     }
@@ -678,10 +679,17 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
       lockPs.executeQuery();
     }
 
+    // Dropping an expired partition can remove the newest message of a quiet topic partition.
+    // offset_value is the last consumed enqueue_seq, so also continue after it; a lower sequence
+    // would never be delivered to that group.
     String sql =
-        "WITH mx AS (SELECT COALESCE(MAX(enqueue_seq), 0) AS max_seq FROM "
+        "WITH mx AS (SELECT GREATEST("
+            + "(SELECT COALESCE(MAX(enqueue_seq), 0) FROM "
             + tableNames.qualifiedMessage()
-            + " WHERE topic_id = ? AND partition_id = ?) INSERT INTO "
+            + " WHERE topic_id = ? AND partition_id = ?), "
+            + "(SELECT COALESCE(MAX(offset_value), 0) FROM "
+            + tableNames.qualifiedConsumerOffset()
+            + " WHERE topic_id = ? AND partition_id = ?)) AS max_seq) INSERT INTO "
             + tableNames.qualifiedMessage()
             + " (topic_id, partition_id, routing_key, enqueue_seq, priority, payload, content_type_id, payload_compression, headers) "
             + "SELECT ?, ?, ?, mx.max_seq + 1, ?, ?, ?, ?, CAST(? AS jsonb) FROM mx RETURNING id, enqueued_at, enqueue_seq";
@@ -690,16 +698,18 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
       ps.setInt(2, partitionId);
       ps.setLong(3, topicPk);
       ps.setInt(4, partitionId);
-      ps.setString(5, routingKey);
-      ps.setInt(6, priority);
-      ps.setBytes(7, payload);
+      ps.setLong(5, topicPk);
+      ps.setInt(6, partitionId);
+      ps.setString(7, routingKey);
+      ps.setInt(8, priority);
+      ps.setBytes(9, payload);
       if (storedContentTypeId != null) {
-        ps.setInt(8, storedContentTypeId);
+        ps.setInt(10, storedContentTypeId);
       } else {
-        ps.setNull(8, Types.SMALLINT);
+        ps.setNull(10, Types.SMALLINT);
       }
-      ps.setShort(9, payloadCompression.wireCode());
-      setNullableJsonb(ps, 10, QueueHeadersJson.serialize(headers));
+      ps.setShort(11, payloadCompression.wireCode());
+      setNullableJsonb(ps, 12, QueueHeadersJson.serialize(headers));
       try (ResultSet rs = ps.executeQuery()) {
         if (!rs.next()) {
           throw new IllegalStateException("enqueue RETURNING produced no row");
@@ -830,7 +840,8 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
       throws SQLException {
     long committedOffset = loadCommittedOffset(conn, consumerGroup, topicId, partitionId);
     long maxSeq = loadMaxEnqueueSeq(conn, topicId, partitionId);
-    if (committedOffset > maxSeq) {
+    long aheadBy = PartitionOffsetSkew.aheadBy(committedOffset, maxSeq);
+    if (aheadBy > 0) {
       PgQueueOffsetSkewWarnings.getInstance()
           .warnIfAhead(
               PartitionOffsetSkew.builder()
@@ -839,7 +850,7 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
                   .partitionId(partitionId)
                   .committedOffset(committedOffset)
                   .maxSeq(maxSeq)
-                  .aheadBy(committedOffset - maxSeq)
+                  .aheadBy(aheadBy)
                   .build());
     }
     List<QueueReceivedMessage> out = new ArrayList<>();

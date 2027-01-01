@@ -59,4 +59,18 @@ public class PgQueueConsumerLagPortTest {
     PartitionLagSnapshot p1 = topic.getPartitions().get("1");
     assertEquals(p1.getAheadBy(), null);
   }
+
+  @Test
+  public void mclVersionedLag_partitionEmptiedByRetentionIsNotStuck() {
+    when(store.fetchTopic(TOPIC))
+        .thenReturn(Optional.of(new QueueTopicMetadata(7L, 1, Optional.empty())));
+    when(store.partitionMaxEnqueueSeqs(7L, 1)).thenReturn(Map.of());
+    when(store.getCommittedOffset(GROUP, 7L, 0)).thenReturn(10L);
+
+    PartitionLagSnapshot partition =
+        port.mclVersionedLag(false, true).getTopics().get(TOPIC).getPartitions().get("0");
+
+    assertEquals(partition.getLag(), 0L);
+    assertEquals(partition.getAheadBy(), null);
+  }
 }

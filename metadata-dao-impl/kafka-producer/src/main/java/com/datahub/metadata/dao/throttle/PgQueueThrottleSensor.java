@@ -10,6 +10,7 @@ import com.linkedin.metadata.dao.throttle.ThrottleEvent;
 import com.linkedin.metadata.dao.throttle.ThrottleSensor;
 import com.linkedin.metadata.dao.throttle.ThrottleType;
 import com.linkedin.metadata.queue.MetadataQueueStore;
+import com.linkedin.metadata.queue.PartitionOffsetSkew;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.util.Pair;
 import java.time.Duration;
@@ -227,7 +228,7 @@ public class PgQueueThrottleSensor implements ThrottleSensor, AutoCloseable {
                 long lastSeq = maxSeqs.getOrDefault(p, 0L);
                 long committed =
                     metadataQueueStore.getCommittedOffset(mclConsumerGroupId, topicId, p);
-                long aheadBy = Math.max(0L, committed - lastSeq);
+                long aheadBy = PartitionOffsetSkew.aheadBy(committed, lastSeq);
                 if (aheadBy > 0) {
                   lags.add((double) Long.MAX_VALUE / 4);
                 } else {

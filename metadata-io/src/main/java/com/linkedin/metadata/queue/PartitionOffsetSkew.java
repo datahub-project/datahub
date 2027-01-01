@@ -16,4 +16,13 @@ public class PartitionOffsetSkew {
   long committedOffset;
   long maxSeq;
   long aheadBy;
+
+  /**
+   * How far {@code committedOffset} is past the log, or 0 when the consumer is not stuck. An empty
+   * log ({@code maxSeq} 0) is not a skew: retention can drop every message of a quiet partition,
+   * and the next enqueue continues after the committed offset.
+   */
+  public static long aheadBy(long committedOffset, long maxSeq) {
+    return maxSeq <= 0 ? 0L : Math.max(0L, committedOffset - maxSeq);
+  }
 }

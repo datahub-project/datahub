@@ -75,6 +75,16 @@ public class PgQueueThrottleSensorTest {
   }
 
   @Test
+  public void testPartitionEmptiedByRetentionDoesNotThrottle() {
+    MetadataQueueStore store = mockStoreWithLag(1, new long[] {1}, new long[] {10});
+
+    PgQueueThrottleSensor sensor = buildSensor(store, enabledConfig(5));
+    sensor.refresh();
+
+    assertFalse(sensor.isThrottled(ThrottleType.MCL_VERSIONED_LAG));
+  }
+
+  @Test
   public void testComputeNextBackOffReturnsZeroWhenNotThrottled() {
     MetadataQueueStore store = mock(MetadataQueueStore.class);
     MetadataChangeProposalConfig.ThrottlesConfig config = disabledConfig();

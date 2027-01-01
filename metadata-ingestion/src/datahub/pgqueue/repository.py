@@ -10,7 +10,7 @@ payload and Kafka-style headers (JSONB ``headers``). Keep JSON aligned with
 ``com.linkedin.metadata.queue.QueueHeadersJson``.
 
 1. ``enqueue_seq`` allocation (per ``topic_id`` + ``partition_id``) — Python uses a
-   transaction-scoped advisory lock + ``MAX(enqueue_seq)+1``.
+   transaction-scoped advisory lock + ``GREATEST(MAX(enqueue_seq), MAX(offset_value)) + 1``.
 2. Consumer progress is tracked via ``consumer_offset`` (``epoch`` /
    ``offset_value`` semantics) plus per-group rows in ``message_group_lease``.
    Dequeue acquires work only through leases (not row locks on ``message``),
@@ -51,7 +51,11 @@ from datahub.pgqueue.connection import (
 from datahub.pgqueue.contiguous_offset import advance_watermark
 from datahub.pgqueue.headers import headers_from_db, headers_to_json
 from datahub.pgqueue.lease_markers import ACKED_LOCK_OWNER, ACKED_LOCKED_UNTIL
-from datahub.pgqueue.offset_skew import PartitionOffsetSkew, warn_if_ahead
+from datahub.pgqueue.offset_skew import (
+    PartitionOffsetSkew,
+    offset_ahead_by,
+    warn_if_ahead,
+)
 from datahub.pgqueue.priority_bands import (
     DEFAULT_BANDS_JSON,
     PriorityBand,
@@ -362,12 +366,24 @@ class PgQueueRepository:
         hdr_json = headers_to_json(headers)
         with conn.cursor() as cur:
             cur.execute("SELECT pg_advisory_xact_lock(%s)", (lock_k,))
+            # Dropping an expired partition can remove the newest message of a quiet topic partition.
+            # offset_value is the last consumed enqueue_seq, so also continue after it; a lower
+            # sequence would never be delivered to that group.
             cur.execute(
                 f"""
                 WITH mx AS (
-                  SELECT COALESCE(MAX(enqueue_seq), 0) AS max_seq
-                  FROM {self._message}
-                  WHERE topic_id = %s AND partition_id = %s
+                  SELECT GREATEST(
+                    (
+                      SELECT COALESCE(MAX(enqueue_seq), 0)
+                      FROM {self._message}
+                      WHERE topic_id = %s AND partition_id = %s
+                    ),
+                    (
+                      SELECT COALESCE(MAX(offset_value), 0)
+                      FROM {self._consumer_offset}
+                      WHERE topic_id = %s AND partition_id = %s
+                    )
+                  ) AS max_seq
                 )
                 INSERT INTO {self._message}
                   (topic_id, partition_id, routing_key, enqueue_seq, priority, payload, content_type_id, payload_compression, headers)
@@ -376,6 +392,8 @@ class PgQueueRepository:
                 RETURNING id, enqueued_at, enqueue_seq
                 """,
                 (
+                    topic_id,
+                    partition_id,
                     topic_id,
                     partition_id,
                     topic_id,
@@ -627,7 +645,8 @@ class PgQueueRepository:
         for p in range(partition_count):
             max_seq = max_seqs.get(p, 0)
             committed = committed_by_partition.get(p, 0)
-            if committed > max_seq:
+            ahead_by = offset_ahead_by(committed_offset=committed, max_seq=max_seq)
+            if ahead_by > 0:
                 skewed.append(
                     PartitionOffsetSkew(
                         consumer_group=consumer_group,
@@ -636,7 +655,7 @@ class PgQueueRepository:
                         partition_id=p,
                         committed_offset=committed,
                         max_seq=max_seq,
-                        ahead_by=committed - max_seq,
+                        ahead_by=ahead_by,
                     )
                 )
         return skewed
@@ -772,7 +791,8 @@ class PgQueueRepository:
             conn, consumer_group, topic_id, partition_id
         )
         max_seq = self._load_max_enqueue_seq(conn, topic_id, partition_id)
-        if committed_offset > max_seq:
+        ahead_by = offset_ahead_by(committed_offset=committed_offset, max_seq=max_seq)
+        if ahead_by > 0:
             warn_if_ahead(
                 PartitionOffsetSkew(
                     consumer_group=consumer_group,
@@ -780,7 +800,7 @@ class PgQueueRepository:
                     partition_id=partition_id,
                     committed_offset=committed_offset,
                     max_seq=max_seq,
-                    ahead_by=committed_offset - max_seq,
+                    ahead_by=ahead_by,
                 )
             )
         out: List[PgQueueReceivedMessage] = []

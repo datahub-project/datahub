@@ -193,7 +193,7 @@ Bands must cover the full 0-9 range without overlap; startup validation rejects 
 
 ### pg_cron Maintenance
 
-When enabled, a `pg_cron` job runs `partman.run_maintenance()` and the retention function on a configurable schedule:
+When enabled, a `pg_cron` job runs the retention function on a configurable schedule. That function also maintains the partitions (see [Partition Maintenance](#partition-maintenance)):
 
 ```bash
 DATAHUB_PGQUEUE_MAINTENANCE_CRON_ENABLED=false    # default (app-level maintenance)
@@ -315,15 +315,15 @@ sequenceDiagram
 
 ### Offset ahead of log (STUCK_AHEAD)
 
-Each consumer group tracks progress separately per topic and partition. **STUCK_AHEAD** means the stored offset is past the end of the message log (often after retention or a partial DB reset). The consumer keeps polling but receives nothing, and logs may look healthy.
+Each consumer group tracks progress separately per topic and partition. **STUCK_AHEAD** means the stored offset is past the end of the message log (often after a partial DB reset). The consumer keeps polling but receives nothing, and logs may look healthy.
 
-**How to notice it:** search MAE/MCE logs for `STUCK_AHEAD`, or call the messaging consumer lag API with `detailed=true` and look for a positive `aheadBy` on a partition.
+**How to notice it:** search MAE/MCE logs for `STUCK_AHEAD`, or call the messaging consumer lag API with `detailed=true` and look for a positive `aheadBy` on a partition. An empty partition with a committed offset is normal and is not reported: retention can drop every message of a quiet partition, and new messages continue after the offset.
 
 **What to do:** reset the consumer offset for the affected consumer group, topic, and partition (or run a full environment reset in dev). On **MCL** topics, check every MAE hook consumer group registered on the topic, not only `generic-mae-consumer-job-client`. MCP has a single MCE group.
 
 ### Sequence number overflow (known limitation)
 
-Per-partition message ordering and consumer progress both use PostgreSQL `bigint` sequence numbers (`enqueue_seq` on messages, `offset_value` on `consumer_offset`). Producers allocate the next sequence as `MAX(enqueue_seq) + 1` over rows still present in the message table for that `(topic_id, partition_id)`.
+Per-partition message ordering and consumer progress both use PostgreSQL `bigint` sequence numbers (`enqueue_seq` on messages, `offset_value` on `consumer_offset`). Producers allocate the next sequence for a `(topic_id, partition_id)` as `GREATEST(MAX(enqueue_seq), MAX(offset_value)) + 1`, over the messages still present and the committed offsets of all consumer groups. The offsets matter when a partition drop has removed the newest message: a sequence that restarted at 1 would never reach groups that are already past it.
 
 **Known issue:** there is no coordinated wrap or reset when a counter approaches `2^63 - 1` (`9223372036854775807`). The `epoch` column on `consumer_offset` is reserved for future use but is always `0` today — dequeue and commit logic compare only `enqueue_seq` / `offset_value`, not `(epoch, seq)` tuples.
 
@@ -353,6 +353,25 @@ DATAHUB_PGQUEUE_TOPIC_DEFAULT_MAX_ROWS_PER_TOPIC=0
 DATAHUB_PGQUEUE_TOPIC_DEFAULT_MAX_TOTAL_PAYLOAD_BYTES=0
 DATAHUB_PGQUEUE_MAINTENANCE_BATCH_DELETE_LIMIT=5000
 ```
+
+### Partition Maintenance
+
+The message table has one partition per interval (1 day by default). After the row deletes above, each retention run:
+
+1. Deletes leases whose message is gone. No foreign key links leases to messages, because PostgreSQL refuses to drop a partition that a foreign key depends on. Leases of a dropped partition are deleted by the next run.
+2. Moves rows out of the default partition, where messages land when no partition exists for their date. `pg_partman` cannot create a partition for a date that still has rows there.
+3. Creates upcoming partitions and drops expired ones (`run_maintenance`). A partition expires after the longest topic retention plus two partition intervals.
+
+Steps 2 and 3 briefly lock the queue. If they fail, the row deletes are kept, the function still succeeds (so the `pg_cron` job also shows success), and the next run tries again. The PostgreSQL log then has the warning `pgQueue: partition maintenance failed`.
+
+#### Upgrading an existing installation
+
+Earlier versions could not drop expired partitions: retention failed with `cannot drop table … because other objects depend on it`, deleted nothing and created no new partitions, so messages ended up in the default partition. The pgQueue setup step of the upgrade repairs this:
+
+- It removes the foreign key and moves rows out of the default partition. This happens in one transaction that locks the queue, so producers and consumers wait until it is done. As a guide, moving 420,000 rows took 20 seconds in a test. This query shows how many rows there are: `SELECT count(*) FROM queue.metadata_queue_message_default`.
+- The next retention run deletes the backlog of expired messages and partitions.
+- Moving the rows needs `pg_partman` 5.3 or later. With an older version the upgrade still succeeds, but logs `pgQueue: could not move rows out of the default partition`, and no partitions are created until `pg_partman` is upgraded (`ALTER EXTENSION pg_partman UPDATE`). The next retention run then moves the rows.
+- Upgrade Python clients that write to the queue directly (`acryl-datahub`) as well. Older ones can restart the sequence of a quiet topic.
 
 ### Aggressive Retention
 
@@ -553,12 +572,12 @@ Competing consumers on one queue share the same message stream. PGMQ's documente
 
 ```
 Producer → INSERT message (Confluent Avro bytes)
-Consumer group A → poll: offset + lease acquire → handler → commit offset, delete lease
+Consumer group A → poll: offset + lease acquire → handler → commit offset, mark lease acked
 Consumer group B → same message row, different offset/lease
 Retention        → purge when all registered groups advanced (aggressive) or time/row/byte caps
 ```
 
-Dequeue (simplified): head-of-line per priority (`MIN(enqueue_seq)` above the offset with no active lease); `INSERT ... ON CONFLICT ... WHERE locked_until < NOW()` on `*_message_group_lease` (do not skip past a leased head at the same priority); on ack, delete leases and advance `offset_value` only across contiguous `enqueue_seq` — the message row remains until retention runs.
+Dequeue (simplified): head-of-line per priority (`MIN(enqueue_seq)` above the offset with no active lease); `INSERT ... ON CONFLICT ... WHERE locked_until < NOW()` on `*_message_group_lease` (do not skip past a leased head at the same priority); on ack, mark the lease as acked (`lock_owner = '__acked__'`, so the message is not delivered to that group again) and advance `offset_value` only across contiguous `enqueue_seq`. The message and its acked leases remain until retention runs.
 
 **Implication for DataHub:** **MCL** topics (`MetadataChangeLog_*`) are read by many independent consumer groups on the same stream (base MAE group plus per-hook groups). **MCP** is consumed by a **single** MCE group. Other topics (platform events) typically have one group each. PGMQ has no native per-group offsets on one queue — modeling MCL on PGMQ would need duplicate queues or separate offset tracking per group.
 
@@ -571,7 +590,7 @@ Dequeue (simplified): head-of-line per priority (`MIN(enqueue_seq)` above the of
 | **Priority**                 | Not in core SQS API                                | `priority` 0–9 + [weighted fair queuing](#starvation-mitigation-weighted-fair-queuing)                                     |
 | **Multi-group on same data** | Not native                                         | Native: leases + offsets per `consumer_group`                                                                              |
 | **Retention**                | Until delete/archive; per-queue archive tables     | Age / row / byte caps; **aggressive** purge when every registered group has `offset >= enqueue_seq`                        |
-| **Bulk cleanup**             | Row deletes                                        | `pg_partman` partition DROP; sequence anchor row kept for `MAX(enqueue_seq)+1` after purge                                 |
+| **Bulk cleanup**             | Row deletes                                        | `pg_partman` partition DROP; new sequences continue after the newest message and committed offset                          |
 
 PGMQ's newer topic routing / wildcards are pub-sub oriented; they do **not** replace Kafka consumer-group offsets plus aggressive multi-group retention without substantial custom SQL.
 

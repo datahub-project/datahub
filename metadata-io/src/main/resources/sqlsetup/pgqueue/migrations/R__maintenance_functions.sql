@@ -157,6 +157,26 @@ BEGIN
         EXIT WHEN deleted = 0;
     END LOOP;
 
+    -- Leases of messages that are gone; no foreign key cascades to them. A lease is only inserted after its message is
+    -- committed, so a statement that sees the lease also sees the message if it still exists. Not in batches: these
+    -- would scan the messages once each, and all commit together anyway. Runs before partition maintenance, whose locks
+    -- block the queue until commit, so leases of partitions dropped below are deleted by the next run.
+    DELETE FROM __PGQUEUE_PREFIX___message_group_lease l
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM __PGQUEUE_PREFIX___message m
+        WHERE m.id = l.message_id
+            AND m.enqueued_at = l.message_enqueued_at
+    );
+
+    -- Keep the deletes above even when partition maintenance fails.
+    BEGIN
+        PERFORM __PGQUEUE_PREFIX___lock_for_maintenance(10);
+        PERFORM __PGQUEUE_PREFIX___drain_default_partition();
 __PGQUEUE_APPLY_RETENTION_PARTMAN_TAIL__
+    EXCEPTION WHEN OTHERS THEN
+        RAISE WARNING 'pgQueue: partition maintenance failed and will be retried by the next retention run: % (SQLSTATE %)',
+            SQLERRM, SQLSTATE;
+    END;
 END;
 $fn$;

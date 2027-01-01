@@ -47,6 +47,8 @@ public final class PostgresSqlMigrationRunner {
       List<SqlMigrationScript> scripts =
           SqlMigrationScriptLoader.discover(module.getClassLoader(), module.getClasspathLocation());
 
+      SqlMigrationLedger.renumberRepeatable(
+          connection, module.getTargetSchema(), module.getLedgerTableName(), scripts);
       for (SqlMigrationScript script : scripts) {
         applyScript(connection, module, script, result);
       }

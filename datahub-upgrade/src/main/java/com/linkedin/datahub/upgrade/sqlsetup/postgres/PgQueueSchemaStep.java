@@ -111,6 +111,10 @@ public class PgQueueSchemaStep implements UpgradeStep {
             context.report().addLine("Applied migration: " + applied);
           }
 
+          // Before reading the longest topic retention: on a new database the catalog is still
+          // empty.
+          PgQueueSqlSetupSupport.upsertTopicCatalog(connection, q);
+
           int maxTopicRetention =
               PgQueueSqlSetupSupport.queryMaxTopicRetentionMaxAgeSeconds(
                   connection, schema, tablePrefix);
@@ -120,8 +124,6 @@ public class PgQueueSchemaStep implements UpgradeStep {
                   q.getTopicDefaultRetentionMaxAgeSeconds(),
                   maxTopicRetention,
                   q.getPartmanPartitionInterval());
-
-          PgQueueSqlSetupSupport.upsertTopicCatalog(connection, q);
 
           String retentionUpdateSql =
               PgQueueSqlSetupSupport.partmanRetentionUpdateSql(
