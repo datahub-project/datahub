@@ -462,8 +462,13 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
 
       // only apply immutable validation if previous properties exist
       if (i.getPreviousRecordTemplate() != null) {
+        StructuredProperties newAspect = i.getAspect(StructuredProperties.class);
+        // Aspect deletes carry no new aspect and are not subject to immutability
+        if (newAspect == null) {
+          continue;
+        }
         Map<Urn, StructuredPropertyValueAssignment> newImmutablePropertyMap =
-            i.getAspect(StructuredProperties.class).getProperties().stream()
+            newAspect.getProperties().stream()
                 .filter(assign -> immutablePropertyUrns.contains(assign.getPropertyUrn()))
                 .collect(
                     Collectors.toMap(
@@ -510,6 +515,9 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
 
     for (BatchItem i : exceptions.successful(mcpItems)) {
       StructuredProperties structuredProperties = i.getAspect(StructuredProperties.class);
+      if (structuredProperties == null) {
+        continue;
+      }
 
       log.debug("Validator called with {}", structuredProperties);
       Map<Urn, List<StructuredPropertyValueAssignment>> structuredPropertiesMap =
