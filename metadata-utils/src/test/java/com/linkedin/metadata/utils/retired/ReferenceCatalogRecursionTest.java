@@ -23,19 +23,30 @@ public class ReferenceCatalogRecursionTest {
           + "{\"name\":\"owner\",\"type\":{\"type\":\"typeref\",\"name\":\"NodeUrn\",\"ref\":\"string\"}},"
           + "{\"name\":\"children\",\"type\":{\"type\":\"array\",\"items\":\"Node\"},\"optional\":true}]}";
 
+  /** A repeated record whose field holds entity type names, not urns. */
+  private static final String TYPE_NODE_SCHEMA =
+      "{\"type\":\"record\",\"name\":\"TypeNode\",\"namespace\":\"test\",\"fields\":["
+          + "{\"name\":\"entityType\",\"type\":\"string\",\"optional\":true},"
+          + "{\"name\":\"children\",\"type\":{\"type\":\"array\",\"items\":\"TypeNode\"},\"optional\":true}]}";
+
   private EntityRegistry entityRegistry;
 
   @BeforeClass
   public void setUp() {
+    entityRegistry = registryOf(NODE_SCHEMA);
+  }
+
+  private static EntityRegistry registryOf(final String schema) {
     final AspectSpec aspectSpec = mock(AspectSpec.class);
     when(aspectSpec.getName()).thenReturn("node");
     when(aspectSpec.getPegasusSchema())
-        .thenReturn((RecordDataSchema) DataTemplateUtil.parseSchema(NODE_SCHEMA));
+        .thenReturn((RecordDataSchema) DataTemplateUtil.parseSchema(schema));
     when(aspectSpec.getRelationshipFieldSpecMap()).thenReturn(Map.of());
     when(aspectSpec.getSearchableFieldSpecMap()).thenReturn(Map.of());
-    entityRegistry = mock(EntityRegistry.class);
-    when(entityRegistry.getAspectSpecs()).thenReturn(Map.of("node", aspectSpec));
-    when(entityRegistry.getEntitySpecs()).thenReturn(Map.of());
+    final EntityRegistry registry = mock(EntityRegistry.class);
+    when(registry.getAspectSpecs()).thenReturn(Map.of("node", aspectSpec));
+    when(registry.getEntitySpecs()).thenReturn(Map.of());
+    return registry;
   }
 
   @Test
@@ -44,7 +55,19 @@ public class ReferenceCatalogRecursionTest {
     assertEquals(
         fields.stream().map(ReferenceField::path).toList(), List.of("/children/*/**", "/owner"));
     assertEquals(fields.get(0).shape(), FieldShape.LIST);
+    assertEquals(fields.get(0).kind(), ReferenceKind.URN);
     assertEquals(fields.get(1).shape(), FieldShape.REQUIRED);
+  }
+
+  /** A type name below the cut is still read as one, so the row takes the repeated field's kind. */
+  @Test
+  public void cutRowKeepsATypeNameFieldsKind() {
+    final List<ReferenceField> fields = ReferenceFieldScanner.scan(registryOf(TYPE_NODE_SCHEMA));
+    assertEquals(
+        fields.stream().map(ReferenceField::path).toList(),
+        List.of("/children/*/**", "/entityType"));
+    assertEquals(fields.get(0).kind(), ReferenceKind.TYPE_NAME);
+    assertEquals(fields.get(1).kind(), ReferenceKind.TYPE_NAME);
   }
 
   @Test
