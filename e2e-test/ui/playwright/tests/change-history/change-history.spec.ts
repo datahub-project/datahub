@@ -476,9 +476,8 @@ test.describe('documentation diff in timeline', { tag: [Requires.DockerFreeInves
 
     // The diff content container wraps the react-diff-viewer output
     const diffContent = sidebar.getByTestId('documentation-diff-content');
-    await expect(diffContent).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
-    const diffText = await diffContent.textContent();
-    expect((diffText ?? '').trim().length).toBeGreaterThan(0);
+    // The diff viewer is lazy-loaded and computes the diff after mount, so wait for its text.
+    await expect(diffContent).toHaveText(/\S/, { timeout: TIMEOUTS.MEDIUM });
   });
 });
 

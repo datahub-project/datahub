@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 import { LineageEntity, NodeContext, useIgnoreSchemaFieldStatus } from '@app/lineageV3/common';
 import { useGetLineageTimeParams } from '@app/lineageV3/utils/useGetLineageTimeParams';
@@ -17,7 +17,8 @@ export default function useResetLineageGraph(
     type: EntityType,
     makeInitialNode: () => LineageEntity,
 ) {
-    const { nodes, adjacencyList, edges, setNodeVersion, setDisplayVersion, showGhostEntities } = context;
+    const { nodes, adjacencyList, edges, setNodeVersion, setDataVersion, setDisplayVersion, showGhostEntities } =
+        context;
     const ignoreSchemaFieldStatus = useIgnoreSchemaFieldStatus();
     const { startTimeMillis, endTimeMillis } = useGetLineageTimeParams();
 
@@ -36,7 +37,16 @@ export default function useResetLineageGraph(
     // must not clear other pages' fetched edges.
     const skipForSchemaField = type === EntityType.SchemaField && ignoreSchemaFieldStatus;
 
+    // Compare with the last values instead of running on mount: the mount run would bump
+    // dataVersion right after the first fetch and refetch every entity. A ref of values (not a
+    // first-run flag) also holds under StrictMode's double effect run.
+    const prevFlagsRef = useRef({ showGhostEntities, skipForSchemaField });
+
     useEffect(() => {
+        const prev = prevFlagsRef.current;
+        if (prev.showGhostEntities === showGhostEntities && prev.skipForSchemaField === skipForSchemaField) return;
+        prevFlagsRef.current = { showGhostEntities, skipForSchemaField };
+
         // Not necessary if on schema field page and ignoring status
         if (!skipForSchemaField) {
             adjacencyList[LineageDirection.Upstream].clear();
@@ -46,7 +56,10 @@ export default function useResetLineageGraph(
                 // eslint-disable-next-line no-param-reassign
                 node.entity = undefined;
             });
+            // Entity fetchers re-select on dataVersion. Their effects run before this parent one,
+            // so without the bump the cleared nodes are never refetched.
+            setDataVersion((version) => version + 1);
             setDisplayVersion([0, []]);
         }
-    }, [showGhostEntities, skipForSchemaField, nodes, adjacencyList, edges, setDisplayVersion]);
+    }, [showGhostEntities, skipForSchemaField, nodes, adjacencyList, edges, setDataVersion, setDisplayVersion]);
 }

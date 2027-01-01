@@ -200,3 +200,39 @@ describe('DocumentTreeContext root replacement', () => {
         expect(result.current.getRootNodes().map((node) => node.urn)).toEqual(['next-page']);
     });
 });
+
+describe('DocumentTreeContext addNode ifMissing', () => {
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+        <DocumentTreeProvider>{children}</DocumentTreeProvider>
+    );
+
+    // Deep-link reveal: a loaded page of children is batched but not rendered when the reveal
+    // stub for the same document is added, so a render-time lookup misses it.
+    it('does not duplicate a child whose load is still pending', () => {
+        const { result } = renderHook(() => useDocumentTree(), { wrapper });
+
+        act(() => {
+            result.current.initializeTree([{ ...makeNode('parent'), hasChildren: true }]);
+        });
+        act(() => {
+            result.current.setNodeChildren('parent', [{ ...makeNode('doc', 'parent'), title: 'Server title' }]);
+            result.current.addNode({ ...makeNode('doc', 'parent'), title: 'Stub' }, { ifMissing: true });
+        });
+
+        expect(result.current.getChildren('parent').map((node) => node.urn)).toEqual(['doc']);
+        expect(result.current.getNode('doc')?.title).toBe('Server title');
+    });
+
+    it('adds the node when it is not in the tree', () => {
+        const { result } = renderHook(() => useDocumentTree(), { wrapper });
+
+        act(() => {
+            result.current.initializeTree([{ ...makeNode('parent'), hasChildren: true }]);
+        });
+        act(() => {
+            result.current.addNode(makeNode('doc', 'parent'), { ifMissing: true });
+        });
+
+        expect(result.current.getChildren('parent').map((node) => node.urn)).toEqual(['doc']);
+    });
+});

@@ -106,12 +106,12 @@ export function useRevealDocumentInTree({
                     getNode: (urn) => getNodeRef.current(urn),
                     isLoadedRoot: (urn) => rootUrnsRef.current.includes(urn),
                     expandNode: (urn) => expandNodeRef.current(urn),
+                    // getNodeRef can trail a just-loaded child (its render is batched), so let
+                    // addNode decide against the latest state.
                     ensureNode: (node) => {
-                        if (!getNodeRef.current(node.urn)) {
-                            flushSync(() => {
-                                addNodeRef.current(node);
-                            });
-                        }
+                        flushSync(() => {
+                            addNodeRef.current(node, { ifMissing: true });
+                        });
                     },
                     loadChildren: (parentUrn) => loadChildrenRef.current(parentUrn),
                     loadMoreChildren: (parentUrn) => loadMoreChildrenRef.current(parentUrn),

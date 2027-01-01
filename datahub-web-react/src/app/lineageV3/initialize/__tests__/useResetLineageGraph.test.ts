@@ -35,6 +35,7 @@ function makeContext(): NodeContext {
             [LineageDirection.Downstream]: new Map(),
         },
         setNodeVersion: vi.fn(),
+        setDataVersion: vi.fn(),
         setDisplayVersion: vi.fn(),
         showGhostEntities: false,
     } as unknown as NodeContext;
@@ -97,6 +98,21 @@ describe('useResetLineageGraph', () => {
         expect(context.edges.size).toBe(0);
         expect(context.adjacencyList[LineageDirection.Upstream].size).toBe(0);
         expect(homeNode.entity).toBeUndefined();
+    });
+
+    it('bumps dataVersion only when showGhostEntities changes, not on mount', () => {
+        // A mount bump would refetch every entity right after the first fetch.
+        const context = makeContext();
+        const { rerender } = renderHook(
+            ({ ctx }) => useResetLineageGraph(ctx, URN, EntityType.Dataset, makeInitialNode),
+            { initialProps: { ctx: context } },
+        );
+
+        expect(context.setDataVersion).not.toHaveBeenCalled();
+
+        rerender({ ctx: { ...context, showGhostEntities: true } });
+
+        expect(context.setDataVersion).toHaveBeenCalledTimes(1);
     });
 
     it('leaves fetched state intact when ignoreSchemaFieldStatus flips on a non-schema-field page', () => {

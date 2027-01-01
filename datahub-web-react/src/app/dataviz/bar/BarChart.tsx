@@ -1,7 +1,8 @@
-import { ParentSize } from '@visx/responsive';
 import { Axis, BarSeries, BarStack, Grid, XYChart } from '@visx/xychart';
 import React from 'react';
 import { useTheme } from 'styled-components';
+
+import { ParentWidth } from '@components/components/ParentWidth/ParentWidth';
 
 import { Legend } from '@app/dataviz/Legend';
 import { ChartWrapper } from '@app/dataviz/components';
@@ -34,7 +35,7 @@ export const BarChart = <Data extends object, DataKeys>({
 
     return (
         <ChartWrapper>
-            <ParentSize>
+            <ParentWidth>
                 {({ width }) => {
                     if (!width) return null;
 
@@ -105,7 +106,7 @@ export const BarChart = <Data extends object, DataKeys>({
                         </>
                     );
                 }}
-            </ParentSize>
+            </ParentWidth>
         </ChartWrapper>
     );
 };

@@ -7,7 +7,6 @@ import { Trans, useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
 import { ENTITY_TYPES_WITH_MANUAL_LINEAGE } from '@app/entityV2/shared/constants';
-import { MenuItemStyle } from '@app/entityV2/view/menu/item/styledComponent';
 import { getValidEntityTypes } from '@app/lineageV3/manualLineage/utils';
 import { Direction } from '@src/app/lineageV3/types';
 
@@ -108,39 +107,36 @@ export default function ManageLineageMenuForImpactAnalysis({
         isManualLineageSupported
             ? {
                   key: 0,
+                  disabled: isUpstreamDisabled,
+                  onClick: () => manageLineage(Direction.Upstream),
                   label: (
-                      <MenuItemStyle onClick={() => manageLineage(Direction.Upstream)} disabled={isUpstreamDisabled}>
-                          <Popover
-                              content={getUpstreamDisabledPopoverContent()}
-                              overlayStyle={isUpstreamDisabled ? { zIndex: POPOVER_Z_INDEX } : { display: 'none' }}
-                          >
-                              <MenuItemContent data-testid="edit-upstream-lineage">
-                                  <ArrowUp size={14} />
-                                  &nbsp;{t('manageLineage.editUpstream')}
-                              </MenuItemContent>
-                          </Popover>
-                      </MenuItemStyle>
+                      <Popover
+                          content={getUpstreamDisabledPopoverContent()}
+                          overlayStyle={isUpstreamDisabled ? { zIndex: POPOVER_Z_INDEX } : { display: 'none' }}
+                      >
+                          <MenuItemContent data-testid="edit-upstream-lineage">
+                              <ArrowUp size={14} />
+                              &nbsp;{t('manageLineage.editUpstream')}
+                          </MenuItemContent>
+                      </Popover>
                   ),
               }
             : null,
         isManualLineageSupported
             ? {
                   key: 1,
+                  disabled: isDownstreamDisabled,
+                  onClick: () => manageLineage(Direction.Downstream),
                   label: (
-                      <MenuItemStyle
-                          onClick={() => manageLineage(Direction.Downstream)}
-                          disabled={isDownstreamDisabled}
+                      <Popover
+                          content={getDownstreamDisabledPopoverContent()}
+                          overlayStyle={isDownstreamDisabled ? { zIndex: POPOVER_Z_INDEX } : { display: 'none' }}
                       >
-                          <Popover
-                              content={getDownstreamDisabledPopoverContent()}
-                              overlayStyle={isDownstreamDisabled ? { zIndex: POPOVER_Z_INDEX } : { display: 'none' }}
-                          >
-                              <MenuItemContent data-testid="edit-downstream-lineage">
-                                  <ArrowDown size={14} />
-                                  &nbsp;{t('manageLineage.editDownstream')}
-                              </MenuItemContent>
-                          </Popover>
-                      </MenuItemStyle>
+                          <MenuItemContent data-testid="edit-downstream-lineage">
+                              <ArrowDown size={14} />
+                              &nbsp;{t('manageLineage.editDownstream')}
+                          </MenuItemContent>
+                      </Popover>
                   ),
               }
             : null,

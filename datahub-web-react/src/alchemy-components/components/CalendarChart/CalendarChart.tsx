@@ -1,4 +1,3 @@
-import { ParentSize } from '@visx/responsive';
 import React, { useMemo } from 'react';
 import { useTheme } from 'styled-components';
 
@@ -10,6 +9,7 @@ import { CalendarContainer } from '@components/components/CalendarChart/private/
 import { CalendarProvider } from '@components/components/CalendarChart/private/context';
 import { CalendarChartProps } from '@components/components/CalendarChart/types';
 import { prepareCalendarData } from '@components/components/CalendarChart/utils';
+import { ParentWidth } from '@components/components/ParentWidth/ParentWidth';
 
 const getCommonLabelProps = (fill: string) => ({
     fill,
@@ -42,13 +42,13 @@ export function CalendarChart<ValueType = any>({
 
     return (
         <ChartWrapper data-testid={dataTestId}>
-            <ParentSize>
-                {({ width, height }) => {
+            <ParentWidth>
+                {({ width }) => {
                     return (
                         <CalendarProvider<ValueType>
                             data={preparedData}
                             width={width}
-                            height={maxHeight ?? height}
+                            height={maxHeight}
                             margin={margin}
                             colorAccessor={colorAccessor}
                             showPopover={showPopover}
@@ -70,7 +70,7 @@ export function CalendarChart<ValueType = any>({
                         </CalendarProvider>
                     );
                 }}
-            </ParentSize>
+            </ParentWidth>
         </ChartWrapper>
     );
 }
