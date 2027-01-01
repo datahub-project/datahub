@@ -49,9 +49,10 @@ JAVA_SERIAL_FILTER="${JAVA_SERIAL_FILTER};!software.amazon.awssdk.thirdparty.**"
 # readResolve. DataHub does not Java-serialize JsonNode, so reject that one class.
 JAVA_SERIAL_FILTER="${JAVA_SERIAL_FILTER};!com.fasterxml.jackson.databind.node.NodeSerialization"
 # protobuf-java: a message serializes through GeneratedMessageLite$SerializedForm, whose readResolve
-# parses message bytes. DataHub does not Java-serialize protobuf messages. The prefix pattern below
-# matches GeneratedMessageLite and its nested classes only (no "$" in the shell string).
-JAVA_SERIAL_FILTER="${JAVA_SERIAL_FILTER};!com.google.protobuf.GeneratedMessageLite*"
+# parses message bytes. DataHub does not Java-serialize protobuf messages. Reject GeneratedMessageLite
+# and its nested classes only; the single quotes keep "$*" literal.
+JAVA_SERIAL_FILTER="${JAVA_SERIAL_FILTER};!com.google.protobuf.GeneratedMessageLite"
+JAVA_SERIAL_FILTER="${JAVA_SERIAL_FILTER}"';!com.google.protobuf.GeneratedMessageLite$*'
 
 JAVA_SECURITY_FILE="${JAVA_HOME_DIR}/conf/security/java.security"
 if [ ! -f "$JAVA_SECURITY_FILE" ]; then

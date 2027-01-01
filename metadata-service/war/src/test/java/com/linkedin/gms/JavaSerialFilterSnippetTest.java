@@ -45,6 +45,11 @@ public class JavaSerialFilterSnippetTest {
       Pattern.compile("^JAVA_SERIAL_FILTER='([^'\"$`\\\\]*)'$");
   private static final Pattern FILTER_APPEND_LINE =
       Pattern.compile("^JAVA_SERIAL_FILTER=\"\\$\\{JAVA_SERIAL_FILTER\\};([^'\"$`\\\\]*)\"$");
+
+  /** An append whose rules sit in single quotes, so that "$" in a rule stays literal. */
+  private static final Pattern FILTER_APPEND_LITERAL_LINE =
+      Pattern.compile("^JAVA_SERIAL_FILTER=\"\\$\\{JAVA_SERIAL_FILTER\\}\"';([^'\"`\\\\]*)'$");
+
   private static final String NODE_SERIALIZATION = "/databind/node/NodeSerialization.class";
   private static final String PROTOBUF_SERIALIZED_FORM =
       "/GeneratedMessageLite$SerializedForm.class";
@@ -53,7 +58,7 @@ public class JavaSerialFilterSnippetTest {
    * One class per rule group on the GMS classpath, so that a removed rule fails here too. Names
    * carry no library version: the classpath scans below cover version-named relocations such as
    * Prometheus's shaded protobuf. The parquet, hadoop-thirdparty, curator and Woodstox rules target
-   * jars that only datahub-upgrade ships, so they are not listed here.
+   * jars that only datahub-upgrade ships, so {@link #UPGRADE_ONLY_RULES} covers them instead.
    */
   private static final List<String> KNOWN_PARSING_CLASSES =
       List.of(
@@ -63,7 +68,20 @@ public class JavaSerialFilterSnippetTest {
           "com.hazelcast.shaded.com.fasterxml.jackson.databind.node.NodeSerialization",
           "com.hazelcast.shaded.tools.jackson.databind.node.NodeSerialization",
           "com.fasterxml.jackson.databind.node.NodeSerialization",
+          "com.google.protobuf.GeneratedMessageLite",
           "com.google.protobuf.GeneratedMessageLite$SerializedForm");
+
+  /**
+   * Rules for relocated copies in jars that only datahub-upgrade ships. Those classes are not on
+   * this classpath, so the test checks that each rule is still in the filter.
+   */
+  private static final List<String> UPGRADE_ONLY_RULES =
+      List.of(
+          "!shaded.parquet.**",
+          "!org.apache.parquet.format.**",
+          "!org.apache.hadoop.thirdparty.**",
+          "!org.apache.curator.shaded.**",
+          "!com.ctc.wstx.shaded.**");
 
   /**
    * Classes DataHub serializes (Hazelcast values, bucket4j's entry processor) or that sit next to a
@@ -80,11 +98,13 @@ public class JavaSerialFilterSnippetTest {
           "com.linkedin.metadata.systemmetadata.KeyAspectEntityCountResult",
           "io.github.bucket4j.grid.hazelcast.HazelcastEntryProcessor");
 
+  private String filterValue;
   private ObjectInputFilter filter;
 
   @BeforeClass
   public void loadFilter() throws IOException {
-    filter = ObjectInputFilter.Config.createFilter(readFilter(findSnippet()));
+    filterValue = readFilter(findSnippet());
+    filter = ObjectInputFilter.Config.createFilter(filterValue);
   }
 
   @Test
@@ -103,6 +123,14 @@ public class JavaSerialFilterSnippetTest {
   public void rejectsKnownRelocatedParsers() {
     for (String className : KNOWN_PARSING_CLASSES) {
       assertEquals(status(className), ObjectInputFilter.Status.REJECTED, className);
+    }
+  }
+
+  @Test
+  public void keepsUpgradeOnlyRules() {
+    List<String> rules = List.of(filterValue.split(";"));
+    for (String rule : UPGRADE_ONLY_RULES) {
+      assertTrue(rules.contains(rule), "missing " + rule + " in " + SNIPPET);
     }
   }
 
@@ -149,7 +177,10 @@ public class JavaSerialFilterSnippetTest {
     return filter.checkInput(new ClassOnlyFilterInfo(type));
   }
 
-  /** Reads the filter value the snippet builds: one quoted start, then "${VAR};..." appends. */
+  /**
+   * Reads the filter value the snippet builds: one quoted start, then "${VAR};..." or
+   * "${VAR}"';...' appends.
+   */
   static String readFilter(Path snippet) throws IOException {
     StringBuilder value = null;
     for (String line : Files.readAllLines(snippet)) {
@@ -158,10 +189,13 @@ public class JavaSerialFilterSnippetTest {
       }
       Matcher first = FILTER_START_LINE.matcher(line);
       Matcher append = FILTER_APPEND_LINE.matcher(line);
+      Matcher literal = FILTER_APPEND_LITERAL_LINE.matcher(line);
       if (value == null && first.matches()) {
         value = new StringBuilder(first.group(1));
       } else if (value != null && append.matches()) {
         value.append(';').append(append.group(1));
+      } else if (value != null && literal.matches()) {
+        value.append(';').append(literal.group(1));
       } else {
         fail("Unexpected JAVA_SERIAL_FILTER line in " + snippet + ": " + line);
       }
