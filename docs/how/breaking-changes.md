@@ -17,7 +17,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ### Ingestion: stale entity removal no longer runs on what only profiling emits ([#22712](https://github.com/datahub-project/datahub/pull/22712))
 
-**Affected:** recipes with `stateful_ingestion` and profiling on, in which a dataset is profiled but not ingested, for example SQL sources with `include_tables: false`.
+**Affected:** recipes with stale entity removal (`stateful_ingestion.remove_stale_metadata`) and profiling on, in which a dataset is profiled but not ingested, for example SQL sources with `include_tables: false`.
 
 **Before:** these datasets were soft-deleted and re-created in every run, and soft-deleted for good once they were gone from the source.
 
