@@ -3,7 +3,9 @@ package io.datahubproject.openapi.v2.delegates;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -22,9 +24,12 @@ import com.linkedin.data.schema.annotation.PathSpecBasedSchemaAnnotationVisitor;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.RollbackRunResult;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
+import com.linkedin.metadata.entity.validation.ValidationException;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.search.SearchService;
 import com.linkedin.metadata.usage.instrumentation.UsageMetricsSessionEnricher;
 import com.linkedin.metadata.usage.store.UsageAggregationStore;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.OperationContextConfig;
 import io.datahubproject.metadata.context.SystemTelemetryContext;
@@ -35,6 +40,7 @@ import io.datahubproject.openapi.generated.ScrollDatasetEntityResponseV2;
 import io.datahubproject.openapi.v1.entities.EntitiesController;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -168,5 +174,51 @@ public class EntityApiDelegateImplDeleteAspectUsageTest {
 
     verifyNoInteractions(entityService);
     verifyNoInteractions(entitiesController);
+  }
+
+  @Test
+  public void deleteAspectOfRetiredUrnDeletesNothing() {
+    EntityRegistry registry = spy(TestOperationContexts.defaultEntityRegistry());
+    doReturn(RetiredNamesForTests.TOMBSTONE).when(registry).getRetiredNames();
+    OperationContext systemOperationContext =
+        TestOperationContexts.systemContextNoSearchAuthorization(registry);
+    HttpServletRequest request = mock(HttpServletRequest.class);
+    when(request.getHeader(any())).thenReturn("");
+    EntityService<ChangeItemImpl> entityService = mock(EntityService.class);
+    AuthorizerChain authorizerChain = mock(AuthorizerChain.class);
+    EntityApiDelegateImpl<
+            DatasetEntityRequestV2, DatasetEntityResponseV2, ScrollDatasetEntityResponseV2>
+        delegate =
+            new EntityApiDelegateImpl<>(
+                systemOperationContext,
+                request,
+                entityService,
+                mock(SearchService.class),
+                new EntitiesController(
+                    systemOperationContext, entityService, new ObjectMapper(), authorizerChain),
+                authorizerChain,
+                DatasetEntityRequestV2.class,
+                DatasetEntityResponseV2.class,
+                ScrollDatasetEntityResponseV2.class);
+    Authentication authentication =
+        new Authentication(new Actor(ActorType.USER, "datahub"), "Basic test");
+
+    try (MockedStatic<AuthenticationContext> authContext =
+            Mockito.mockStatic(AuthenticationContext.class);
+        MockedStatic<AuthUtil> authUtil = Mockito.mockStatic(AuthUtil.class)) {
+      authContext.when(AuthenticationContext::getAuthentication).thenReturn(authentication);
+      authUtil
+          .when(() -> AuthUtil.isAPIAuthorizedEntityUrns(any(), any(), anyCollection()))
+          .thenReturn(true);
+
+      for (String urn :
+          List.of(
+              RetiredNamesForTests.RETIRED_ENTITY_URN,
+              "urn:li:schemaField:(" + RetiredNamesForTests.RETIRED_ENTITY_URN + ",col)")) {
+        expectThrows(ValidationException.class, () -> delegate.deleteAspect(urn, "status"));
+      }
+    }
+
+    verifyNoInteractions(entityService);
   }
 }

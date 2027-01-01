@@ -16,6 +16,7 @@ import com.linkedin.common.urn.TagUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.SetMode;
+import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.TestUtils;
 import com.linkedin.datahub.graphql.generated.CorpGroup;
 import com.linkedin.datahub.graphql.generated.CorpUser;
@@ -42,6 +43,7 @@ import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingModes;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import java.util.Collections;
+import java.util.List;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -368,6 +370,41 @@ public class IncidentMapperTest {
       assertEquals(incident.getTitle(), incidentInfo.getTitle());
       assertNull(incident.getEntity());
     }
+  }
+
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testMapIfRepresentableWithARetiredTypeLeavesOutOnlyIncidentsOfRetiredTypes(
+      UnknownDataHandlingModes.Mode mode) throws Exception {
+    mode.use();
+    QueryContext retiring =
+        TestUtils.getMockAllowContextWithRetiredNames(RetiredNamesForTests.TOMBSTONE);
+    Urn retired = UrnUtils.getUrn(RetiredNamesForTests.RETIRED_ENTITY_URN);
+    Urn fromNewerBuild = UrnUtils.getUrn("urn:li:entityFromNewerBuild:x");
+
+    assertNull(IncidentMapper.mapIfRepresentable(retiring, incidentOn(List.of(retired))));
+    // Reads strip references to retired types, which can leave an incident without entities.
+    assertNull(IncidentMapper.mapIfRepresentable(retiring, incidentOn(List.of())));
+    Incident unrelated =
+        IncidentMapper.mapIfRepresentable(retiring, incidentOn(List.of(fromNewerBuild)));
+    if (mode.toleratesUnknownEntityAspect()) {
+      assertNull(unrelated);
+    } else {
+      // As with nothing retired: the incident is kept with the entity it can't map.
+      assertNotNull(unrelated);
+      assertNull(unrelated.getEntity());
+    }
+  }
+
+  private EntityResponse incidentOn(List<Urn> entities) throws Exception {
+    EntityResponse entityResponse = createBaseEntityResponse();
+    EnvelopedAspect incidentAspect =
+        entityResponse.getAspects().get(Constants.INCIDENT_INFO_ASPECT_NAME);
+    IncidentInfo incidentInfo = new IncidentInfo(incidentAspect.getValue().data());
+    incidentInfo.setEntities(new com.linkedin.common.UrnArray(entities));
+    incidentAspect.setValue(new Aspect(incidentInfo.data()));
+    return entityResponse;
   }
 
   @Test

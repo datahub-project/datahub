@@ -3,8 +3,10 @@ package com.linkedin.metadata.entity.cassandra;
 import static com.linkedin.metadata.Constants.ASPECT_LATEST_VERSION;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -24,6 +26,9 @@ import com.linkedin.metadata.aspect.EntityAspect;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.entity.EntityAspectIdentifier;
 import com.linkedin.metadata.entity.storage.PrimaryStorageTestUtils;
+import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
+import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import io.datahubproject.metadata.context.OperationContext;
@@ -212,6 +217,24 @@ public class CassandraAspectDaoTest {
             where + "aspect>'corpUserKey' AND aspect<'status'",
             where + "aspect>'status'",
             where + "aspect='corpUserKey'"));
+  }
+
+  @Test
+  public void testStrictDeleteAlsoRemovesAspectsRetiredFromTheType() {
+    // Rows of an aspect retired from the type stay until the cleanup runs; deleting the entity must
+    // remove them too, though the registry no longer lists the aspect.
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    final EntityRegistry registry = spy(TestOperationContexts.defaultEntityRegistry());
+    doReturn(RetiredNamesForTests.TOMBSTONE).when(registry).getRetiredNames();
+    final OperationContext retiring =
+        TestOperationContexts.systemContextNoSearchAuthorization(registry);
+
+    final List<String> queries =
+        deletes(() -> testDao.deleteUrn(retiring, null, RetiredNamesForTests.DATASET_URN));
+
+    assertEquals(queries.size(), 2);
+    assertTrue(queries.get(0).contains("'" + RetiredNamesForTests.RETIRED_ASPECT + "'"));
+    assertTrue(queries.get(0).contains("'status'"));
   }
 
   private static final String URN = "urn:li:corpuser:testDeleteUnknownAspect";
