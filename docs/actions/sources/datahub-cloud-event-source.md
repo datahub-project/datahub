@@ -31,7 +31,7 @@ you can set `reset_offsets` to `True`.
 
 This event source implements an "ack" function which is invoked if and only if an event is successfully processed
 by the Actions framework, meaning that the event made it through the Transformers and into the Action without
-any errors. Under the hood, the "ack" method synchronously commits DataHub Cloud Consumer Offsets on behalf of the Action. This means that by default, the framework provides _at-least once_ processing semantics. That is, in the unusual case that a failure occurs when attempting to commit offsets back to Kafka, that event may be replayed on restart of the Action.
+any errors. Once every event in a batch has been acked, the source commits its DataHub Cloud Consumer Offsets, at most once every `commit_interval_seconds` and again on shutdown. This means that by default, the framework provides _at-least once_ processing semantics. That is, if the Action stops unexpectedly, events processed since the last commit are replayed on restart.
 
 If you've configured your Action pipeline `failure_mode` to be `CONTINUE` (the default), then events which
 fail to be processed will simply be logged to a `failed_events.log` file for further investigation (dead letter queue). The DataHub Cloud Event Source will continue to make progress against the underlying topics and continue to commit offsets even in the case of failed messages.
@@ -85,6 +85,7 @@ source:
     kill_after_idle_timeout: true # Enable shutdown after idle period
     idle_timeout_duration_seconds: 60 # Idle timeout set to 60 seconds
     event_processing_time_max_duration_seconds: 45 # Max processing time of 45 seconds per batch
+    commit_interval_seconds: 10 # Commit offsets at most every 10 seconds
 action:
   # action configs
 ```
@@ -103,6 +104,7 @@ Note that the `datahub` configuration block is **required** to connect to your D
 | `kill_after_idle_timeout`                    |    ❌    |      `False`       | If `True`, stops the consumer after being idle for the specified timeout duration.                                                                                                                                                                               |
 | `idle_timeout_duration_seconds`              |    ❌    |        `30`        | Duration in seconds after which, if no events are received, the consumer is considered idle.                                                                                                                                                                     |
 | `event_processing_time_max_duration_seconds` |    ❌    |        `30`        | Maximum allowed time in seconds for processing events before timing out.                                                                                                                                                                                         |
+| `commit_interval_seconds`                    |    ❌    |        `10`        | Minimum time in seconds between offset commits while the source is running. A lower value replays fewer events after a crash but writes to DataHub more often.                                                                                                   |
 
 </details>
 
