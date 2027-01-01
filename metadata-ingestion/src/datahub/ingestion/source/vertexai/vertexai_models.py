@@ -167,7 +167,6 @@ class _HeldRunTables:
     runs: FileBackedDict[Tuple[int, HeldTaskRun]]
     # (sequence, model id, run URN) for each model a run names as an output.
     outputs: FileBackedDict[Tuple[int, str, str]]
-    counted: FileBackedDict[bool]
     # The record phase 1 wrote for each held experiment execution; the join adds
     # its version facts to a copy of it.
     properties: FileBackedDict[DataProcessInstancePropertiesClass]
@@ -197,7 +196,6 @@ class _HeldRunTables:
                     "run_urn": lambda value: value[2],
                 },
             ),
-            counted=FileBackedDict(shared_connection=db, tablename="counted_runs"),
             properties=FileBackedDict(
                 shared_connection=db,
                 tablename="execution_properties",
@@ -297,15 +295,6 @@ class HeldRuns:
             for _, run in page:
                 yield run
 
-    def mark_counted(self, run_urn: str) -> bool:
-        """True the first time only, so a run listed twice is counted once."""
-        with self._lock:
-            counted = self._open().counted
-            if run_urn in counted:
-                return False
-            counted[run_urn] = True
-            return True
-
     def put_properties(
         self, run_urn: str, properties: DataProcessInstancePropertiesClass
     ) -> None:
@@ -398,6 +387,16 @@ class ModelGroupKey(ProjectIdKey):
     """Container key for a Vertex AI model group."""
 
     model_group_name: str
+
+
+@dataclass(frozen=True)
+class FlowRun:
+    """What one pipeline run shows of its pipeline."""
+
+    name: str
+    create_millis: int
+    flow_urn: str
+    step_urns: FrozenSet[str]
 
 
 class PipelineContainerKey(ProjectIdKey):
