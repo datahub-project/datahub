@@ -820,7 +820,7 @@ postgres:
         aggressiveRetention: true
     retention:
       # A partition is dropped after the longest topic retention (topicDefaults included) plus two partition intervals.
-      # All topics share the partitions: if one topic has no age limit (0 or less), no partition is dropped. Messages
+      # All topics share the partitions: if one topic has no age limit (0), no partition is dropped. Messages
       # of the other topics are still deleted row by row.
       # Allowlisted: 1 hour, 6 hours, 12 hours, 1 day, 1 week, 1 month (pg_partman time interval)
       partmanPartitionInterval: ${DATAHUB_PGQUEUE_RETENTION_PARTMAN_INTERVAL:1 day}
