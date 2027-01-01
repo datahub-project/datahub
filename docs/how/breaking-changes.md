@@ -25,7 +25,7 @@ the one you are on and the one you are moving to, not just the target.
 
 A run with `bind_to_physical_dataset` on in which no contract could be read now also fails, including when `stateful_ingestion` is off. It used to end with warnings only.
 
-**What to do:** pass everything `get_workunits_internal()` yields on to your own source's stream, and remove the replaced handler. These objects have no URN or metadata, so check for `MetadataWorkUnit` before calling `get_urn()` or reading `metadata`.
+**What to do:** pass everything `get_workunits_internal()` yields on to your own source's stream, and remove the replaced handler. These objects have no URN or metadata, so check for `MetadataWorkUnit` before calling `get_urn()` or reading `metadata`. Also copy the failures in the `odcs` report into your own source's report before your stream ends: otherwise your stale removal doesn't see them and can soft-delete entities after a failed read.
 
 ### Ingestion: execution requests without an ingestion source now require Manage Metadata Ingestion ([#22692](https://github.com/datahub-project/datahub/pull/22692))
 
