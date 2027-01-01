@@ -273,7 +273,7 @@ public final class UnknownEntityUrnStripper {
     }
   }
 
-  private static boolean isUrnTyperef(@Nonnull final TyperefDataSchema typeref) {
+  public static boolean isUrnTyperef(@Nonnull final TyperefDataSchema typeref) {
     return typeref.getName().endsWith("Urn");
   }
 
