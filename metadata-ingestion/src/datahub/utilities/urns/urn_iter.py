@@ -152,6 +152,18 @@ def lowercase_dataset_urn(dataset_urn: str) -> str:
     return str(new_urn)
 
 
+def lowercase_if_dataset_urn(urn: str) -> str:
+    """Lowercases a dataset URN, or the dataset part of a schema field's."""
+    entity_type = guess_entity_type(urn)
+    if entity_type == "dataset":
+        return lowercase_dataset_urn(urn)
+    if entity_type == "schemaField":
+        cur_urn = Urn.from_string(urn)
+        cur_urn._entity_ids[0] = lowercase_dataset_urn(cur_urn._entity_ids[0])
+        return str(cur_urn)
+    return urn
+
+
 def lowercase_dataset_urns(
     model: Union[
         DictWrapper,
@@ -160,13 +172,4 @@ def lowercase_dataset_urns(
         MetadataChangeProposalWrapper,
     ],
 ) -> None:
-    def modify_urn(urn: str) -> str:
-        if guess_entity_type(urn) == "dataset":
-            return lowercase_dataset_urn(urn)
-        elif guess_entity_type(urn) == "schemaField":
-            cur_urn = Urn.from_string(urn)
-            cur_urn._entity_ids[0] = lowercase_dataset_urn(cur_urn._entity_ids[0])
-            return str(cur_urn)
-        return urn
-
-    transform_urns(model, modify_urn)
+    transform_urns(model, lowercase_if_dataset_urn)
