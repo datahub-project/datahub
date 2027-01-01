@@ -1,14 +1,22 @@
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterable
 
+from datahub.ingestion.api.control_workunit import (
+    SourceWorkUnit,
+    StaleRemovalForceKeep,
+    consumes_control,
+)
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.api.workunit_processor import (
     WorkunitProcessor,
     WorkunitProcessorContext,
     WorkunitProcessorReport,
 )
-from datahub.utilities.urns.urn_iter import lowercase_dataset_urns
+from datahub.utilities.urns.urn_iter import (
+    lowercase_dataset_urns,
+    lowercase_if_dataset_urn,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,9 +62,15 @@ class AutoLowercaseUrnsProcessor(WorkunitProcessor[AutoLowercaseUrnsProcessorRep
 
         return bool(recipe_value)
 
-    def process(self, stream: Iterable[MetadataWorkUnit]) -> Iterable[MetadataWorkUnit]:
-        """Lowercase all dataset urns"""
+    @consumes_control(StaleRemovalForceKeep)
+    def process(self, stream: Iterable[SourceWorkUnit]) -> Iterable[SourceWorkUnit]:
+        """Lowercase all dataset urns, also in what the source asks to keep: stale
+        removal compares it with the urns that were emitted."""
         for wu in stream:
+            if isinstance(wu, StaleRemovalForceKeep):
+                yield replace(wu, urns=[lowercase_if_dataset_urn(u) for u in wu.urns])
+                continue
+            assert isinstance(wu, MetadataWorkUnit)
             try:
                 old_urn = wu.get_urn()
                 lowercase_dataset_urns(wu.metadata)
