@@ -160,6 +160,15 @@ export const SchemaTab = ({ renderType, properties }: { renderType: TabRenderTyp
         skip: !urn || hideSemanticVersions,
     });
 
+    // Close the column drawer when the user switches schema version: it covers the schema header's controls.
+    // The version is empty until the version list loads, so arriving on a `?highlightedPath=` link is not a switch.
+    const lastVersion = useRef(selectedVersion);
+    useEffect(() => {
+        const previousVersion = lastVersion.current;
+        lastVersion.current = selectedVersion;
+        if (previousVersion && selectedVersion && previousVersion !== selectedVersion) setExpandedDrawerFieldPath(null);
+    }, [selectedVersion]);
+
     // The edited primary key is not versioned, so older schema versions show only their source key.
     const editedPrimaryKeys = isLatestVersion ? entityWithSchema?.editablePrimaryKeys?.primaryKeys : undefined;
     let editMode = true;
