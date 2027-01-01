@@ -907,6 +907,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._force_kept_urns: Set[str] = set()
         # What to keep of a last run this source can't see: see `_keep_if_written`.
         self._keeps_if_written: List[Callable[[str], bool]] = []
+        self._urns_kept_if_written: Set[str] = set()
         # Set when input is unread and the whole last run is kept: the urns this
         # run soft-deleted itself, which are the only ones not kept.
         self._pause_except: Optional[Set[str]] = None
@@ -4115,7 +4116,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 previous = self._previous_run_contract_urns()
                 kept = [urn for urn in batch if urn in previous]
                 self._force_kept_urns.update(kept)
-                self._keep_if_written(frozenset(batch).__contains__)
+                self._urns_kept_if_written.update(batch)
                 self.report.warning(
                     title="Could not read the data contracts of retired ODCS contracts",
                     message="None of these was archived or soft-deleted; a later "
@@ -4464,6 +4465,8 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._unwritten_contract_urns.add(contract_urn)
         if linked or contract_urn in self._previous_run_contract_urns():
             self._keep_contract(contract_urn)
+        else:
+            self._urns_kept_if_written.add(contract_urn)
         for urn in replacing:
             self._keep_contract(urn)
 
@@ -5525,6 +5528,8 @@ class ODCSSource(StatefulIngestionSourceBase):
                 urns=sorted(self._force_kept_urns),
                 reason="ODCS entities left as an earlier run wrote them",
             )
+        if self._urns_kept_if_written:
+            self._keep_if_written(self._urns_kept_if_written.__contains__)
         if self._keeps_if_written:
             keeps_if_written = self._keeps_if_written
             yield StaleRemovalKeepPrevious(

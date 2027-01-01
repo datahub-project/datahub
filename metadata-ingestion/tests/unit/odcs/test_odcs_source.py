@@ -8210,3 +8210,32 @@ def test_a_source_that_runs_this_one_keeps_an_unwritten_contracts_old_key(
     # may have changed since an earlier run wrote it.
     assert run("urn:li:dataContract:test-contract-1/old-key")
     assert not run(_OTHER_CONTRACT)
+
+
+def test_a_source_that_runs_this_one_keeps_a_contract_that_was_not_written(
+    tmp_path: pathlib.Path,
+) -> None:
+    """DataHub doesn't link the contract to the table, for example because its
+    entry moved there from another one, so only the outer source's last run can
+    say whether it was written before."""
+    _write(tmp_path / "a.odcs.yaml", _VALID_CONTRACT_BODY)
+    _write(
+        tmp_path / "b.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("id: test-contract-1", "id: test-contract-2"),
+    )
+
+    def run(urn: str) -> bool:
+        src = _make_source(
+            tmp_path,
+            graph=_graph_with_contracts(False),
+            data_contract_urn="id",
+            bind_to_physical_dataset=True,
+            verify_physical_urns_exist=False,
+            stateful_ingestion={"enabled": False},
+        )
+        return _keeps_if_written_before(src, urn)
+
+    # Both are for one table, so only the first is written.
+    assert run("urn:li:dataContract:test-contract-2/t")
+    assert not run("urn:li:dataContract:test-contract-1/t")
+    assert not run(_OTHER_CONTRACT)
