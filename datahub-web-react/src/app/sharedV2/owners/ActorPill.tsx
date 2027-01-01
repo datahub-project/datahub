@@ -68,6 +68,16 @@ export default function ActorPill({
 
     const avatarType = actor.type === EntityType.CorpGroup ? AvatarType.group : AvatarType.user;
 
+    const PillWrapper: React.ElementType = hideLink ? 'span' : Link;
+    const pillLinkProps = hideLink ? {} : { to: entityRegistry.getEntityUrl(actor.type, actor.urn), ...linkProps };
+
+    // The close icon sits inside the link, and often inside a clickable container such as a select.
+    const handleClose = (e: React.MouseEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose?.(e);
+    };
+
     return (
         <HoverEntityTooltip
             entity={actor}
@@ -76,18 +86,13 @@ export default function ActorPill({
             previewContext={{ propagationDetails }}
             ownershipRole={ownershipRole}
         >
-            <Link
-                to={hideLink ? null : `${entityRegistry.getEntityUrl(actor.type, actor.urn)}`}
-                data-testid={`owner-${actor.urn}`}
-                {...linkProps}
-                onClick={onClick}
-            >
+            <PillWrapper data-testid={`owner-${actor.urn}`} {...pillLinkProps} onClick={onClick}>
                 <ContentWrapper $isProposed={isProposed} data-testid={`${isProposed ? 'proposed-' : ''}owner-${name}`}>
                     <Avatar name={name || ''} imageUrl={avatarUrl} type={avatarType} />
                     <NameText data-testid="owner-name">{name}</NameText>
                     {!isProposed && onClose && (
                         <StyledIcon
-                            onClick={onClose}
+                            onClick={handleClose}
                             icon={X}
                             size="sm"
                             color="gray"
@@ -95,7 +100,7 @@ export default function ActorPill({
                         />
                     )}
                 </ContentWrapper>
-            </Link>
+            </PillWrapper>
         </HoverEntityTooltip>
     );
 }
