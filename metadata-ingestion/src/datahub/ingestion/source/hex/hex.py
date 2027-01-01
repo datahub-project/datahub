@@ -445,6 +445,7 @@ class HexSource(TestableSource, StatefulIngestionSourceBase):
         with self.report.new_stage("Stream projects and components"):
             for item in self.hex_api.fetch_projects(
                 include_components=self.source_config.include_components,
+                include_archived=self.source_config.include_archived,
             ):
                 if self._is_filtered(item):
                     continue

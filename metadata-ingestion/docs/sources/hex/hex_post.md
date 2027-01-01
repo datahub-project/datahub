@@ -52,6 +52,8 @@ Legacy Dashboard-typed Components left over from the old version are soft-delete
 
 Enable by configuring `stateful_ingestion`. Projects deleted in Hex are soft-deleted in DataHub on the next run.
 
+To keep archived projects in the catalog, set `include_archived: true` in your ingestion recipe. By default, the source excludes archived projects, so a previously ingested project can be soft-deleted after you archive it in Hex. Turning on this option does not disable removal of projects that are no longer returned by Hex.
+
 `max_projects` caps projects per run. With `stateful_ingestion` enabled, projects beyond the limit are treated as stale and soft-deleted — only set it if that is the intended behavior.
 
 #### Context Documents
