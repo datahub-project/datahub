@@ -397,6 +397,15 @@ A complete restore (schema and data) with `pg_restore` is not affected, because 
 
 1. Pause producers, consumers and the retention job.
 2. Check that the topic partitions you load contain no messages (`SELECT DISTINCT topic_id, partition_id FROM queue.metadata_queue_message`). Restored messages keep their sequence, which a message in the queue may already have. Consumer groups only read restored messages above their offset.
+   Then delete the leases of messages that are gone. Otherwise a restored message with the same `id` and `enqueued_at` gets its old lease back, and a group that had acked it does not receive it again.
+
+   ```sql
+   DELETE FROM queue.metadata_queue_message_group_lease l
+   WHERE NOT EXISTS (
+     SELECT 1 FROM queue.metadata_queue_message m WHERE m.id = l.message_id AND m.enqueued_at = l.message_enqueued_at
+   );
+   ```
+
 3. Collect the sequences to keep in a helper table: the rows of `*_message_sequence` in the backup (backups of earlier versions have none), and the highest sequence of the messages you are about to load. `topic_id` must match the topics of this database.
 
    ```sql
