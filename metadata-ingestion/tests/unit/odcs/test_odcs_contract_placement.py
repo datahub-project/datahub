@@ -1247,15 +1247,13 @@ def test_a_run_that_read_no_contract_fails_and_removes_nothing(
             return_value=datahub.graph,
         ),
     ):
-        _run(tmp_path, datahub, 0, Run(files))
-        unread = _run(
-            tmp_path,
-            datahub,
-            1,
-            Run(dict.fromkeys(files, "kind: DataContract\nid: [unclosed\n")),
-        )
-        one_left = _run(tmp_path, datahub, 2, Run({"a.yaml": files["a.yaml"]}))
+        broken = Run(dict.fromkeys(files, "kind: DataContract\nid: [unclosed\n"))
+        first = _run(tmp_path, datahub, 0, broken)
+        _run(tmp_path, datahub, 1, Run(files))
+        unread = _run(tmp_path, datahub, 2, broken)
+        one_left = _run(tmp_path, datahub, 3, Run({"a.yaml": files["a.yaml"]}))
 
+    assert first.failed
     assert unread.failed
     assert unread.soft_deleted == []
     # Still tracked, so it goes once its file is really gone.

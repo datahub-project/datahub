@@ -823,7 +823,8 @@ def test_retired_contract_is_not_deleted_when_the_lookup_fails(
         tmp_path, graph=graph, path=str(contract_file), data_contract_urn="id"
     )
 
-    assert not _soft_deleted_urns(list(src.get_workunits_internal()))
+    workunits, _ = _run_with_keeps(src)
+    assert not _soft_deleted_urns(workunits)
     assert any(
         w.title == "Could not read the data contracts of retired ODCS contracts"
         for w in src.report.warnings
@@ -1793,7 +1794,7 @@ def test_contract_id_reused_across_files_keys_only_the_first_files_contracts(
         tmp_path / "b.odcs.yaml", _VALID_CONTRACT_BODY.replace("name: t\n", "name: u\n")
     )
     src = _make_source(tmp_path, data_contract_urn="id", bind_to_physical_dataset=True)
-    workunits = list(src.get_workunits_internal())
+    workunits, _ = _run_with_keeps(src)
 
     assert {_mcp(wu).entityUrn for wu in _contract_workunits(workunits)} == {
         "urn:li:dataContract:test-contract-1/t"
@@ -8038,7 +8039,7 @@ def test_a_second_contract_on_a_table_keeps_its_context_in_its_description(
         }
     )
     src = ODCSSource(config=config, ctx=ctx)
-    workunits = list(src.get_workunits_internal())
+    workunits, _ = _run_with_keeps(src)
 
     assert len(_dataset_ai_contexts(workunits)[_PHYSICAL_URN]) == 1
     descriptions = [
@@ -8107,7 +8108,9 @@ def test_a_source_that_runs_this_one_keeps_what_an_unreadable_contract_wrote(
     assert keep.where("urn:li:tag:from-bad-file")
     assert keep.where("urn:li:dataset:(urn:li:dataPlatform:odcs,from-bad-file.t,PROD)")
     assert not keep.where(_PHYSICAL_URN)
-    assert not keep.where("urn:li:glossaryTerm:from-outer-source")
+    # The framework adds the terms its contracts refer to, as it does tags.
+    assert keep.where("urn:li:glossaryTerm:from-bad-file")
+    assert not keep.where("urn:li:container:from-outer-source")
 
 
 @pytest.mark.parametrize(
@@ -8159,3 +8162,51 @@ def test_a_source_that_runs_this_one_is_told_no_contract_could_be_read(
     _run_with_keeps(src)
 
     assert [f.title for f in src.report.failures] == ["No ODCS contract could be read"]
+
+
+def _keeps_if_written_before(src: ODCSSource, urn: str) -> bool:
+    return any(
+        wu.where(urn)
+        for wu in list(src.get_workunits_internal())
+        if isinstance(wu, StaleRemovalKeepPrevious)
+    )
+
+
+_OTHER_CONTRACT = "urn:li:dataContract:other-contract/t"
+
+
+def test_a_source_that_runs_this_one_keeps_retired_contracts_it_could_not_look_up(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
+    graph = _graph_with_contracts(False)
+    graph.get_entities.side_effect = RuntimeError("gms hiccup")
+
+    def run(urn: str) -> bool:
+        src = _make_source(
+            tmp_path,
+            graph=graph,
+            path=str(_write(tmp_path / "c.odcs.yaml", body)),
+            data_contract_urn="id",
+            verify_physical_urns_exist=False,
+            stateful_ingestion={"enabled": False},
+        )
+        return _keeps_if_written_before(src, urn)
+
+    assert run("urn:li:dataContract:test-contract-1/t")
+    assert not run(_OTHER_CONTRACT)
+
+
+def test_a_source_that_runs_this_one_keeps_an_unwritten_contracts_old_key(
+    tmp_path: pathlib.Path,
+) -> None:
+    def run(urn: str) -> bool:
+        src = _bound_with_graph(
+            tmp_path, _graph_with_table_contracts({_OTHER_CONTRACT: _live_contract()})
+        )
+        return _keeps_if_written_before(src, urn)
+
+    # The table has another contract, so this one isn't written. Its entry's key
+    # may have changed since an earlier run wrote it.
+    assert run("urn:li:dataContract:test-contract-1/old-key")
+    assert not run(_OTHER_CONTRACT)
