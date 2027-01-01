@@ -45,6 +45,7 @@ export const DEGREE_FILTER_NAME = 'degree';
 export const BROWSE_PATH_V2_FILTER_NAME = 'browsePathV2';
 export const HAS_ACTIVE_INCIDENTS_FILTER_NAME = 'hasActiveIncidents';
 export const HAS_SIBLINGS_FILTER_NAME = 'hasSiblings';
+export const HAS_LOGICAL_PARENT_FILTER_NAME = 'hasLogicalParent';
 export const CHART_TYPE_FILTER_NAME = 'type';
 export const LAST_MODIFIED_FILTER_NAME = 'lastModifiedAt';
 export const ASSERTION_TYPE_FILTER_NAME = 'assertionType';
@@ -170,6 +171,9 @@ export const FIELD_TO_LABEL: Record<string, string> = {
     },
     get hasSiblings() {
         return i18next.t('search:filters.siblings.hasSiblingsLabel');
+    },
+    get hasLogicalParent() {
+        return i18next.t('search:filters.logicalModel.title');
     },
     get [BROWSE_PATH_V2_FILTER_NAME]() {
         return i18next.t('search:fieldLabel.path');

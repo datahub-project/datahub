@@ -846,6 +846,11 @@ type FeatureFlagsConfig {
   showHasSiblingsFilter: Boolean!
 
   """
+  If turned on, show the "linked to a logical model" filter in search
+  """
+  showLogicalModelFilter: Boolean!
+
+  """
   If turned on, ingestion sources can be sorted and filtered by their latest run
   """
   showIngestionSourceLastRunControls: Boolean!

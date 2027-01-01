@@ -140,6 +140,7 @@ public class AppConfigResolverTest {
     when(mockFeatureFlags.isEntityVersioning()).thenReturn(false);
     when(mockFeatureFlags.isEntitySnapshotting()).thenReturn(false);
     when(mockFeatureFlags.isShowHasSiblingsFilter()).thenReturn(false);
+    when(mockFeatureFlags.isShowLogicalModelFilter()).thenReturn(false);
     when(mockFeatureFlags.isShowSearchBarAutocompleteRedesign()).thenReturn(false);
     when(mockFeatureFlags.isShowManageTags()).thenReturn(false);
     when(mockFeatureFlags.isShowIntroducePage()).thenReturn(false);
