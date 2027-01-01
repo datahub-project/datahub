@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### ODCS: what the source keeps is part of its work-unit stream ([#22713](https://github.com/datahub-project/datahub/pull/22713))
+
+**Affected:** custom code that runs the `odcs` source inside its own source, or that replaces its `stale_entity_removal_handler` to find out which entities to keep. Recipes that use `type: odcs` need no change.
+
+**Before:** `odcs` called `stale_entity_removal_handler.add_entity_to_state(...)` for data contracts it left in place without writing them.
+
+**Now:** `odcs` yields `StaleRemovalForceKeep` and `StaleRemovalKeepPrevious` from `get_workunits_internal()`, next to the metadata. A replaced handler no longer hears about these contracts, so a source that relies on one could soft-delete them.
+
+**What to do:** pass everything `get_workunits_internal()` yields on to your own source's stream, and remove the replaced handler. These objects have no URN or metadata, so check for `MetadataWorkUnit` before calling `get_urn()` or reading `metadata`.
+
 ### Ingestion: execution requests without an ingestion source now require Manage Metadata Ingestion ([#22692](https://github.com/datahub-project/datahub/pull/22692))
 
 **Affected:** API clients that submit `RUN_INGEST`, `TEST_CONNECTION`, or `PROBE_SOURCE` `dataHubExecutionRequestInput` aspects without a `source.ingestionSource` URN, users who run the `createTestConnectionRequest` GraphQL mutation using `EDIT_ENTITY` + `DELETE_ENTITY` on ingestion sources without the `Manage Metadata Ingestion` (`MANAGE_INGESTION`) platform privilege, and API clients that PATCH `dataHubExecutionRequestInput` or `dataHubIngestionSourceInfo`. Standard UI ingestion runs, scheduled runs, and CLI reporting are unchanged.

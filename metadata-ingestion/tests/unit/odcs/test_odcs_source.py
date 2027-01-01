@@ -15,7 +15,10 @@ from datahub.configuration.common import GraphError
 from datahub.configuration.git import GitInfo
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
-from datahub.ingestion.api.control_workunit import StaleRemovalForceKeep
+from datahub.ingestion.api.control_workunit import (
+    StaleRemovalForceKeep,
+    StaleRemovalKeepPrevious,
+)
 from datahub.ingestion.api.source import StructuredLogEntry
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.openapi import RelatedEntity
@@ -129,7 +132,7 @@ def _run_with_keeps(src: ODCSSource) -> Tuple[List[MetadataWorkUnit], Set[str]]:
     for wu in src.get_workunits_internal():
         if isinstance(wu, StaleRemovalForceKeep):
             kept.update(wu.urns)
-        else:
+        elif not isinstance(wu, StaleRemovalKeepPrevious):
             assert isinstance(wu, MetadataWorkUnit)
             workunits.append(wu)
     return workunits, kept
@@ -7844,7 +7847,7 @@ def test_without_state_unreadable_state_still_clears_what_the_contract_wrote(
         "get_last_checkpoint",
         side_effect=RuntimeError("gms hiccup"),
     ):
-        workunits = list(src.get_workunits_internal())
+        workunits = _run_with_keeps(src)[0]
 
     [wu] = _dataset_ai_contexts(workunits)[entity]
     assert _ai_context_of(wu) == AiContextClass()
@@ -8074,3 +8077,28 @@ def test_a_source_that_runs_this_one_inside_its_own_gets_its_keeps(
     _, kept_urns = _run_with_keeps(src)
 
     assert "urn:li:dataContract:test-contract-1/t" in kept_urns
+
+
+def test_a_source_that_runs_this_one_keeps_what_an_unreadable_contract_wrote(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Without its own checkpoint this source can't name the last run's urns, so
+    it has to ask for all of them."""
+    _write(tmp_path / "good.odcs.yaml", _VALID_CONTRACT_BODY)
+    _write(tmp_path / "bad.odcs.yaml", "kind: DataContract\nid: [unclosed\n")
+    src = _make_source(
+        tmp_path,
+        graph=_graph_with_contracts(False),
+        data_contract_urn="id",
+        bind_to_physical_dataset=True,
+        verify_physical_urns_exist=False,
+        stateful_ingestion={"enabled": False},
+    )
+
+    keeps = [
+        wu
+        for wu in src.get_workunits_internal()
+        if isinstance(wu, StaleRemovalKeepPrevious)
+    ]
+
+    assert any(keep.where("urn:li:dataContract:from-bad-file/t") for keep in keeps)

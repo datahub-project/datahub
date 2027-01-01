@@ -26,6 +26,7 @@ from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.control_workunit import (
     ControlWorkUnit,
     StaleRemovalForceKeep,
+    StaleRemovalKeepPrevious,
 )
 from datahub.ingestion.api.decorators import (
     SupportStatus,
@@ -874,9 +875,12 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._contract_entities: Dict[str, str] = {}
         # Contracts kept in the stale-removal state without being written.
         self._kept_contract_urns: Set[str] = set()
-        # Everything left in place without being written: also archived contracts,
-        # and the whole previous run when input is unread. Yielded as one keep.
+        # Everything left in place by urn without being written: also archived
+        # contracts. Yielded as one keep.
         self._force_kept_urns: Set[str] = set()
+        # Set when input is unread and the whole last run is kept: the urns this
+        # run soft-deleted itself, which are the only ones not kept.
+        self._pause_except: Optional[Set[str]] = None
         # Id-keyed contract urns of this run's schema entries, and those of
         # them with assertions that weren't written.
         self._entry_contract_urns: Set[str] = set()
@@ -4546,11 +4550,20 @@ class ODCSSource(StatefulIngestionSourceBase):
         yield from ()
 
     def _pause_stale_removal(self, unread: List[str], removed: Set[str]) -> None:
-        previous = self._previous_run_contract_urns() - removed
-        if not previous:
+        # Anything the last run wrote may come from what couldn't be read. Kept
+        # even if this source sees no last run: one that runs it may have one.
+        self._pause_except = set(removed)
+        if not self._previous_run_contract_urns() - removed:
             return
-        # Anything the previous run wrote may come from what couldn't be read.
-        self._force_kept_urns.update(previous)
+        if not (self.report.contracts_parsed or self.report.contracts_without_schema):
+            # Keeping the whole last run satisfies stale removal's own check for
+            # an empty run.
+            self.report.failure(
+                title="No ODCS contract could be read",
+                message="Every contract was skipped, so nothing was ingested and "
+                "nothing an earlier run wrote is soft-deleted.",
+                context=f"skipped={self.report.contracts_skipped}",
+            )
         context = f"unread={', '.join(unread[:5])}"
         if len(unread) > 5:
             context += f" (+{len(unread) - 5} more)"
@@ -5464,6 +5477,12 @@ class ODCSSource(StatefulIngestionSourceBase):
             yield StaleRemovalForceKeep(
                 urns=sorted(self._force_kept_urns),
                 reason="ODCS entities left as an earlier run wrote them",
+            )
+        pause_except = self._pause_except
+        if pause_except is not None:
+            yield StaleRemovalKeepPrevious(
+                where=lambda urn: urn not in pause_except,
+                reason="part of the ODCS run couldn't be read",
             )
 
         # Surface the silent-by-default case: logical datasets were emitted but
