@@ -320,7 +320,7 @@ def test_a_handler_written_before_keeps_still_works(
     assert not runner.report.failures
 
 
-@pytest.mark.parametrize("urns", [_urn("a"), ["a"]])
+@pytest.mark.parametrize("urns", [_urn("a"), ["a"], ["urn:li:dataset:a"]])
 def test_force_keep_rejects_what_is_not_a_list_of_urns(
     urns: Union[str, List[str]],
 ) -> None:

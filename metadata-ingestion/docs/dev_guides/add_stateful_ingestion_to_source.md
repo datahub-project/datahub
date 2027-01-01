@@ -154,7 +154,7 @@ def _is_unchanged(self, urn: str) -> bool:
 - Use `StaleRemovalKeepPrevious` for unchanged parts, even if you know their URNs. A run that emits
   nothing and only yields `StaleRemovalForceKeep` fails, because that doesn't show that the source
   was read.
-- A keep needs a last run to select from. Without one, for example after a state reset, do a full
+- `StaleRemovalKeepPrevious` needs a last run to select from. Without one, for example after a state reset, do a full
   run, or the parts you skip are never cleaned up.
 - Yield keeps from `get_workunits_internal()`, not while profiling: stale removal has already run by
   then, so the entities are soft-deleted before the run reports the lost keep.
