@@ -9,8 +9,10 @@ import com.linkedin.metadata.messaging.ConsumerGroupLagSnapshot;
 import com.linkedin.metadata.messaging.PartitionLagSnapshot;
 import com.linkedin.metadata.messaging.TopicLagSnapshot;
 import com.linkedin.metadata.queue.MetadataQueueStore;
+import com.linkedin.metadata.queue.PartitionOffsetSkew;
 import com.linkedin.metadata.queue.QueueTopicMetadata;
 import com.linkedin.mxe.TopicConvention;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.testng.annotations.BeforeMethod;
@@ -58,5 +60,31 @@ public class PgQueueConsumerLagPortTest {
     assertEquals(p0.getMetadata(), "STUCK_AHEAD");
     PartitionLagSnapshot p1 = topic.getPartitions().get("1");
     assertEquals(p1.getAheadBy(), null);
+  }
+
+  @Test
+  public void mclVersionedLag_reportsSkippedMessagesUntilReset() {
+    when(store.fetchTopic(TOPIC))
+        .thenReturn(Optional.of(new QueueTopicMetadata(7L, 1, Optional.empty())));
+    when(store.partitionMaxEnqueueSeqs(7L, 1)).thenReturn(Map.of(0, 160L));
+    when(store.getCommittedOffset(GROUP, 7L, 0)).thenReturn(150L);
+    when(store.detectOffsetAheadOfLog(GROUP, 7L, 1))
+        .thenReturn(
+            List.of(
+                PartitionOffsetSkew.builder()
+                    .consumerGroup(GROUP)
+                    .topicId(7L)
+                    .partitionId(0)
+                    .committedOffset(150L)
+                    .maxSeq(160L)
+                    .resumeAfter(100L)
+                    .build()));
+
+    PartitionLagSnapshot p0 =
+        port.mclVersionedLag(false, true).getTopics().get(TOPIC).getPartitions().get("0");
+
+    assertEquals(p0.getMetadata(), "STUCK_AHEAD");
+    assertEquals(p0.getLag(), Long.valueOf(10L));
+    assertEquals(p0.getAheadBy(), null);
   }
 }

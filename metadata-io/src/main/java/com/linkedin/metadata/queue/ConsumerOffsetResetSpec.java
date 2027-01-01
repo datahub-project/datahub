@@ -12,6 +12,8 @@ public class ConsumerOffsetResetSpec {
   @Nullable String topicName;
   @Nullable Integer partitionId;
 
-  /** When true (default), only reset partitions where committed offset is ahead of the log. */
+  /**
+   * When true (default), only reset partitions where committed offset is, or was, ahead of the log.
+   */
   @Builder.Default boolean onlyStuckAhead = true;
 }

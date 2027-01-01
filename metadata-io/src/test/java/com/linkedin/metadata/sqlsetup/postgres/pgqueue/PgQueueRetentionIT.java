@@ -9,9 +9,11 @@ import com.linkedin.metadata.EbeanTestUtils;
 import com.linkedin.metadata.PostgresTestUtils;
 import com.linkedin.metadata.config.postgres.PgQueueSetupOptions;
 import com.linkedin.metadata.config.postgres.PostgresSqlSetupProperties;
+import com.linkedin.metadata.queue.ConsumerOffsetResetReport;
 import com.linkedin.metadata.queue.ConsumerOffsetResetSpec;
 import com.linkedin.metadata.queue.MetadataQueueStore;
 import com.linkedin.metadata.queue.PartitionMaintenanceFailure;
+import com.linkedin.metadata.queue.PartitionOffsetSkew;
 import com.linkedin.metadata.queue.PgQueueMaintenanceMonitor;
 import com.linkedin.metadata.queue.PriorityBandConfig;
 import com.linkedin.metadata.queue.QueueMessageHandle;
@@ -31,6 +33,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +44,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.LongStream;
+import javax.annotation.Nullable;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
@@ -498,6 +502,164 @@ public class PgQueueRetentionIT {
   }
 
   @Test
+  public void groupThatWasStuckAheadIsProtectedUntilItsOffsetIsReset() throws Exception {
+    setTopicRetention(Duration.ofDays(90));
+    makeLikeFirstRelease();
+    insertMessages(-1, 1, 100);
+    insertOffset(GROUP, 150);
+    migrate();
+    store.applyRetention();
+
+    // The log catches up with the offset, and the group reads on behind it
+    enqueue(50);
+    assertEquals(consume(), List.of());
+    store.applyRetention();
+    assertEquals(sequences(), sequence(1, 150));
+    enqueue(5);
+    assertEquals(consume(), sequence(151, 155));
+    store.applyRetention();
+    assertEquals(sequences(), sequence(1, 155));
+    PartitionOffsetSkew skew = store.detectOffsetAheadOfLog(GROUP, topicId, 1).get(0);
+    assertEquals(skew.getAheadBy(), 0L);
+    assertEquals(skew.getResumeAfter(), Long.valueOf(100));
+
+    ConsumerOffsetResetReport reset =
+        store.resetConsumerOffsets(ConsumerOffsetResetSpec.builder().build());
+
+    assertEquals(reset.getResets().get(0).getNewOffset(), 100L);
+    assertTrue(store.detectOffsetAheadOfLog(GROUP, topicId, 1).isEmpty());
+    assertEquals(consume(), sequence(101, 150), "the skipped messages, and no message twice");
+    store.applyRetention();
+    assertEquals(sequences(), List.of(155L));
+  }
+
+  /** Services of earlier versions and operators change offsets with plain SQL. */
+  @Test
+  public void onlyMovingTheOffsetBackEndsTheProtection() throws Exception {
+    insertMessages(-1, 1, 100);
+    insertOffset(GROUP, 150);
+    store.applyRetention();
+    String update = "UPDATE queue.metadata_queue_consumer_offset SET offset_value = ";
+
+    execute(update + "170");
+    execute(update + "160");
+    assertEquals(store.detectOffsetAheadOfLog(GROUP, topicId, 1).size(), 1);
+    enqueue(70);
+    store.applyRetention();
+    assertEquals(sequences(), sequence(1, 170));
+
+    execute(update + "100");
+    assertTrue(store.detectOffsetAheadOfLog(GROUP, topicId, 1).isEmpty());
+  }
+
+  @Test
+  public void commitDoesNotUndoAResetThatRunsAtTheSameTime() throws Exception {
+    enqueue(10);
+    assertEquals(consume(), sequence(1, 10));
+    enqueue(1);
+    List<QueueMessageHandle> handles =
+        receive(1).stream().map(QueueReceivedMessage::handle).toList();
+    try (Connection reset = database.dataSource().getConnection();
+        Statement statement = reset.createStatement()) {
+      statement.execute("UPDATE queue.metadata_queue_consumer_offset SET offset_value = 4");
+      Future<?> commit = executor.submit(() -> commit(handles));
+      awaitBlockedSession();
+      reset.commit();
+      commit.get(30, TimeUnit.SECONDS);
+    }
+
+    assertEquals(store.getCommittedOffset(GROUP, topicId, 0), 4L);
+  }
+
+  @Test
+  public void readerThatStartsDuringTheUpgradeUsesTheStoredSequence() throws Exception {
+    makeLikeFirstRelease();
+    insertOffset("other", 25);
+    List<Future<Map<Integer, Long>>> reads = new ArrayList<>();
+
+    migrate(
+        connection -> {
+          reads.add(executor.submit(() -> store.partitionMaxEnqueueSeqs(topicId, 1)));
+          try {
+            awaitBlockedSession();
+          } catch (Exception e) {
+            throw new IllegalStateException(e);
+          }
+        });
+
+    assertEquals(reads.get(0).get(30, TimeUnit.SECONDS), Map.of(0, 25L));
+  }
+
+  /** The owner of the queue runs services and retention; another role runs the setup. */
+  @Test
+  public void queueOwnerKeepsWorkingWhenAnotherRoleRunsTheSetup() throws Exception {
+    makeLikeFirstRelease();
+    replacePartitions(-20, 0);
+    insertMessages(-20, 1, 3);
+    // Lands in the default partition, so the setup creates partitions as well
+    insertMessages(-30, 4, 1);
+    String owner = databaseName + "_owner";
+    String admin = databaseName + "_admin";
+    try {
+      giveQueueTo(owner, admin);
+      execute("GRANT CREATE ON SCHEMA queue TO " + owner);
+
+      migrateAs(admin);
+
+      assertEquals(
+          queryStrings(
+              "SELECT relname FROM pg_class WHERE relnamespace = 'queue'::regnamespace"
+                  + " AND relkind IN ('r', 'p') AND relowner <> '"
+                  + owner
+                  + "'::regrole"),
+          List.of());
+      setTopicRetention(Duration.ofDays(1));
+      execute("SET LOCAL ROLE " + owner + "; SELECT queue.metadata_queue_apply_retention()");
+      assertEquals(
+          queryStrings(
+              "SELECT concat_ws('/', consecutive_failures, consecutive_skips,"
+                  + " last_failure_message) FROM queue.metadata_queue_maintenance_status"
+                  + " WHERE last_success_at IS NOT NULL"),
+          List.of("0/0"));
+      assertFalse(partitionDays().contains(-20L));
+      assertTrue(partitionDays().contains(4L));
+      execute(
+          "SET LOCAL ROLE "
+              + owner
+              + "; SELECT * FROM queue.metadata_queue_message_sequence,"
+              + " queue.metadata_queue_offset_skew");
+    } finally {
+      execute("DROP OWNED BY " + owner + ", " + admin + " CASCADE");
+      execute("DROP ROLE " + owner + ", " + admin);
+    }
+  }
+
+  /** PostgreSQL only lets a role own tables in a schema where it may create them. */
+  @Test
+  public void queueOwnerGetsPrivilegesIfItCannotOwnNewTables() throws Exception {
+    makeLikeFirstRelease();
+    replacePartitions(0, 0);
+    String owner = databaseName + "_owner";
+    String admin = databaseName + "_admin";
+    try {
+      giveQueueTo(owner, admin);
+
+      migrateAs(admin);
+
+      execute("SET LOCAL ROLE " + owner + "; SELECT queue.metadata_queue_apply_retention()");
+      assertEquals(
+          count(
+              "queue.metadata_queue_maintenance_status WHERE last_failure_message"
+                  + " LIKE '%permission denied for schema queue%'"),
+          1L,
+          "the owner cannot create partitions, and this is recorded");
+    } finally {
+      execute("DROP OWNED BY " + owner + ", " + admin + " CASCADE");
+      execute("DROP ROLE " + owner + ", " + admin);
+    }
+  }
+
+  @Test
   public void maintenanceOfAllTablesDoesNotTouchTheQueue() throws Exception {
     replacePartitions(-20, 0);
     insertMessages(-20, 1, 1);
@@ -555,6 +717,20 @@ public class PgQueueRetentionIT {
 
     assertEquals(failure.consecutiveSkips(), 3);
     assertEquals(failure.sqlState(), "55P03");
+  }
+
+  @Test
+  public void maintenanceFailureIsNotDescribedWithALaterSkip() throws Exception {
+    execute(
+        "UPDATE queue.metadata_queue_maintenance_status SET consecutive_failures = 1,"
+            + " last_failure_at = '2020-01-01Z', last_failure_sqlstate = 'XX000',"
+            + " last_failure_message = 'broken', consecutive_skips = 1, last_skip_at = now(),"
+            + " last_skip_message = 'locked'");
+
+    PartitionMaintenanceFailure failure = store.partitionMaintenanceFailure().orElseThrow();
+
+    assertEquals(failure.occurredAt(), Instant.parse("2020-01-01T00:00:00Z"));
+    assertEquals(failure.message(), "broken");
   }
 
   /** Services can be deployed before the setup step has run. */
@@ -733,6 +909,14 @@ public class PgQueueRetentionIT {
   }
 
   private void migrate(MigrationHook beforeCommit) throws Exception {
+    migrate(beforeCommit, null);
+  }
+
+  private void migrateAs(String role) throws Exception {
+    migrate(connection -> {}, role);
+  }
+
+  private void migrate(MigrationHook beforeCommit, @Nullable String role) throws Exception {
     PostgresSqlSetupProperties properties = new PostgresSqlSetupProperties();
     properties.getPgQueue().setEnabled(true);
     properties.getPgQueue().setSchema("queue");
@@ -742,6 +926,11 @@ public class PgQueueRetentionIT {
     PgQueueSetupOptions options = properties.buildPgQueueOptions();
     try (Connection connection = database.dataSource().getConnection()) {
       connection.setAutoCommit(true);
+      if (role != null) {
+        try (Statement statement = connection.createStatement()) {
+          statement.execute("SET ROLE " + role);
+        }
+      }
       SqlMigrationModule module =
           PgQueueSqlMigrationModules.from(
               options,
@@ -758,21 +947,56 @@ public class PgQueueRetentionIT {
                           "public", "queue", "metadata_queue"))
                   .build());
       MigrationHook postMigrate = module.getPostMigrate();
-      PostgresSqlMigrationRunner.migrate(
-          connection,
-          SqlMigrationModule.builder()
-              .migrationNamespace(module.getMigrationNamespace())
-              .targetSchema(module.getTargetSchema())
-              .classpathLocation(module.getClasspathLocation())
-              .ledgerTableName(module.getLedgerTableName())
-              .tokenReplacements(module.getTokenReplacements())
-              .postMigrate(
-                  c -> {
-                    postMigrate.run(c);
-                    beforeCommit.run(c);
-                  })
-              .build());
+      try {
+        PostgresSqlMigrationRunner.migrate(
+            connection,
+            SqlMigrationModule.builder()
+                .migrationNamespace(module.getMigrationNamespace())
+                .targetSchema(module.getTargetSchema())
+                .classpathLocation(module.getClasspathLocation())
+                .ledgerTableName(module.getLedgerTableName())
+                .tokenReplacements(module.getTokenReplacements())
+                .postMigrate(
+                    c -> {
+                      postMigrate.run(c);
+                      beforeCommit.run(c);
+                    })
+                .build());
+      } finally {
+        try (Statement statement = connection.createStatement()) {
+          statement.execute("RESET ROLE");
+        }
+      }
     }
+  }
+
+  /** Makes {@code owner} own the queue, and {@code admin} a member of it that runs the setup. */
+  private void giveQueueTo(String owner, String admin) throws Exception {
+    execute("CREATE ROLE " + owner + "; CREATE ROLE " + admin + " IN ROLE " + owner);
+    execute("GRANT CREATE ON DATABASE " + databaseName + " TO " + admin);
+    execute("GRANT ALL ON SCHEMA public, queue TO " + admin);
+    execute("GRANT USAGE ON SCHEMA queue TO " + owner);
+    execute("GRANT ALL ON SCHEMA public TO " + owner);
+    execute("GRANT ALL ON ALL TABLES IN SCHEMA public TO " + owner);
+    for (String object :
+        queryStrings(
+            "SELECT format('TABLE %s', oid::regclass) FROM pg_class"
+                + " WHERE relnamespace = 'queue'::regnamespace AND relkind IN ('r', 'p')"
+                + " UNION ALL SELECT format('FUNCTION %s', oid::regprocedure) FROM pg_proc"
+                + " WHERE pronamespace = 'queue'::regnamespace")) {
+      execute("ALTER " + object + " OWNER TO " + owner);
+    }
+  }
+
+  private void awaitBlockedSession() throws Exception {
+    for (int i = 0; i < 100; i++) {
+      if (count("pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+          > 0) {
+        return;
+      }
+      Thread.sleep(100);
+    }
+    throw new AssertionError("no session is waiting for a lock");
   }
 
   /** Partitions are kept for the longest topic retention and two more intervals. */
@@ -803,7 +1027,16 @@ public class PgQueueRetentionIT {
     execute("DELETE FROM " + ledger + " WHERE version IN ('V002', 'V003')");
     execute("DROP TRIGGER metadata_queue_assign_enqueue_seq ON " + MESSAGE);
     execute(
-        "DROP TABLE queue.metadata_queue_message_sequence, queue.metadata_queue_maintenance_status");
+        "DROP TABLE queue.metadata_queue_message_sequence, queue.metadata_queue_maintenance_status,"
+            + " queue.metadata_queue_offset_skew");
+    execute(
+        "DROP TRIGGER metadata_queue_clear_offset_skew ON queue.metadata_queue_consumer_offset");
+    for (String function :
+        queryStrings(
+            "SELECT oid::regprocedure FROM pg_proc WHERE pronamespace = 'queue'::regnamespace"
+                + " AND proname <> 'metadata_queue_apply_retention'")) {
+      execute("DROP FUNCTION " + function);
+    }
     for (String script :
         List.of("2 WHERE version LIKE 'R%main%'", "3 WHERE version LIKE 'R%part%'")) {
       execute("UPDATE " + ledger + " SET checksum = 'old', version_rank = " + script);

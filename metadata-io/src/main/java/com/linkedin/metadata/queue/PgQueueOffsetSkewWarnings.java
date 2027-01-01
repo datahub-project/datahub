@@ -8,7 +8,7 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Rate-limited WARN when a consumer group's offset is ahead of the pgQueue log for a topic
- * partition.
+ * partition, or was and has not been reset.
  */
 public final class PgQueueOffsetSkewWarnings {
 
@@ -33,16 +33,18 @@ public final class PgQueueOffsetSkewWarnings {
     lastWarnAtMs.put(key, now);
     LOG.warn(
         "pgQueue consumer offset ahead of message log (STUCK_AHEAD); consumer will not receive"
-            + " messages until an operator resets the offset (see docs/pgqueue-design.md)."
+            + " messages up to that offset, and skips them, until an operator resets the offset (see"
+            + " docs/pgqueue-design.md)."
             + " consumerGroup={} topicId={} topicName={} partitionId={} committedOffset={}"
-            + " maxSeq={} aheadBy={}",
+            + " maxSeq={} aheadBy={} resumeAfter={}",
         skew.getConsumerGroup(),
         skew.getTopicId(),
         skew.getTopicName(),
         skew.getPartitionId(),
         skew.getCommittedOffset(),
         skew.getMaxSeq(),
-        skew.getAheadBy());
+        skew.getAheadBy(),
+        skew.getResumeAfter());
   }
 
   public void warnAll(@Nonnull Iterable<PartitionOffsetSkew> skews) {

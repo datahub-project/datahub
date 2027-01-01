@@ -54,6 +54,8 @@ from datahub.pgqueue.lease_markers import ACKED_LOCK_OWNER, ACKED_LOCKED_UNTIL
 from datahub.pgqueue.offset_skew import (
     PartitionOffsetSkew,
     offset_ahead_by,
+    recorded_skew_check_is_due,
+    warn_all,
     warn_if_ahead,
 )
 from datahub.pgqueue.priority_bands import (
@@ -167,6 +169,7 @@ class PgQueueRepository:
             schema, table_prefix, "consumer_registration"
         )
         self._maintenance_status = f'"{schema}".{table_prefix}_maintenance_status'
+        self._offset_skew = f'"{schema}".{table_prefix}_offset_skew'
         self._apply_retention = qualified_apply_retention_function(schema, table_prefix)
         self._lease = qualified_table(schema, table_prefix, "message_group_lease")
         # Per-process caches for immutable catalog rows (aligned with Java EbeanPostgresMetadataQueueStore).
@@ -631,12 +634,13 @@ class PgQueueRepository:
         committed_by_partition = self._load_committed_offsets_for_topic(
             conn, consumer_group, topic_id, partition_count
         )
+        recorded = self._load_recorded_offset_skews(conn, consumer_group, topic_id)
         skewed: List[PartitionOffsetSkew] = []
         for p in range(partition_count):
             max_seq = max_seqs.get(p, 0)
             committed = committed_by_partition.get(p, 0)
             ahead_by = offset_ahead_by(committed_offset=committed, max_seq=max_seq)
-            if ahead_by > 0:
+            if ahead_by > 0 or p in recorded:
                 skewed.append(
                     PartitionOffsetSkew(
                         consumer_group=consumer_group,
@@ -646,9 +650,29 @@ class PgQueueRepository:
                         committed_offset=committed,
                         max_seq=max_seq,
                         ahead_by=ahead_by,
+                        resume_after=recorded.get(p),
                     )
                 )
         return skewed
+
+    def _load_recorded_offset_skews(
+        self, conn: PGConnection, consumer_group: str, topic_id: int
+    ) -> Dict[int, int]:
+        """``resume_after`` by partition, for offsets that were ahead of the log and not reset."""
+        with conn.cursor() as cur:
+            # Databases that were set up by an older server do not have the table
+            cur.execute("SELECT to_regclass(%s) IS NOT NULL", (self._offset_skew,))
+            row = cur.fetchone()
+            if row is None or not row[0]:
+                return {}
+            cur.execute(
+                f"""
+                SELECT partition_id, resume_after FROM {self._offset_skew}
+                WHERE consumer_group = %s AND topic_id = %s
+                """,
+                (consumer_group, topic_id),
+            )
+            return {int(r[0]): int(r[1]) for r in cur.fetchall()}
 
     def _select_candidate_handles_for_priority(
         self,
@@ -912,6 +936,12 @@ class PgQueueRepository:
         conn.autocommit = False
         try:
             vis_secs = visibility_timeout.total_seconds()
+            if recorded_skew_check_is_due(consumer_group, topic_id):
+                warn_all(
+                    self.detect_offset_ahead_of_log(
+                        conn, consumer_group, topic_id, max(partition_ids) + 1
+                    )
+                )
             combined: List[PgQueueReceivedMessage] = []
             remaining = max_messages
             for pid in partition_ids:
@@ -985,6 +1015,13 @@ class PgQueueRepository:
                 FROM nxt WHERE new_offset > offset_value
                 ON CONFLICT (consumer_group, topic_id, partition_id)
                 DO UPDATE SET offset_value = GREATEST(co.offset_value, EXCLUDED.offset_value)
+                -- The subquery sees the offset that new_offset was computed from. If the offset
+                -- was reset since, keep the reset: the next commit continues from there.
+                WHERE co.offset_value >= COALESCE((
+                  SELECT o.offset_value FROM {self._consumer_offset} o
+                  WHERE o.consumer_group = co.consumer_group
+                    AND o.topic_id = co.topic_id AND o.partition_id = co.partition_id
+                ), 0)
                 """,
                 (consumer_group, topic_id, partition_id, ACKED_LOCK_OWNER),
             )

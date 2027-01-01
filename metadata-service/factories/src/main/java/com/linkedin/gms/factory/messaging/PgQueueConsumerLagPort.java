@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
@@ -101,6 +102,9 @@ public class PgQueueConsumerLagPort implements ConsumerLagPort {
     int partitionCount = meta.get().partitionCount();
     Map<Integer, Long> maxSeqs =
         metadataQueueStore.partitionMaxEnqueueSeqs(topicId, partitionCount);
+    Map<Integer, PartitionOffsetSkew> skews =
+        metadataQueueStore.detectOffsetAheadOfLog(consumerGroupId, topicId, partitionCount).stream()
+            .collect(Collectors.toMap(PartitionOffsetSkew::getPartitionId, skew -> skew));
     Map<String, PartitionLagSnapshot> partitions = new LinkedHashMap<>();
     List<Long> lags = new ArrayList<>();
     for (int p = 0; p < partitionCount; p++) {
@@ -108,18 +112,13 @@ public class PgQueueConsumerLagPort implements ConsumerLagPort {
       long committed = metadataQueueStore.getCommittedOffset(consumerGroupId, topicId, p);
       long lag = Math.max(0L, lastSeq - committed);
       long aheadBy = Math.max(0L, committed - lastSeq);
-      if (aheadBy > 0) {
+      PartitionOffsetSkew skew = skews.get(p);
+      if (skew != null) {
         PgQueueOffsetSkewWarnings.getInstance()
-            .warnIfAhead(
-                PartitionOffsetSkew.builder()
-                    .consumerGroup(consumerGroupId)
-                    .topicId(topicId)
-                    .topicName(topicName)
-                    .partitionId(p)
-                    .committedOffset(committed)
-                    .maxSeq(lastSeq)
-                    .aheadBy(aheadBy)
-                    .build());
+            .warnIfAhead(skew.toBuilder().topicName(topicName).build());
+      }
+      // A group that new messages have caught up with consumes again, so its lag is real
+      if (aheadBy > 0) {
         lags.add(STUCK_AHEAD_EFFECTIVE_LAG);
       } else {
         lags.add(lag);
@@ -130,7 +129,7 @@ public class PgQueueConsumerLagPort implements ConsumerLagPort {
               .offset(committed)
               .lag(lag)
               .aheadBy(aheadBy > 0 ? aheadBy : null)
-              .metadata(aheadBy > 0 ? "STUCK_AHEAD" : null)
+              .metadata(aheadBy > 0 || skew != null ? "STUCK_AHEAD" : null)
               .build());
     }
     LagMetricsSnapshot metrics = ConsumerLagSnapshotMapper.lagMetricsFromPartitionLags(lags);

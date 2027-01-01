@@ -14,7 +14,7 @@ def test_detect_offset_ahead_of_log_one_cell() -> None:
     cursor_ctx = MagicMock()
     conn.cursor.return_value.__enter__.return_value = cursor_ctx
 
-    cursor_ctx.fetchall.side_effect = [[(0, 3)], [(0, 10)]]
+    cursor_ctx.fetchall.side_effect = [[(0, 3)], [(0, 10)], [(0, 2)]]
 
     skews = repo.detect_offset_ahead_of_log(
         conn, "cg", topic_id=1, partition_count=2, topic_name="t"
@@ -23,13 +23,14 @@ def test_detect_offset_ahead_of_log_one_cell() -> None:
     assert skews[0].partition_id == 0
     assert skews[0].ahead_by == 7
     assert skews[0].topic_name == "t"
+    assert skews[0].resume_after == 2
 
 
 def test_partition_emptied_by_retention_is_not_stuck() -> None:
     repo = PgQueueRepository("queue", "metadata_queue")
     conn = MagicMock()
     cursor = conn.cursor.return_value.__enter__.return_value
-    cursor.fetchall.side_effect = [[], [(0, 10)]]
+    cursor.fetchall.side_effect = [[], [(0, 10)], []]
 
     assert repo.detect_offset_ahead_of_log(conn, "cg", 1, partition_count=1) == []
 

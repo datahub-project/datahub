@@ -26,7 +26,8 @@ public class ConsumerOffsetResetRequest {
 
   @Schema(
       description =
-          "When true, only reset STUCK_AHEAD partitions (committed offset ahead of the log). "
+          "When true, only reset STUCK_AHEAD partitions (committed offset is, or was, ahead of the "
+              + "log), and continue with the messages that were skipped since. "
               + "When false, set every selected partition to the log end.",
       defaultValue = "true")
   private boolean onlyStuckAhead = true;

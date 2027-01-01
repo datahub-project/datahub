@@ -30,7 +30,8 @@ AS $fn$
         consecutive_failures = consecutive_failures + 1;
 $fn$;
 
--- Roles that can read messages may be separate from the one that runs the setup, and need the new tables as well.
+-- Roles that can read messages may be separate from the one that runs the setup, and need the new tables as well. The owner
+-- of the message table gets them at the end of R__maintenance_functions.
 DO $grants$
 DECLARE
     reader text;
@@ -43,9 +44,20 @@ BEGIN
             AND a.grantee <> c.relowner
     LOOP
         EXECUTE format(
-            'GRANT SELECT ON __PGQUEUE_PREFIX___message_sequence, __PGQUEUE_PREFIX___maintenance_status TO %s',
+            'GRANT SELECT ON __PGQUEUE_PREFIX___message_sequence, __PGQUEUE_PREFIX___maintenance_status, '
+                || '__PGQUEUE_PREFIX___offset_skew TO %s',
             reader
         );
+    END LOOP;
+    -- Whoever may change offsets may reset them
+    FOR reader IN
+        SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
+        FROM pg_class c, aclexplode(c.relacl) a
+        WHERE c.oid = '__PGQUEUE_PREFIX___consumer_offset'::regclass
+            AND a.privilege_type = 'UPDATE'
+            AND a.grantee <> c.relowner
+    LOOP
+        EXECUTE format('GRANT SELECT, DELETE ON __PGQUEUE_PREFIX___offset_skew TO %s', reader);
     END LOOP;
 END
 $grants$;

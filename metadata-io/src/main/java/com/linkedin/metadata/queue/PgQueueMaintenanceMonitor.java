@@ -47,7 +47,7 @@ public final class PgQueueMaintenanceMonitor {
                     + " new ones are not created (see docs/pgqueue-design.md).",
                 f.consecutiveFailures(),
                 f.consecutiveSkips(),
-                f.lastAttemptAt(),
+                f.occurredAt(),
                 f.sqlState(),
                 f.message(),
                 f.lastSuccessAt()));

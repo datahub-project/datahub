@@ -317,11 +317,15 @@ sequenceDiagram
 
 ### Offset ahead of log (STUCK_AHEAD)
 
-Each consumer group tracks progress separately per topic and partition. **STUCK_AHEAD** means the stored offset is past the end of the message log (often after a partial DB reset). The consumer keeps polling but receives nothing, and logs may look healthy.
+Each consumer group tracks progress separately per topic and partition. **STUCK_AHEAD** means the stored offset is past the end of the message log (often after a partial DB reset). The consumer keeps polling but receives nothing, and logs may look healthy. New messages up to the stored offset are skipped. Once the log has passed that offset, the group consumes again, but it has still not read the messages in between.
 
-**How to notice it:** search MAE/MCE logs for `STUCK_AHEAD`, or call the messaging consumer lag API with `detailed=true` and look for a positive `aheadBy` on a partition. An empty partition with a committed offset is normal and is not reported: retention can drop every message of a quiet partition, and new messages continue after the offset.
+**How to notice it:** search MAE/MCE logs for `STUCK_AHEAD`, or call the messaging consumer lag API with `detailed=true` and look for partitions with `STUCK_AHEAD` in `metadata`. `aheadBy` is only set while the offset is still ahead. Each retention run and the setup step record such groups in `*_offset_skew`; a group stays there, and is reported, until its offset is reset. An empty partition with a committed offset is normal and is not reported: retention can drop every message of a quiet partition, and new messages continue after the offset.
 
-**What to do:** reset the consumer offset for the affected consumer group, topic, and partition (or run a full environment reset in dev). Until then, retention keeps the consumed messages of that partition under [aggressive retention](#aggressive-retention). Once new messages get past the stored offset, the group continues from there, without the messages in between. On **MCL** topics, check every MAE hook consumer group registered on the topic, not only `generic-mae-consumer-job-client`. MCP has a single MCE group.
+**What to do:** reset the consumer offset for the affected consumer group, topic, and partition (or run a full environment reset in dev), with `POST /openapi/operations/messaging/consumer/offsets/reset`. By default the group continues after the newest message at the time the problem was recorded (`resume_after`), so it also gets the messages that it skipped since. It does not get messages again that it has already acked. With `onlyStuckAhead: false` it continues at the end of the log and does not get them. Moving `offset_value` back to `resume_after` with SQL works as well.
+
+Until the reset, [aggressive retention](#aggressive-retention) keeps the consumed messages of that partition, so the table grows. Age and size limits still apply. If the group is not used any more, unregister it with `DELETE /openapi/operations/messaging/consumers`.
+
+On **MCL** topics, check every MAE hook consumer group registered on the topic, not only `generic-mae-consumer-job-client`. MCP has a single MCE group.
 
 ### Sequence number overflow (known limitation)
 
@@ -382,6 +386,7 @@ Earlier versions could not drop expired partitions: retention failed with `canno
 - Consumer groups that were `STUCK_AHEAD` before the upgrade stay so, and the step logs a warning for each. [Reset their offsets](#offset-ahead-of-log-stuck_ahead).
 - It turns off `pg_partman`'s `automatic_maintenance` for the message table. If the `pg_cron` job is disabled, schedule the retention function yourself (see [pg_cron Maintenance](#pg_cron-maintenance)).
 - To get the lock, it waits for up to about two minutes while other transactions use the queue. Then it fails with `another session kept the queue tables locked`, and nothing is changed. Look for long or idle transactions in `pg_stat_activity` and run the upgrade again.
+- The step can run as another role than the owner of the message table. That role must be a superuser or a member of the owner role, because only owners can change tables. The owner gets everything that the step creates, for which it needs `CREATE` on the queue schema. Without that it only gets privileges, and the step logs a warning. Creating and dropping partitions needs ownership and `CREATE`, so run the retention function as the owner or as a superuser. Partitions created by a superuser can only be dropped by a superuser, so always use the same role.
 - The next retention run deletes the backlog of expired messages and partitions.
 - Moving the rows needs `pg_partman` 5.3 or later. With an older version the upgrade still succeeds, but logs `pgQueue: could not move rows out of the default partition`, and no partitions are created until `pg_partman` is upgraded (`ALTER EXTENSION pg_partman UPDATE`). The next retention run then moves the rows.
 - Producers and consumers of earlier versions, including Python clients (`acryl-datahub`), keep working during and after the upgrade. A cursor of an external event consumer that was already ahead of the queue before the upgrade stays ahead; reset it.
@@ -407,8 +412,8 @@ postgres:
 #### How It Works
 
 1. **Consumer registration** — Each poll cycle calls `registerConsumer(groupId, topicId)`, which upserts a row in `*_consumer_registration` and updates `last_heartbeat_at`.
-2. **Retention check** — For each message, does every registered consumer group on that topic have `offset_value >= enqueue_seq` for the message's `(topic_id, partition_id)`? Purge is skipped if any registered group is STUCK_AHEAD (`offset_value` is past the highest sequence used for that topic/partition).
-3. **Purge** — If all groups have caught up and no group is STUCK_AHEAD on that partition, the message is deleted immediately (even if `enqueued_at` is well within the normal retention window).
+2. **Retention check** — For each message, does every registered consumer group on that topic have `offset_value >= enqueue_seq` for the message's `(topic_id, partition_id)`? Purge is skipped if any registered group is [STUCK_AHEAD](#offset-ahead-of-log-stuck_ahead), or was and has not been reset since.
+3. **Purge** — If all groups have caught up and none of them is in `*_offset_skew` for that partition, the message is deleted immediately (even if `enqueued_at` is well within the normal retention window).
 
 #### Why Aggressive Retention?
 

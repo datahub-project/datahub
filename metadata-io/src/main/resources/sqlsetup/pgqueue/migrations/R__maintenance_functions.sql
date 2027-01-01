@@ -79,7 +79,15 @@ BEGIN
     ) next_unread ON true
     WHERE COALESCE(next_unread.enqueue_seq - 1, s.last_seq) > COALESCE(cur.offset_value, 0)
     ON CONFLICT (consumer_group, topic_id, partition_id)
-        DO UPDATE SET offset_value = GREATEST(co.offset_value, EXCLUDED.offset_value);
+        DO UPDATE SET offset_value = GREATEST(co.offset_value, EXCLUDED.offset_value)
+        -- The subquery sees the offset that this was computed from; if it was reset since, keep the reset
+        WHERE co.offset_value >= COALESCE((
+            SELECT o.offset_value
+            FROM __PGQUEUE_PREFIX___consumer_offset o
+            WHERE o.consumer_group = co.consumer_group
+                AND o.topic_id = co.topic_id
+                AND o.partition_id = co.partition_id
+        ), 0);
 END;
 $fn$;
 
@@ -124,6 +132,9 @@ DECLARE
     batch int := __BATCH_DELETE_LIMIT__;
     maintenance_start timestamptz;
 BEGIN
+    -- Before the deletes, which skip partitions with such an offset
+    PERFORM __PGQUEUE_PREFIX___record_offset_skew();
+
     -- Every delete below keeps the newest message of each topic partition (m_anchor). Its sequence is computed once per
     -- batch: a lookup per message gets slower with every batch, because it has to skip the rows deleted so far.
     i := 0;
@@ -228,8 +239,6 @@ BEGIN
                 FROM __PGQUEUE_PREFIX___message a
                 GROUP BY a.topic_id, a.partition_id
             ) m_anchor ON m_anchor.topic_id = ms.topic_id AND m_anchor.partition_id = ms.partition_id
-            LEFT JOIN __PGQUEUE_PREFIX___message_sequence used
-                ON used.topic_id = ms.topic_id AND used.partition_id = ms.partition_id
             WHERE t.aggressive_retention = true
                 AND EXISTS (
                     SELECT 1 FROM __PGQUEUE_PREFIX___consumer_registration cr
@@ -238,12 +247,11 @@ BEGIN
                 AND NOT EXISTS (
                     SELECT 1
                     FROM __PGQUEUE_PREFIX___consumer_registration cr_ahead
-                    INNER JOIN __PGQUEUE_PREFIX___consumer_offset co_ahead
-                        ON co_ahead.consumer_group = cr_ahead.consumer_group
-                        AND co_ahead.topic_id = ms.topic_id
-                        AND co_ahead.partition_id = ms.partition_id
+                    INNER JOIN __PGQUEUE_PREFIX___offset_skew skew
+                        ON skew.consumer_group = cr_ahead.consumer_group
+                        AND skew.topic_id = ms.topic_id
+                        AND skew.partition_id = ms.partition_id
                     WHERE cr_ahead.topic_id = ms.topic_id
-                        AND co_ahead.offset_value > used.last_seq
                 )
                 AND NOT EXISTS (
                     SELECT 1
@@ -308,3 +316,53 @@ __PGQUEUE_APPLY_RETENTION_PARTMAN_TAIL__
     END;
 END;
 $fn$;
+
+-- The setup can run as another role than the owner of the message table, e.g. as a superuser. Services and retention may
+-- run as that owner, so it gets everything that the setup created, including partitions: only an owner can drop them.
+DO $owner$
+DECLARE
+    queue_owner oid;
+    owned record;
+BEGIN
+    SELECT relowner INTO queue_owner FROM pg_class WHERE oid = '__PGQUEUE_PREFIX___message'::regclass;
+
+    FOR owned IN
+        SELECT 'TABLE' AS kind, c.oid::regclass::text AS name
+        FROM pg_class c
+        WHERE c.relowner <> queue_owner
+            AND (
+                c.oid IN (SELECT relid FROM pg_partition_tree('__PGQUEUE_PREFIX___message'::regclass))
+                OR c.oid IN (
+                    '__PGQUEUE_PREFIX___message_sequence'::regclass,
+                    '__PGQUEUE_PREFIX___offset_skew'::regclass,
+                    '__PGQUEUE_PREFIX___maintenance_status'::regclass
+                )
+            )
+        UNION ALL
+        SELECT 'FUNCTION', p.oid::regprocedure::text
+        FROM pg_proc p
+        WHERE p.proowner <> queue_owner
+            AND p.pronamespace = (SELECT relnamespace FROM pg_class WHERE oid = '__PGQUEUE_PREFIX___message'::regclass)
+            AND p.proname IN (
+                '__PGQUEUE_PREFIX___lock_for_maintenance',
+                '__PGQUEUE_PREFIX___assign_enqueue_seq',
+                '__PGQUEUE_PREFIX___record_offset_skew',
+                '__PGQUEUE_PREFIX___clear_offset_skew',
+                '__PGQUEUE_PREFIX___record_maintenance_failure',
+                '__PGQUEUE_PREFIX___drain_default_partition',
+                '__PGQUEUE_PREFIX___sync_partition_retention',
+                '__PGQUEUE_PREFIX___skip_deleted_messages',
+                '__PGQUEUE_PREFIX___last_partman_run',
+                '__PGQUEUE_PREFIX___apply_retention'
+            )
+    LOOP
+        BEGIN
+            EXECUTE format('ALTER %s %s OWNER TO %s', owned.kind, owned.name, queue_owner::regrole);
+        EXCEPTION WHEN insufficient_privilege THEN
+            EXECUTE format('GRANT ALL ON %s %s TO %s', owned.kind, owned.name, queue_owner::regrole);
+            RAISE WARNING 'pgQueue: % could not give % to %, which only got privileges on it: %',
+                current_user, owned.name, queue_owner::regrole, SQLERRM;
+        END;
+    END LOOP;
+END
+$owner$;
