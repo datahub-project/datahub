@@ -253,7 +253,9 @@ def test_commit_does_not_undo_a_concurrent_reset(conn: PGConnection, dsn: str) -
     other = psycopg2.connect(dsn)
     try:
         with other.cursor() as cur:
-            cur.execute("UPDATE queue.metadata_queue_consumer_offset SET offset_value = 4")
+            cur.execute(
+                "UPDATE queue.metadata_queue_consumer_offset SET offset_value = 4"
+            )
             with ThreadPoolExecutor(1) as executor:
                 commit = executor.submit(_consume, conn, repo, "group", 1)
                 for _ in range(100):
