@@ -40,6 +40,7 @@ function buildOkf(overrides: Partial<OkfProperties> = {}): OkfProperties {
         status: 'stable',
         description: 'How MAU is defined.',
         staleAfter: Date.now() - 1000,
+        staleAfterInvalid: false,
         verified: [{ by: 'human:alice', at: Date.UTC(2026, 5, 25) }],
         raw: RAW,
         frontmatter: JSON.stringify({

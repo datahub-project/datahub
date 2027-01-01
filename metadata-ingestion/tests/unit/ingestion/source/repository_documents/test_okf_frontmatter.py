@@ -60,6 +60,7 @@ def test_limit_applies_to_frontmatter_not_body() -> None:
     [
         ("---\ntype: Guide\n---\nBody", True),
         ("---\ntype: '  '\n---\nBody", False),
+        ("---\ntype:\n---\nBody", False),
         ("---\ntype: 3\n---\nBody", False),
         ("---\ntitle: Guide\n---\nBody", False),
     ],
@@ -69,8 +70,8 @@ def test_a_concept_needs_a_non_empty_string_type(content: str, concept: bool) ->
     parsed = parse_okf_frontmatter(content, path="guide.md", report=report)
     assert (parsed is not None) == concept
     assert is_okf_concept(read_okf_frontmatter(content).frontmatter) == concept
-    # A declared but unusable type is reported; a missing one is not.
-    assert report.okf_unresolved_values == int("type:" in content and not concept)
+    # A declared but unusable type is reported; a missing or empty one is not.
+    assert report.okf_unresolved_values == int(content.startswith("---\ntype: 3"))
 
 
 @pytest.mark.parametrize(
