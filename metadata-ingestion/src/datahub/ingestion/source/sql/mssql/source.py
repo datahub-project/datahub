@@ -115,6 +115,7 @@ from datahub.ingestion.source.sql.sql_config import (
     sql_structural_verdict,
 )
 from datahub.ingestion.source.sql.sql_report import SQLSourceReport
+from datahub.ingestion.source.sql.sql_utils import get_domain_wu
 from datahub.ingestion.source.sql.sqlalchemy_uri import make_sqlalchemy_uri
 from datahub.ingestion.source.sql.stored_procedures.base import (
     generate_procedure_lineage,
@@ -1620,6 +1621,15 @@ class SQLServerSource(SQLAlchemySource):
         if self.config.include_lineage:
             self.stored_procedures.append(procedure)
         yield from self.construct_job_workunits(data_job)
+        if self.config.domain and self.domain_registry:
+            yield from get_domain_wu(
+                dataset_name=procedure_full_name(
+                    procedure.db, procedure.schema, procedure.name
+                ),
+                entity_urn=data_job.urn,
+                domain_config=self.config.domain,
+                domain_registry=self.domain_registry,
+            )
 
     def _get_procedure_dependencies(
         self, conn: Connection, procedure: StoredProcedure
