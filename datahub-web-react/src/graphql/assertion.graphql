@@ -354,6 +354,11 @@ query getAssertionWithRunEvents($assertionUrn: String!) {
     assertion(urn: $assertionUrn) {
         urn
         ...assertionDetailsWithRunEvents
+        structuredProperties {
+            properties {
+                ...structuredPropertiesFields
+            }
+        }
     }
 }
 

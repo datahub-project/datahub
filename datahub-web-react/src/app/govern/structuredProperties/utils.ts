@@ -209,6 +209,7 @@ export const APPLIES_TO_ENTITIES = [
     EntityType.Metric,
     EntityType.SemanticModel,
     EntityType.Document,
+    EntityType.Assertion,
 ];
 
 export const getEntityTypeUrn = (entityRegistry: EntityRegistry, entityType: EntityType) => {
