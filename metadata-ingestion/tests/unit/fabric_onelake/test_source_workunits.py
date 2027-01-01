@@ -2,13 +2,23 @@
 containers and tables one ingestion emits, and how a failing Fabric call
 degrades to a warning or a failure instead of aborting the run."""
 
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from unittest.mock import create_autospec, patch
 
+import pytest
+
+from datahub.emitter.mce_builder import make_dataset_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.control_workunit import SourceWorkUnit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.source.fabric.onelake.source import FabricOneLakeSource
+from datahub.ingestion.run.pipeline import Pipeline
+from datahub.ingestion.source.fabric.onelake.report import FabricOneLakeSourceReport
+from datahub.ingestion.source.fabric.onelake.source import (
+    FabricOneLakeSource,
+    LakehouseSchemaKey,
+    WarehouseSchemaKey,
+)
 from datahub.metadata.schema_classes import StatusClass
 from datahub.sdk.container import Container
 from datahub.sdk.dataset import Dataset
@@ -204,3 +214,90 @@ def test_aggregator_failure_is_a_failure_not_a_crash(
     list(source.get_workunits_internal())
 
     assert "Failed to Generate Lineage / Usage" in log_titles(source.report.failures)
+
+
+def _schema_urn(item_id: str, schema_name: str) -> str:
+    item: Dict[str, Any] = {
+        "platform": "fabric-onelake",
+        "env": "PROD",
+        "workspace_id": WS.id,
+        "schema_name": schema_name,
+    }
+    if item_id == LH_ID:
+        return LakehouseSchemaKey(lakehouse_id=item_id, **item).as_urn()
+    return WarehouseSchemaKey(warehouse_id=item_id, **item).as_urn()
+
+
+def _table_urn(item_id: str, name: str) -> str:
+    return make_dataset_urn("fabric-onelake", f"{WS.id}.{item_id}.{name}", "PROD")
+
+
+@pytest.mark.parametrize(
+    ("unlistable", "emptied", "emptied_item", "emptied_tables"),
+    [
+        ("list_lakehouse_tables", "list_warehouse_tables", WH_ID, ["dbo.facts"]),
+        (
+            "list_warehouse_tables",
+            "list_lakehouse_tables",
+            LH_ID,
+            ["dbo.orders", "finance.refunds", "staging.tmp_load"],
+        ),
+    ],
+)
+def test_an_item_whose_tables_cannot_be_listed_survives_stale_removal(
+    tmp_path: Path,
+    unlistable: str,
+    emptied: str,
+    emptied_item: str,
+    emptied_tables: List[str],
+) -> None:
+    client = FakeOneLakeClient()
+
+    def run() -> FabricOneLakeSourceReport:
+        with patch(
+            "datahub.ingestion.source.fabric.onelake.source.OneLakeClient",
+            return_value=client,
+        ):
+            pipeline = Pipeline.create(
+                {
+                    "pipeline_name": "fabric-onelake-test",
+                    "source": {
+                        "type": "fabric-onelake",
+                        "config": {
+                            **REST_ONLY,
+                            **_ONE_OF_EACH,
+                            "stateful_ingestion": {
+                                "enabled": True,
+                                "fail_safe_threshold": 100,
+                                "state_provider": {
+                                    "type": "file",
+                                    "config": {"filename": str(tmp_path / "state")},
+                                },
+                            },
+                        },
+                    },
+                    "sink": {
+                        "type": "file",
+                        "config": {"filename": str(tmp_path / "out.json")},
+                    },
+                }
+            )
+        pipeline.run()
+        pipeline.raise_from_status()
+        report = pipeline.source.get_report()
+        assert isinstance(report, FabricOneLakeSourceReport)
+        return report
+
+    run()
+    with (
+        patch.object(client, unlistable, side_effect=RuntimeError("500")),
+        patch.object(client, emptied, return_value=iter([])),
+    ):
+        report = run()
+
+    assert "Failed to Process Tables" in log_titles(report.warnings)
+    # The emptied item loses its tables and schemas; the other loses nothing.
+    assert set(report.soft_deleted_stale_entities) == {
+        *(_table_urn(emptied_item, table) for table in emptied_tables),
+        *(_schema_urn(emptied_item, table.split(".")[0]) for table in emptied_tables),
+    }
