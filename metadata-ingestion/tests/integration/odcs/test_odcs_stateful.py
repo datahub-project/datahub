@@ -786,6 +786,7 @@ def test_a_cleared_description_is_reported_once_when_a_run_skips_a_file(
     contract_dir.mkdir()
     unreadable = contract_dir / "bad.odcs.yaml"
     removed: List[List[str]] = []
+    paused: List[bool] = []
     with patch(
         "datahub.ingestion.source.state_provider.datahub_ingestion_checkpointing_provider.DataHubGraph",
         mock_datahub_graph,
@@ -806,7 +807,13 @@ def test_a_cleared_description_is_reported_once_when_a_run_skips_a_file(
             )
             source = pipeline.source
             assert isinstance(source, ODCSSource)
-            removed.append(_removed_descriptions(source.get_report()))
+            report = source.get_report()
+            removed.append(_removed_descriptions(report))
+            paused.append(
+                any("Stale removal paused" in str(w.title) for w in report.warnings)
+            )
 
+    # Otherwise the run didn't keep the earlier targets, and proves nothing.
+    assert paused == [False, True, False]
     assert removed[1]
     assert removed[2] == []

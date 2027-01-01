@@ -1027,6 +1027,7 @@ _LFS_POINTER = (
         ),
         ("apiVersion: v3.1.0\nid: c2\n", {"strict_validation": True}),
         (_LFS_POINTER, {}),
+        ("\ufeffkind: DataContract\nid: [unclosed\n", {}),
         ("id: c2\nschema: [{name: b}]\ntags: [unclosed\n", {}),
         ("- " + _contract("c2", ["b"]).replace("\n", "\n  "), {}),
         ("<<<<<<< HEAD\n" + _contract("c2", ["b"]), {}),
@@ -1042,6 +1043,7 @@ _LFS_POINTER = (
         "kind-typo",
         "no-kind-or-schema",
         "git-lfs-pointer",
+        "byte-order-mark",
         "no-kind-inline-schema",
         "became-a-list",
         "merge-conflict",
@@ -1087,6 +1089,8 @@ def test_unbound_run_keeps_what_an_unreadable_contract_wrote(
     assert '"removed": true' not in (tmp_path / "run1.json").read_text()
     assert broken_run.soft_deleted == []
     assert _PAUSED in broken_run.warnings
+    [context] = [c for c in broken_run.warning_contexts if c.startswith("unread=")]
+    assert "b.yaml" in context and "a.yaml" not in context
     assert gone_run.soft_deleted == [_c("c2/b")]
     assert _PAUSED not in gone_run.warnings
 

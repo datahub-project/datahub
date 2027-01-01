@@ -1,3 +1,4 @@
+import codecs
 import contextlib
 import glob
 import json
@@ -542,7 +543,8 @@ def _may_be_contract(content: bytes) -> bool:
     Directories are scanned for every .yaml, so another tool's file must not
     count as an unreadable contract: it would stop cleanup in every run. Decided
     on the text, since a broken contract may not parse."""
-    text = content[:_CONTRACT_CHECK_BYTES].replace(b"\r\n", b"\n")
+    text = content[:_CONTRACT_CHECK_BYTES].removeprefix(codecs.BOM_UTF8)
+    text = text.replace(b"\r\n", b"\n")
     if not text.strip() or text.startswith(_GIT_LFS_POINTER):
         # Emptied, or replaced by a pointer to it: nothing says what it was.
         return True
