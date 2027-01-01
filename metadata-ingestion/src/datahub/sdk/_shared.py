@@ -132,7 +132,7 @@ def convert_training_metrics(
 ) -> List[models.MLMetricClass]:
     if isinstance(metrics, dict):
         return [
-            models.MLMetricClass(name=name, value=str(value))
+            models.MLMetricClass(name=name, value=None if value is None else str(value))
             for name, value in metrics.items()
         ]
     return metrics
@@ -143,7 +143,9 @@ def convert_hyper_params(
 ) -> List[models.MLHyperParamClass]:
     if isinstance(params, dict):
         return [
-            models.MLHyperParamClass(name=name, value=str(value))
+            models.MLHyperParamClass(
+                name=name, value=None if value is None else str(value)
+            )
             for name, value in params.items()
         ]
     return params
