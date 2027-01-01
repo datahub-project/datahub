@@ -7,15 +7,20 @@ matched as written. These tests go through `BigQueryFilter`, the filter the
 source actually uses.
 """
 
+import re
+from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
+from google.cloud.bigquery.dataset import DatasetListItem
 
 from datahub.configuration.common import AllowDenyPattern
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.agent.pattern_path import validate_pattern_at
+from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.source.bigquery_v2.bigquery import BigqueryV2Source
 from datahub.ingestion.source.bigquery_v2.bigquery_config import BigQueryV2Config
 from datahub.ingestion.source.bigquery_v2.bigquery_report import BigQueryV2Report
 from datahub.ingestion.source.bigquery_v2.bigquery_schema import (
@@ -35,7 +40,7 @@ _DOTTED_ENTRIES_AS_WRITTEN = (
 )
 
 
-def _filter(dataset_pattern: Dict[str, List[str]]) -> BigQueryFilter:
+def _filter(dataset_pattern: Dict[str, List[str] | bool]) -> BigQueryFilter:
     config = BigQueryV2Config.model_validate({"dataset_pattern": dataset_pattern})
     assert config.match_fully_qualified_names
     return BigQueryFilter(config, BigQueryV2Report())
@@ -46,6 +51,80 @@ def test_dataset_name_is_qualified_and_still_matches() -> None:
     assert filters.filter_config.dataset_pattern.allow == [r".*\.staging_events"]
     assert filters.is_dataset_allowed("staging_events", PROJECT)
     assert not filters.is_dataset_allowed("prod_events", PROJECT)
+
+
+def test_valid_inline_flag_survives_dataset_qualification() -> None:
+    with (
+        patch.object(BigQueryV2Config, "get_bigquery_client"),
+        patch.object(BigQueryV2Config, "get_projects_client"),
+    ):
+        ctx = PipelineContext(run_id="test")
+        source = BigqueryV2Source(
+            ctx,
+            BigQueryV2Config.model_validate(
+                {
+                    "project_id": PROJECT,
+                    "dataset_pattern": {"ignoreCase": False, "allow": ["(?i)events$"]},
+                }
+            ),
+        )
+    client = as_mock(source.bq_schema_extractor.schema_api.bq_client)
+    client.list_datasets.return_value = [
+        DatasetListItem(
+            {
+                "datasetReference": {"projectId": PROJECT, "datasetId": "EVENTS"},
+                "location": "US",
+            }
+        )
+    ]
+    page = MagicMock()
+    page.num_items = 0
+    page.__iter__.return_value = iter([])
+    client.query.return_value = SimpleNamespace(
+        job_id="synthetic-job",
+        result=lambda: SimpleNamespace(
+            api_request=object(), total_rows=0, pages=[page]
+        ),
+    )
+    datasets = source.bq_schema_extractor.schema_api.get_datasets_for_project_id(
+        PROJECT,
+        dataset_filter=lambda name: source.filters.is_dataset_allowed(name, PROJECT),
+    )
+    assert [dataset.name for dataset in datasets] == ["EVENTS"]
+
+
+@pytest.mark.parametrize(
+    ("entry", "dataset"),
+    [
+        ("(?i)events$", "EVENTS"),
+        ("(?im)^events$", "EVENTS"),
+        ("(?i)(?m)^events|archive$", "ARCHIVE"),
+        ("(?a)events$", "events"),
+        ("(?i:events)$", "EVENTS"),
+        ("(?:events)$", "events"),
+        ("(?=events)events$", "events"),
+        ("(?P<name>events)$", "events"),
+    ],
+)
+def test_qualify_dataset_patterns_with_inline_groups(entry: str, dataset: str) -> None:
+    allowed = _filter({"ignoreCase": False, "allow": [entry]})
+    assert allowed.is_dataset_allowed(dataset, PROJECT)
+    assert not allowed.is_dataset_allowed("audit_events", PROJECT)
+
+    denied = _filter({"ignoreCase": False, "deny": [entry]})
+    assert not denied.is_dataset_allowed(dataset, PROJECT)
+    assert denied.is_dataset_allowed("audit_events", PROJECT)
+
+
+def test_qualify_dataset_pattern_with_only_inline_flags() -> None:
+    filters = _filter({"deny": ["(?i)"]})
+    assert not filters.is_dataset_allowed("events", PROJECT)
+
+
+def test_qualifying_dataset_pattern_does_not_hide_invalid_inline_flags() -> None:
+    filters = _filter({"allow": ["(?q)events$"]})
+    with pytest.raises(re.error, match="unknown extension"):
+        filters.is_dataset_allowed("events", PROJECT)
 
 
 @pytest.mark.parametrize("dataset", ["a", "b"])
@@ -64,7 +143,14 @@ def test_deny_entry_denies_its_dataset(deny: List[str]) -> None:
 
 
 @pytest.mark.parametrize(
-    "entry", [f"{PROJECT}.*", f"{PROJECT}\\.prod_.*", ".*\\.prod_.*", ".*prod_.*"]
+    "entry",
+    [
+        f"{PROJECT}.*",
+        f"{PROJECT}\\.prod_.*",
+        ".*\\.prod_.*",
+        ".*prod_.*",
+        rf"(?i)^{PROJECT}\.PROD_.*",
+    ],
 )
 def test_entry_with_a_dot_is_matched_as_written(entry: str) -> None:
     filters = _filter({"allow": [entry]})
