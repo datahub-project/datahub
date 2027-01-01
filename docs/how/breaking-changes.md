@@ -15,6 +15,40 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### System update: a step that deletes the data of retired entity types, off by default
+
+**Affected:** operators of `SystemUpdate` and `SystemUpdateNonBlocking`, and Kubernetes deployments that give the system-update job its own service account. Nothing is deleted until deletes are turned on and a release retires an entity type.
+
+**Before:** data of a retired entity type or aspect stayed in every store.
+
+**Now:**
+
+- **Every `SystemUpdate` and `SystemUpdateNonBlocking` job records its release first**, with the tombstones it ships, in the `retiredCleanupHistory` aspect of the `dataHubUpgrade` entity. A release is the major.minor version; a hotfix belongs to its release. A version that can't be read, such as a dev build, is recorded but never counts. A rerun of the same version adds nothing, and the history keeps the last 50 entries.
+- **`SystemUpdateNonBlocking` gains a last step, `DeleteRetiredEntities`.** On Kubernetes it deletes only in the separate `SystemUpdateNonBlocking` job, after the rollout; the combined `SystemUpdate` job only reports. The step is optional: when it fails, the upgrade logs that and carries on.
+- **It deletes one release after the tombstone ships**, on an upgrade from a release that already had the tombstone, so a rollback to the previous release still finds its data. It waits on a rerun, a hotfix, a rollback, an unreadable version, or a history whose newest entry isn't the current version.
+- **It reports what it doesn't delete**, once per release, in the tombstone's record: `cleanupStatus` is `WAITING`, `NEEDS_ADMIN`, `READY`, `DELETED` or `SETTLED`, with `release`, `cameFromRelease`, `deleteAfterRelease` and `notDeletedReason`. A full run that finds nothing, in a release later than the one that deleted, settles the tombstone, and later runs skip it. Report-only runs never settle.
+- **On Kubernetes it waits for the previous version's pods to be gone:** the GMS, MCE consumer and MAE consumer Deployments (by the chart's `app.kubernetes.io/name` labels) must have finished rolling out, with every pod on the current template. It checks again before the first delete and before dropping indices. If it can't read Deployments or pods, nothing is deleted.
+- **It deletes nothing while anything else references the type.** Before writing, it reads every stored policy (a resource filter, privilege constraint or the older `resources` fields that name the type), graph edges into the type from other types, and stored filters and type lists that name the type: saved views (the record also lists what uses each view: the global default view, users' default views and MCP servers), form assignment filters and metadata test definitions. Any of these skips the tombstone until an admin removes it. Policies are never edited, because removing a value can widen what a policy grants.
+- **Records that exist only for entities of the type are deleted first**, each as the product deletes that kind: incidents on the type, assertions on it, and version sets of it. Schema fields of the type are deleted by urn from each store, with no delete hooks, since the entity service refuses their urns once the type is gone. A record also about an entity of another type is kept and skips the tombstone.
+- **Then the type's own data:** every row of the type's urns in primary storage, every aspect and version, in batches without change log events; its documents in the Search V3 entity indices, its graph edges and its system metadata, by throttled delete-by-query tasks; then its own indices (its Search V2 entity index, semantic index and timeseries aspect indices). Lineage between two other entities that passed through an entity of the type keeps its edge: only its `via` is cleared. With a Neo4j graph the type's nodes and their relationships are deleted in batches. Aspect tombstones are reported but their data isn't deleted yet.
+- **Each tombstone's outcome is saved** as the `dataHubUpgradeResult` of `urn:li:dataHubUpgrade:delete-retired-entities-tombstone-<key>` (or `...-report-only-tombstone-<key>`), with `count.<store>.<found|deleted|skipped|failed>`, `<store>.level` and up to 20 samples per `STOP` store. The step also emits the `datahub.system_update.delete_retired_entities.items`, `.tombstones` and `.duration` metrics and one JSON log line per tombstone and per run.
+- **Docker Compose runs the step in the combined `system-update` job**, after `docker compose up` has removed the previous version's containers. Don't run `system-update` on its own during an upgrade while a previous-version GMS keeps serving.
+- The Elasticsearch 8 client now forwards `conflicts`, `refresh`, the batch size, slices, throttle and timeout of delete-by-query and update-by-query requests, as the OpenSearch client does.
+
+New settings (system-update):
+
+- `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_ENABLED` (default `false`): turns deletes on. Without it every tombstone runs report-only.
+- `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_PAUSED_TOMBSTONES`, `..._IMMEDIATE_DELETE_TOMBSTONES`, `..._FORCE_RESCAN_TOMBSTONES` (default empty): comma-separated tombstones (`oldType` or `dataset.oldAspect`) to pause, to delete in the release that ships them without the wait, or to scan again even if settled (`all` for every one).
+- `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_ROLLOUT_WAIT_SECONDS` (default `600`): how long to wait for the rollout.
+- `SYSTEM_UPDATE_DELETE_RETIRED_IN_COMBINED_JOB` (default `false`; the Docker Compose files set `true`): lets the combined job delete off Kubernetes.
+- `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_PRIMARY_STORAGE_BATCH_SIZE` (default `500`), `..._SEARCH_DELETE_BATCH_SIZE` (default `1000`) and `..._SEARCH_DELETE_REQUESTS_PER_SECOND` (default `1000`).
+
+**What to do:**
+
+- On Kubernetes, give the system-update job's service account `list` on `pods` (core group), in addition to `get` and `list` on `deployments` (group `apps`). If the GMS Deployment's labels differ from the chart's, for example after a `nameOverride`, nothing is deleted.
+- Before the first release that retires a name, ship a release that records the history, and roll back only to releases that record it.
+- Turn deletes on with `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_ENABLED=true` when you are ready; until then the step only reports.
+
 ### Retired entity types and aspects read as gone, and writes can't add them
 
 **Affected:** deployments whose `entity-registry.yml` lists entity types or aspects under `retired`, and clients that write or delete data of a retired entity type or aspect. A registry with no `retired` section behaves as before.
