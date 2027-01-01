@@ -27,6 +27,14 @@ connection either.
 Every command prints JSON, and the exit code says who has to act: **2** the caller's input is wrong,
 **3** the source could not be reached or read, **1** a defect in DataHub or the connector.
 
+### Running a probe from DataHub
+
+The GraphQL mutation `createProbeSourceRequest` runs one `probe run` command on the executor, the way
+`createTestConnectionRequest` runs a connection test, and works for every source with a probe. It
+returns the urn of an execution request. Once that request has finished, its structured report holds
+what `probe run --report-to` writes, plus `supported`, which is `false` when the executor's `datahub`
+is too old to have the probe. A probe that gave no answer fails, with the reason in `error`.
+
 ## The minimal provider
 
 **A SQLAlchemy-family source gets a provider without writing one.** A config inheriting

@@ -95,6 +95,14 @@ extend type Mutation {
   createTestConnectionRequest(input: CreateTestConnectionRequestInput!): String
 
   """
+  Create a request to run one read-only probe command against a recipe's source, such as listing its
+  databases, topics or folders. Returns the urn of the execution request; its `structuredReport`
+  holds the result as JSON.
+  input: Input required for creating a probe source request
+  """
+  createProbeSourceRequest(input: CreateProbeSourceRequestInput!): String
+
+  """
   Rollback a specific ingestion execution run based on its runId
   """
   rollbackIngestion(input: RollbackIngestionInput!): String
@@ -270,6 +278,51 @@ input CreateTestConnectionRequestInput {
   Advanced: The version of the ingestion framework to use
   """
   version: String
+}
+
+"""
+Input for creating a probe source request
+"""
+input CreateProbeSourceRequestInput {
+  """
+  A JSON-encoded recipe
+  """
+  recipe: String!
+
+  """
+  The probe command to run, as listed for the source by `datahub recipe probe methods`,
+  e.g. "topics" for Kafka
+  """
+  command: String!
+
+  """
+  JSON-encoded parameters of that command, e.g. {"schema": "public"}
+  """
+  params: String
+
+  """
+  The most items to return, from 1 to 1000. Defaults to 200. A command that has a limit of its own
+  takes it through `params`.
+  """
+  limit: Int
+
+  """
+  Advanced: The version of the ingestion framework to use
+  """
+  version: String
+
+  """
+  Urn of an existing ingestion source to run the probe like: on its executor, and with its version,
+  extra pip packages and environment variables. The recipe still comes from this input, so unsaved
+  edits can be probed.
+  """
+  ingestionSourceUrn: String
+
+  """
+  Advanced: The executor to run the probe on. Defaults to that of the ingestion source, if one is
+  given, and to the default executor otherwise.
+  """
+  executorId: String
 }
 
 """

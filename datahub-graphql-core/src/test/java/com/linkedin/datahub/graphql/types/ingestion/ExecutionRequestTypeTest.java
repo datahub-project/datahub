@@ -1,11 +1,13 @@
 package com.linkedin.datahub.graphql.types.ingestion;
 
 import static com.linkedin.datahub.graphql.TestUtils.getMockAllowContext;
+import static com.linkedin.datahub.graphql.TestUtils.getMockDenyContext;
 import static com.linkedin.datahub.graphql.types.ingestion.TestUtils.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertThrows;
+import static org.testng.Assert.assertTrue;
 
 import com.datahub.authentication.Authentication;
 import com.google.common.collect.ImmutableList;
@@ -15,6 +17,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.ExecutionRequest;
+import com.linkedin.datahub.graphql.util.AspectUtils;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.execution.ExecutionRequestInput;
@@ -98,6 +101,33 @@ public class ExecutionRequestTypeTest {
     verifyExecutionRequestResult(executionRequest1, requestResult);
     // Assert second element is null.
     assertNull(result.get(1));
+  }
+
+  @Test
+  public void testAProbeIsOnlyVisibleToThoseWhoCanManageIngestion() throws Exception {
+    assertEquals(
+        loadWithTask("PROBE_SOURCE", getMockAllowContext()).getData().getUrn(), TEST_1_URN);
+    assertNull(loadWithTask("PROBE_SOURCE", getMockDenyContext()));
+    assertEquals(loadWithTask("RUN_INGEST", getMockDenyContext()).getData().getUrn(), TEST_1_URN);
+    // Without it, a query that selects only the result would not load the task to check.
+    assertTrue(
+        AspectUtils.getHydrationRequiredAspects(new ExecutionRequestType(null).name())
+            .contains(Constants.EXECUTION_REQUEST_INPUT_ASPECT_NAME));
+  }
+
+  private static DataFetcherResult<ExecutionRequest> loadWithTask(String task, QueryContext context)
+      throws Exception {
+    Urn urn = Urn.createFromString(TEST_1_URN);
+    EntityResponse response =
+        getEntityResponse().setEntityName(Constants.EXECUTION_REQUEST_ENTITY_NAME).setUrn(urn);
+    addAspect(
+        response,
+        Constants.EXECUTION_REQUEST_INPUT_ASPECT_NAME,
+        new ExecutionRequestInput().setTask(task).setRequestedAt(0L));
+    EntityClient client = Mockito.mock(EntityClient.class);
+    Mockito.when(client.batchGetV2(any(), Mockito.anyString(), Mockito.anySet(), Mockito.anySet()))
+        .thenReturn(ImmutableMap.of(urn, response));
+    return new ExecutionRequestType(client).batchLoad(ImmutableList.of(TEST_1_URN), context).get(0);
   }
 
   @Test
