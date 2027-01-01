@@ -364,7 +364,7 @@ DATAHUB_PGQUEUE_MAINTENANCE_BATCH_DELETE_LIMIT=5000
 
 The message table has one partition per interval (1 day by default). Besides the row deletes above, each retention run:
 
-1. Deletes leases of messages that an earlier run deleted. No foreign key links leases to messages, because PostgreSQL refuses to drop a partition that a foreign key depends on.
+1. Deletes leases of messages that an earlier run deleted, except those that a consumer is using right now. No foreign key links leases to messages, because PostgreSQL refuses to drop a partition that a foreign key depends on.
 2. Moves rows out of the default partition, where messages land when no partition exists for their date. `pg_partman` cannot create a partition for a date that still has rows there.
 3. Creates upcoming partitions and drops expired ones (`run_maintenance`). A partition expires after the longest topic retention plus two partition intervals. All topics share the partitions, so none expire while any topic has no age limit (`retentionMaxAgeSeconds: 0`, or Kafka `retention.ms: -1`). Messages of the other topics are then still deleted row by row. None of the default topics is unlimited. Because this is checked right before each drop, the setup turns off `automatic_maintenance` of `pg_partman` for the message table.
 4. Moves the offsets of consumer groups past messages that were deleted before the group read them, so that their lag goes down and they do not block aggressive retention.
@@ -389,6 +389,7 @@ Earlier versions could not drop expired partitions: retention failed with `canno
 - The step can run as another role than the owner of the message table. That role must be a superuser or a member of the owner role, because only owners can change tables. The owner gets everything that the step creates, for which it needs `CREATE` on the queue schema. Without that it only gets privileges, and the step logs a warning. Creating and dropping partitions needs ownership and `CREATE`, so run the retention function as the owner or as a superuser. Partitions created by a superuser can only be dropped by a superuser, so always use the same role.
 - The next retention run deletes the backlog of expired messages and partitions.
 - Moving the rows needs `pg_partman` 5.3 or later. With an older version the upgrade still succeeds, but logs `pgQueue: could not move rows out of the default partition`, and no partitions are created until `pg_partman` is upgraded (`ALTER EXTENSION pg_partman UPDATE`). The next retention run then moves the rows.
+- The setup step of an earlier version refuses a queue that a newer version has migrated. To roll back the services, leave the setup step on the newer version: services of earlier versions work with the migrated queue. For a full downgrade, restore a database backup from before the upgrade.
 - Producers and consumers of earlier versions, including Python clients (`acryl-datahub`), keep working during and after the upgrade. A cursor of an external event consumer that was already ahead of the queue before the upgrade stays ahead; reset it.
 
 #### Restoring messages into an existing queue

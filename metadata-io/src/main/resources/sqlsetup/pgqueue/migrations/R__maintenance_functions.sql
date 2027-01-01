@@ -136,13 +136,22 @@ BEGIN
     -- message is committed, so a statement that sees the lease also sees the message if it still exists. Not those of
     -- messages deleted below: a consumer can still see these messages until this commits. It would wait for the lease
     -- while it has read the message table, and partition maintenance waits for that table: a deadlock.
+    -- SKIP LOCKED, because a consumer can still ack such leases, several in one transaction and in any order. The next
+    -- run deletes those.
+    WITH orphan AS MATERIALIZED (
+        SELECT l.id
+        FROM __PGQUEUE_PREFIX___message_group_lease l
+        WHERE NOT EXISTS (
+            SELECT 1
+            FROM __PGQUEUE_PREFIX___message m
+            WHERE m.id = l.message_id
+                AND m.enqueued_at = l.message_enqueued_at
+        )
+        FOR UPDATE OF l SKIP LOCKED
+    )
     DELETE FROM __PGQUEUE_PREFIX___message_group_lease l
-    WHERE NOT EXISTS (
-        SELECT 1
-        FROM __PGQUEUE_PREFIX___message m
-        WHERE m.id = l.message_id
-            AND m.enqueued_at = l.message_enqueued_at
-    );
+    USING orphan
+    WHERE l.id = orphan.id;
 
     -- Every delete below keeps the newest message of each topic partition (m_anchor). It is looked up once
     -- per batch and topic partition: a lookup per message gets slower with every batch, because it has to skip the rows
@@ -408,7 +417,7 @@ BEGIN
         WHERE p.proowner <> queue_owner
             -- Exact signatures, because others may have created overloads
             AND p.oid IN (
-                '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___lock_for_maintenance(int)'::regprocedure,
+                '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___lock_for_maintenance(int, boolean)'::regprocedure,
                 '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___assign_enqueue_seq()'::regprocedure,
                 '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___record_maintenance_failure(text, text)'::regprocedure,
                 '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___drain_default_partition()'::regprocedure,

@@ -3,11 +3,12 @@
 
 -- Takes the locks that partition maintenance needs, and holds them until the transaction ends; raises
 -- lock_not_available after max_attempts. The first one is pg_partman's own: run_maintenance returns without doing
--- anything while another session holds it, and a run for all tables may already have read an outdated partition retention. Adding a partition also locks the tables the message table refers to, and
--- pg_partman takes its locks in a different order than producers and consumers, which deadlocks with them. So this
--- takes all of them first, in the order enqueue uses (topic, then message), plus the offsets that retention updates. Waiting for less than deadlock_timeout (1s
--- by default) and retrying means that maintenance gives way, instead of a producer or consumer being cancelled.
-CREATE OR REPLACE FUNCTION __PGQUEUE_PREFIX___lock_for_maintenance(max_attempts int)
+-- anything while another session holds it, and a run for all tables may already have read an outdated partition
+-- retention. Adding a partition also locks the tables the message table refers to, and pg_partman takes its locks in a
+-- different order than producers and consumers, which deadlocks with them. So this takes all of them first, in the order
+-- enqueue uses (topic, then message), plus the offsets that retention updates. Waiting for less than deadlock_timeout
+-- (1s by default) and retrying means that maintenance gives way, instead of a producer or consumer being cancelled.
+CREATE OR REPLACE FUNCTION __PGQUEUE_PREFIX___lock_for_maintenance(max_attempts int, include_leases boolean DEFAULT false)
 RETURNS void
 LANGUAGE plpgsql
 SET search_path = __PGQUEUE_SCHEMA__, public
@@ -24,7 +25,12 @@ BEGIN
                     USING ERRCODE = 'lock_not_available';
             END IF;
             LOCK TABLE __PGQUEUE_PREFIX___topic, __PGQUEUE_PREFIX___content_type IN SHARE ROW EXCLUSIVE MODE;
-            LOCK TABLE __PGQUEUE_PREFIX___message, __PGQUEUE_PREFIX___message_group_lease IN ACCESS EXCLUSIVE MODE;
+            LOCK TABLE __PGQUEUE_PREFIX___message IN ACCESS EXCLUSIVE MODE;
+            -- Only to drop the foreign key. Retention holds row locks on leases, and a consumer that waits for one of
+            -- them has locked this table: a deadlock.
+            IF include_leases THEN
+                LOCK TABLE __PGQUEUE_PREFIX___message_group_lease IN ACCESS EXCLUSIVE MODE;
+            END IF;
             LOCK TABLE __PGQUEUE_PREFIX___consumer_offset IN SHARE ROW EXCLUSIVE MODE;
             RETURN;
         EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
@@ -40,7 +46,7 @@ END;
 $fn$;
 
 -- V003 needs these locks too. Gives up after about two minutes.
-SELECT __PGQUEUE_PREFIX___lock_for_maintenance(120);
+SELECT __PGQUEUE_PREFIX___lock_for_maintenance(120, include_leases => true);
 
 -- Highest enqueue_seq ever used per topic partition. Messages do not tell, because retention deletes them, and
 -- committed offsets do not either: some readers keep their position outside the database.

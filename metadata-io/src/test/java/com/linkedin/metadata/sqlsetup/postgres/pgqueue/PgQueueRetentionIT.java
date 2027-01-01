@@ -363,8 +363,76 @@ public class PgQueueRetentionIT {
       consumer.commit();
       retention.get(30, TimeUnit.SECONDS);
     }
+    assertMaintainedWithoutSkips();
+    assertEquals(
+        queryStrings("SELECT to_regclass('" + partition(-4) + "') IS NULL"),
+        List.of("t"),
+        "the first run dropped the partition");
     store.applyRetention();
     assertEquals(count(LEASE), count(MESSAGE));
+  }
+
+  /**
+   * A consumer acks messages that are already gone, one before and one after retention has looked
+   * at the leases. Neither may wait for the other.
+   */
+  @Test
+  public void lateAcksDoNotDeadlockWithRetention() throws Exception {
+    insertMessages(-4, 1, 2);
+    List<QueueReceivedMessage> late = receive(2);
+    expirePartitionsAfterThreeDays();
+    store.applyRetention();
+    assertEquals(count(MESSAGE), 0L);
+    assertEquals(count(LEASE), 2L);
+    insertMessages(-5, 3, 1);
+
+    try (Connection reader = database.dataSource().getConnection();
+        Connection consumer = database.dataSource().getConnection();
+        Statement read = reader.createStatement();
+        Statement ack = consumer.createStatement()) {
+      // Holds retention between the lease cleanup and partition maintenance
+      read.execute("SELECT 1 FROM " + MESSAGE);
+      ack.execute(ackSql(late.get(1)));
+      Future<?> retention = executor.submit(() -> store.applyRetention());
+      awaitBlockedSession();
+      Future<Boolean> secondAck = executor.submit(() -> ack.execute(ackSql(late.get(0))));
+      awaitBlockedSessions(2);
+      reader.commit();
+
+      retention.get(30, TimeUnit.SECONDS);
+      secondAck.get(30, TimeUnit.SECONDS);
+      consumer.commit();
+    }
+
+    assertMaintainedWithoutSkips();
+    assertEquals(
+        queryStrings("SELECT to_regclass('" + partition(-5) + "') IS NULL"),
+        List.of("t"),
+        "partition maintenance did not give way");
+    store.applyRetention();
+    assertEquals(count(LEASE), 0L, "the next run deletes the leases that were in use");
+  }
+
+  private static String ackSql(QueueReceivedMessage message) {
+    return "INSERT INTO "
+        + LEASE
+        + " (message_id, message_enqueued_at, consumer_group, lock_owner, locked_until) VALUES ("
+        + message.handle().id()
+        + ", '"
+        + message.handle().enqueuedAt()
+        + "', '"
+        + GROUP
+        + "', '__acked__', 'infinity') ON CONFLICT (message_id, message_enqueued_at,"
+        + " consumer_group) DO UPDATE SET lock_owner = EXCLUDED.lock_owner";
+  }
+
+  private void assertMaintainedWithoutSkips() throws Exception {
+    assertEquals(
+        count(
+            "queue.metadata_queue_maintenance_status WHERE last_success_at IS NOT NULL"
+                + " AND last_skip_at IS NULL AND last_failure_at IS NULL"),
+        1L,
+        "partition maintenance ran, without skips or failures");
   }
 
   /** Adds and drops a partition on every run, which takes the strongest locks, under load. */
