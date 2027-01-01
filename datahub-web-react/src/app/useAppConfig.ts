@@ -16,6 +16,12 @@ export function useIsShowAcrylInfoEnabled() {
     return appConfig.config.featureFlags.showAcrylInfo;
 }
 
+/** Whether column results in search and the search bar name their dataset (SHOW_SCHEMA_FIELD_PARENT_IN_SEARCH). */
+export function useShowSchemaFieldParentInSearch(): boolean {
+    const appConfig = useAppConfig();
+    return appConfig.config.featureFlags.showSchemaFieldParentInSearch;
+}
+
 export function useIsNestedDomainsEnabled() {
     const appConfig = useAppConfig();
     return appConfig.config.featureFlags.nestedDomainsEnabled;

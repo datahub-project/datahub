@@ -112,6 +112,7 @@ export class SchemaFieldEntity implements Entity<SchemaField> {
                 previewType={previewType}
                 datasetUrn={data.parent.urn}
                 name={this.displayName(data)}
+                fieldPath={data.fieldPath}
                 parent={data?.parent as GenericEntityProperties}
             />
         );

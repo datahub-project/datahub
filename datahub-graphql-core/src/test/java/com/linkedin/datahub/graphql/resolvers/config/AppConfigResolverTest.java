@@ -140,6 +140,7 @@ public class AppConfigResolverTest {
     when(mockFeatureFlags.isEntityVersioning()).thenReturn(false);
     when(mockFeatureFlags.isEntitySnapshotting()).thenReturn(false);
     when(mockFeatureFlags.isShowHasSiblingsFilter()).thenReturn(false);
+    when(mockFeatureFlags.isShowSchemaFieldParentInSearch()).thenReturn(false);
     when(mockFeatureFlags.isShowSearchBarAutocompleteRedesign()).thenReturn(false);
     when(mockFeatureFlags.isShowManageTags()).thenReturn(false);
     when(mockFeatureFlags.isShowIntroducePage()).thenReturn(false);
@@ -1331,5 +1332,23 @@ public class AppConfigResolverTest {
     when(mockFeatureFlags.isMcpServerEnabled()).thenReturn(true);
     assertTrue(
         resolver.get(mockDataFetchingEnvironment).get().getFeatureFlags().getMcpServerEnabled());
+  }
+
+  @Test
+  public void testShowSchemaFieldParentInSearchFollowsTheFeatureFlag() throws Exception {
+    assertFalse(
+        resolver
+            .get(mockDataFetchingEnvironment)
+            .get()
+            .getFeatureFlags()
+            .getShowSchemaFieldParentInSearch());
+
+    when(mockFeatureFlags.isShowSchemaFieldParentInSearch()).thenReturn(true);
+    assertTrue(
+        resolver
+            .get(mockDataFetchingEnvironment)
+            .get()
+            .getFeatureFlags()
+            .getShowSchemaFieldParentInSearch());
   }
 }

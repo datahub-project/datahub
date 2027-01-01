@@ -60,6 +60,7 @@ public class FeatureFlags {
   private boolean entityVersioning = false;
   private boolean entitySnapshotting = false;
   private boolean showHasSiblingsFilter = false;
+  private boolean showSchemaFieldParentInSearch = false;
   private boolean showIngestionSourceLastRunControls = false;
   private boolean showSearchBarAutocompleteRedesign = false;
   private boolean showManageTags = false;

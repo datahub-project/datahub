@@ -46,6 +46,7 @@ const CompactActionsAndStatusSection = styled(ActionsAndStatusSection)`
 
 interface Props {
     name: string;
+    subtitle?: React.ReactNode;
     urn: string;
     data: GenericEntityProperties | null;
     isIconPresent: boolean;
@@ -79,6 +80,7 @@ interface Props {
 export const CompactView = ({
     data,
     name,
+    subtitle,
     onClick,
     titleSizePx,
     url,
@@ -108,6 +110,7 @@ export const CompactView = ({
             <RowContainer>
                 <EntityHeader
                     name={name}
+                    subtitle={subtitle}
                     onClick={onClick}
                     titleSizePx={titleSizePx}
                     url={url}

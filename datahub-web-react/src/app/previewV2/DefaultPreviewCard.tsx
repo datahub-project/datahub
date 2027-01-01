@@ -163,6 +163,8 @@ interface Props {
     actions?: EntityMenuActions;
     browsePaths?: BrowsePathV2 | undefined;
     refetchDeprecation?: (formData?: DeprecationFormData) => void;
+    /** A second line under the title (e.g. which dataset a column belongs to). */
+    subtitle?: React.ReactNode;
 }
 
 export default function DefaultPreviewCard({
@@ -209,6 +211,7 @@ export default function DefaultPreviewCard({
     browsePaths,
     description,
     refetchDeprecation,
+    subtitle,
 }: Props) {
     const entityRegistry = useEntityRegistry();
     const supportedCapabilities = entityRegistry.getSupportedEntityCapabilities(entityType);
@@ -265,6 +268,7 @@ export default function DefaultPreviewCard({
     const entityHeader = (
         <EntityHeader
             name={name}
+            subtitle={subtitle}
             onClick={onClick}
             titleSizePx={titleSizePx}
             url={url}
@@ -346,6 +350,7 @@ export default function DefaultPreviewCard({
                 <CompactView
                     data={data}
                     name={name}
+                    subtitle={subtitle}
                     onClick={onClick}
                     titleSizePx={titleSizePx}
                     url={url}
