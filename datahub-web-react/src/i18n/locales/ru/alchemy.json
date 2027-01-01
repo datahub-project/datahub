@@ -18,6 +18,7 @@
     "editor.command.editLink": "Изменить ссылку",
     "editor.command.insertImage": "Изображение",
     "editor.command.insertLink": "Ссылка",
+    "editor.command.openLink": "Открыть ссылку",
     "editor.command.toggleBulletList": "Маркированный список",
     "editor.command.toggleLink": "Удалить ссылку",
     "editor.command.updateLink": "Обновить ссылку",

@@ -40,6 +40,7 @@ import { htmlToMarkdown } from '@components/components/Editor/extensions/htmlToM
 import { markdownToHtml } from '@components/components/Editor/extensions/markdownToHtml';
 import { DataHubMentionsExtension } from '@components/components/Editor/extensions/mentions/DataHubMentionsExtension';
 import { MermaidPreviewExtension } from '@components/components/Editor/extensions/mermaid/MermaidPreviewExtension';
+import { isFollowLinkClick, openEditorLink } from '@components/components/Editor/linkUtils';
 import { CodeBlockToolbar } from '@components/components/Editor/toolbar/CodeBlockToolbar';
 import { FloatingToolbar } from '@components/components/Editor/toolbar/FloatingToolbar';
 import { TableCellMenu } from '@components/components/Editor/toolbar/TableCellMenu';
@@ -63,6 +64,12 @@ const DARK_THEME_ID = 'themeV2Dark';
 
 function getSyntaxTheme(themeId: string): CodeBlockOptions['syntaxTheme'] {
     return themeId === DARK_THEME_ID ? 'a11y_dark' : 'base16_ateliersulphurpool_light';
+}
+
+function createLinkExtension(): LinkExtension {
+    const extension = new LinkExtension({ autoLink: true, defaultTarget: '_blank' });
+    extension.addHandler('onClick', (event, data) => isFollowLinkClick(event) && openEditorLink(data.href));
+    return extension;
 }
 
 export const Editor = forwardRef((props: EditorProps, ref) => {
@@ -119,7 +126,7 @@ export const Editor = forwardRef((props: EditorProps, ref) => {
             new GapCursorExtension(), // required to allow cursor placement next to non-editable inline elements
             new ImageExtension({ enableResizing: !readOnly }),
             new ItalicExtension(),
-            new LinkExtension({ autoLink: true, defaultTarget: '_blank' }),
+            createLinkExtension(),
             new ListItemExtension({}),
             new MermaidPreviewExtension({ dark: isDarkTheme }),
             new MarkdownExtension({ htmlSanitizer: DOMPurify.sanitize, htmlToMarkdown, markdownToHtml }),

@@ -27,6 +27,7 @@
     "editor.command.editLink": "Hivatkozás szerkesztése",
     "editor.command.insertImage": "Kép",
     "editor.command.insertLink": "Hivatkozás",
+    "editor.command.openLink": "Hivatkozás megnyitása",
     "editor.command.toggleBulletList": "Felsorolás",
     "editor.command.toggleLink": "Hivatkozás eltávolítása",
     "editor.command.updateLink": "Hivatkozás frissítése",
