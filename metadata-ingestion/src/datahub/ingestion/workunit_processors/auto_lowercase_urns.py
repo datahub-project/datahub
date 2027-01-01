@@ -68,7 +68,7 @@ class AutoLowercaseUrnsProcessor(WorkunitProcessor[AutoLowercaseUrnsProcessorRep
         removal compares it with the urns that were emitted."""
         for wu in stream:
             if isinstance(wu, StaleRemovalForceKeep):
-                yield replace(wu, urns=[lowercase_if_dataset_urn(u) for u in wu.urns])
+                yield replace(wu, urns=[self._lowercase(u) for u in wu.urns])
                 continue
             assert isinstance(wu, MetadataWorkUnit)
             try:
@@ -81,3 +81,13 @@ class AutoLowercaseUrnsProcessor(WorkunitProcessor[AutoLowercaseUrnsProcessorRep
                 self.report.num_exceptions += 1
                 logger.warning(f"Failed to lowercase urns for {wu}: {e}", exc_info=True)
                 yield wu
+
+    def _lowercase(self, urn: str) -> str:
+        try:
+            return lowercase_if_dataset_urn(urn)
+        except Exception as e:
+            # Metadata whose URN can't be parsed is emitted unchanged, above, so
+            # it was stored that way.
+            self.report.num_exceptions += 1
+            logger.warning(f"Failed to lowercase {urn}: {e}")
+            return urn

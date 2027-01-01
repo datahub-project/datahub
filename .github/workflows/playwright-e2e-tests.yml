@@ -110,4 +110,4 @@ jobs:
       contents: read
       id-token: write
     uses: ./.github/workflows/reusable-playwright-report.yml
-    secrets: inherit
+    # reusable-playwright-report.yml reads no repository secrets, so none are passed.

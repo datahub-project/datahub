@@ -8,7 +8,7 @@ plugins {
 }
 
 // Same jacksonVersion as root build.gradle ext.jacksonVersion (sync when bumping Jackson).
-ext.jacksonVersion = '2.21.7'
+ext.jacksonVersion = '2.21.9'
 
 dependencies {
   /**

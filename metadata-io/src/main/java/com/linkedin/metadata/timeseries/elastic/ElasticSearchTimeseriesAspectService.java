@@ -68,6 +68,7 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 import org.opensearch.OpenSearchStatusException;
+import org.opensearch.action.admin.indices.refresh.RefreshRequest;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.search.ShardSearchFailure;
@@ -81,6 +82,7 @@ import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
+import org.opensearch.index.reindex.BulkByScrollResponse;
 import org.opensearch.search.SearchHit;
 import org.opensearch.search.SearchHits;
 import org.opensearch.search.aggregations.AggregationBuilders;
@@ -1007,25 +1009,35 @@ public class ElasticSearchTimeseriesAspectService
             opContext,
             queryFilterRewriteChain);
 
-    final Optional<DeleteAspectValuesResult> result =
-        bulkProcessor
-            .deleteByQuery(
-                opContext,
-                filterQueryBuilder,
-                false,
-                timeseriesAspectServiceConfig.getLimit().getResults().getApiDefault(),
-                TimeValue.timeValueMinutes(10),
-                indexName)
-            .map(
-                response ->
-                    new DeleteAspectValuesResult().setNumDocsDeleted(response.getDeleted()));
+    final Optional<BulkByScrollResponse> response =
+        bulkProcessor.deleteByQuery(
+            opContext,
+            filterQueryBuilder,
+            false,
+            timeseriesAspectServiceConfig.getLimit().getResults().getApiDefault(),
+            TimeValue.timeValueMinutes(10),
+            indexName);
 
-    if (result.isPresent()) {
-      return result.get();
-    } else {
+    if (response.isEmpty()) {
       log.error("Delete query failed");
       throw new ESQueryException("Delete query failed");
     }
+
+    // A conflicting document was either already deleted or rewritten since the last refresh. Only a
+    // rewritten one still matches once the index is refreshed.
+    if (response.get().getVersionConflicts() > 0) {
+      try {
+        searchClient.refreshIndex(opContext, new RefreshRequest(indexName), RequestOptions.DEFAULT);
+      } catch (IOException e) {
+        throw new ESQueryException("Refresh after delete query failed", e);
+      }
+      final long remaining = countByFilter(opContext, entityName, aspectName, filter);
+      if (remaining > 0) {
+        throw new ESQueryException(
+            String.format("Delete query left %d documents in %s", remaining, indexName));
+      }
+    }
+    return new DeleteAspectValuesResult().setNumDocsDeleted(response.get().getDeleted());
   }
 
   @Nonnull

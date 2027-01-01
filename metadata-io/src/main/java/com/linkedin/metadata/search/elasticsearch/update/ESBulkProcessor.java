@@ -32,6 +32,8 @@ public class ESBulkProcessor implements Closeable {
   private static final String ES_WRITES_METRIC = "num_elasticSearch_writes";
   private static final String ES_BATCHES_METRIC = "num_elasticSearch_batches_submitted";
   private static final String ES_DELETE_EXCEPTION_METRIC = "delete_by_query";
+  private static final String ES_DELETE_VERSION_CONFLICTS_METRIC =
+      "delete_by_query_version_conflicts";
   private static final String ES_UPDATE_EXCEPTION_METRIC = "update_by_query";
   private static final String ES_SUBMIT_DELETE_EXCEPTION_METRIC = "submit_delete_by_query_task";
   private static final String ES_SUBMIT_REINDEX_METRIC = "reindex_submit";
@@ -236,6 +238,7 @@ public class ESBulkProcessor implements Closeable {
             .setRetryBackoffInitialTime(TimeValue.timeValueSeconds(retryInterval))
             .setTimeout(timeout)
             .setRefresh(refresh);
+    deleteByQueryRequest.setConflicts("proceed");
     deleteByQueryRequest.indices(indices);
 
     try {
@@ -246,6 +249,17 @@ public class ESBulkProcessor implements Closeable {
           searchClient.deleteByQuery(opContext, deleteByQueryRequest, byQueryRequestOptions);
       if (metricUtils != null)
         metricUtils.increment(this.getClass(), ES_WRITES_METRIC, deleteResponse.getTotal());
+      final long versionConflicts = deleteResponse.getVersionConflicts();
+      if (versionConflicts > 0) {
+        log.warn(
+            "Delete by query on {} skipped {} document(s) with version conflicts; {} deleted",
+            indices,
+            versionConflicts,
+            deleteResponse.getDeleted());
+        if (metricUtils != null)
+          metricUtils.increment(
+              this.getClass(), ES_DELETE_VERSION_CONFLICTS_METRIC, versionConflicts);
+      }
       return Optional.of(deleteResponse);
     } catch (Exception e) {
       log.error("ERROR: Failed to delete by query. See stacktrace for a more detailed error:", e);
