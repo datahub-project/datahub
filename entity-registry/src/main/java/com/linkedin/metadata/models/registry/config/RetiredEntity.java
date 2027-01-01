@@ -43,6 +43,11 @@ public class RetiredEntity {
     if (name == null || name.isBlank()) {
       throw new IllegalArgumentException("A retired entry needs a non-blank name");
     }
+    if (!name.equals(name.strip())) {
+      // A padded name would never match the name it retires.
+      throw new IllegalArgumentException(
+          "A retired entry's name has leading or trailing spaces: '" + name + "'");
+    }
     return name;
   }
 }

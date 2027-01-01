@@ -105,6 +105,8 @@ public final class DeleteHookScanner {
         }
         for (final AspectPluginConfig.EntityAspectName name :
             config.getSupportedEntityAspectNames()) {
+          // A hook for every entity type can't make every type protected, or none could be
+          // retired; only the types a hook names are collected.
           if (!WILDCARD.equals(name.getEntityName())) {
             entityTypes.computeIfAbsent(name.getEntityName(), k -> new TreeSet<>()).add(beanName);
           }
