@@ -701,6 +701,7 @@ def _seed_container(
         ),
     ]
     if prop_urn is not None:
+        assert prop_value is not None, "prop_value is required when prop_urn is set"
         mcps.append(
             MetadataChangeProposalWrapper(
                 entityUrn=urn,
