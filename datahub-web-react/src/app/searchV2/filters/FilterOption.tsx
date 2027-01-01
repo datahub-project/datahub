@@ -1,10 +1,16 @@
-import { Checkbox, Pill } from '@components';
+import { Checkbox, Pill, Tooltip } from '@components';
 import { CaretUp } from '@phosphor-icons/react/dist/csr/CaretUp';
 import React, { useState } from 'react';
 import styled from 'styled-components';
 
 import { generateColor } from '@app/entityV2/shared/components/styled/StyledTag';
+import { SingleEntityIcon } from '@app/searchV2/autoCompleteV2/components/icon/SingleEntityIcon';
 import ParentEntities from '@app/searchV2/filters/ParentEntities';
+import {
+    DisambiguatingParent,
+    getContainerPathSegments,
+    getFullContainerPath,
+} from '@app/searchV2/filters/containerDisambiguation';
 import { Label } from '@app/searchV2/filters/styledComponents';
 import { FilterOptionType } from '@app/searchV2/filters/types';
 import {
@@ -89,6 +95,26 @@ const LabelWrapper = styled.div`
     line-height: normal;
 `;
 
+// getContainerPathSegments keeps paths short; the overflow rules are only a backstop for wide glyphs.
+const ContainerPath = styled.span`
+    display: block;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+`;
+
+const ContainerOption = styled.div`
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+`;
+
+const ElidedSegment = styled.span`
+    cursor: help;
+`;
+
 interface Props {
     filterOption: FilterOptionType;
     selectedFilterOptions: FilterOptionType[];
@@ -96,6 +122,8 @@ interface Props {
     nestedOptions?: FilterOptionType[];
     addPadding?: boolean;
     includeCount?: boolean;
+    // Parent containers (nearest first) to prefix to the label so it differs from same-named options.
+    containerParents?: DisambiguatingParent[];
 }
 
 export default function FilterOption({
@@ -105,10 +133,12 @@ export default function FilterOption({
     nestedOptions,
     addPadding,
     includeCount = true,
+    containerParents,
 }: Props) {
     const [areChildrenVisible, setAreChildrenVisible] = useState(true);
     const { field, value, count, entity } = filterOption;
     const entityRegistry = useEntityRegistry();
+    const getEntityLabel = (e: Entity) => entityRegistry.getDisplayName(e.type, e);
     const { label } = getFilterIconAndLabel(field, value, entityRegistry, entity || null, 14, filterOption.displayName);
     const showParentEntityPath = field === DOMAINS_FILTER_NAME && entity?.type === EntityType.Domain;
     const isSubTypeFilter = field === TYPE_NAMES_FILTER_NAME;
@@ -134,6 +164,17 @@ export default function FilterOption({
         }
     }
 
+    const containerPathSegments =
+        entity && containerParents?.length
+            ? getContainerPathSegments(getEntityLabel(entity), containerParents, getEntityLabel)
+            : undefined;
+
+    const defaultLabel = filterOption.entity ? (
+        <EntitySelectOption entity={filterOption.entity} />
+    ) : (
+        <Label style={{ maxWidth: 150 }}>{isSubTypeFilter ? capitalizeFirstLetterOnly(label as string) : label}</Label>
+    );
+
     return (
         <>
             <FilterOptionWrapper addPadding={addPadding} onClick={updateFilterValues}>
@@ -145,12 +186,33 @@ export default function FilterOption({
                             </ParentWrapper>
                         )}
                         <LabelCountWrapper>
-                            {filterOption.entity ? (
-                                <EntitySelectOption entity={filterOption.entity} />
+                            {entity && containerPathSegments ? (
+                                <ContainerOption>
+                                    <SingleEntityIcon entity={entity} size={16} />
+                                    <ContainerPath data-testid="filter-option-container-path">
+                                        {containerPathSegments.map((segment, index) => {
+                                            const text = index ? `.${segment.text}` : segment.text;
+                                            return (
+                                                <Tooltip
+                                                    key={segment.key}
+                                                    title={
+                                                        segment.hidden ?? getFullContainerPath(entity, getEntityLabel)
+                                                    }
+                                                >
+                                                    {segment.hidden ? (
+                                                        <ElidedSegment data-testid="filter-option-container-path-elided">
+                                                            {text}
+                                                        </ElidedSegment>
+                                                    ) : (
+                                                        <span>{text}</span>
+                                                    )}
+                                                </Tooltip>
+                                            );
+                                        })}
+                                    </ContainerPath>
+                                </ContainerOption>
                             ) : (
-                                <Label style={{ maxWidth: 150 }}>
-                                    {isSubTypeFilter ? capitalizeFirstLetterOnly(label as string) : label}
-                                </Label>
+                                defaultLabel
                             )}
                             {nestedOptions && nestedOptions.length > 0 && (
                                 <ArrowButton
@@ -172,7 +234,11 @@ export default function FilterOption({
                     isIntermediate={isIndeterminate}
                     onCheckboxChange={() => updateFilterValues()}
                     dataTestId={`filter-option-${label}`}
-                    aria-label={typeof label === 'string' ? label : filterOption.displayName || value}
+                    // Name a container option by the path it shows, so same-named containers stay distinct to screen readers.
+                    aria-label={
+                        containerPathSegments?.map((segment) => segment.text).join('.') ??
+                        (typeof label === 'string' ? label : filterOption.displayName || value)
+                    }
                     size="xs"
                 />
             </FilterOptionWrapper>
