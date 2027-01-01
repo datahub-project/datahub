@@ -1521,7 +1521,7 @@ def test_listed_job_update_time_is_not_fetched_again(gapic_spy: MagicMock) -> No
     with (
         patch.object(extractor, "_get_training_job_mcps", return_value=iter([])),
         patch(
-            f"{_EXT}.vertexai_training_extractor.rate_limited_gapic_list",
+            f"{_EXT}.vertexai_training_extractor.rate_limited_gapic_iter",
             return_value=[job],
         ),
     ):

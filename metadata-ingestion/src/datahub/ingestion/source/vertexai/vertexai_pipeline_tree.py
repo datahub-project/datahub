@@ -66,7 +66,10 @@ def build_step_tree(pipeline_spec: Mapping[str, object]) -> Dict[str, PipelineSt
     )
     steps: Dict[str, PipelineStep] = {}
 
+    # `components` is a parameter because a function that calls itself holds what it
+    # closes over until Python looks for cycles, and a spec holds its whole list page.
     def walk(
+        components: Mapping[str, object],
         dag: Mapping[str, object],
         parent_path: Optional[str],
         open_components: Tuple[str, ...],
@@ -104,13 +107,14 @@ def build_step_tree(pipeline_spec: Mapping[str, object]) -> Dict[str, PipelineSt
                 and component_name not in open_components
             ):
                 walk(
+                    components,
                     _as_mapping(child_dag),
                     path,
                     open_components + (component_name,),
                 )
 
     root = _as_mapping(_as_mapping(pipeline_spec).get(PipelineSpecKeys.ROOT, {}))
-    walk(_as_mapping(root.get(PipelineSpecKeys.DAG, {})), None, ())
+    walk(components, _as_mapping(root.get(PipelineSpecKeys.DAG, {})), None, ())
     return steps
 
 
@@ -199,13 +203,19 @@ def build_run_tree(
         (d for d in at_root if d.task_name == run_name),
         at_root[0] if len(at_root) == 1 else None,
     )
+    root_id = root.task_id if root is not None else None
     positions: Dict[int, _Position] = {}
 
-    def locate(detail: PipelineTaskDetail, visiting: Set[int]) -> _Position:
+    # `by_id` is a parameter for the same reason as `components` in build_step_tree.
+    def locate(
+        by_id: Dict[int, PipelineTaskDetail],
+        detail: PipelineTaskDetail,
+        visiting: Set[int],
+    ) -> _Position:
         if detail.task_id in positions:
             return positions[detail.task_id]
         chain = visiting | {detail.task_id}
-        if root is not None and detail.task_id == root.task_id:
+        if detail.task_id == root_id:
             position = _Position(
                 run_path="",
                 step_path="",
@@ -232,7 +242,8 @@ def build_run_tree(
                 parent_run_path=None,
             )
         else:
-            position = locate(by_id[detail.parent_task_id], chain).child(steps, detail)
+            parent = locate(by_id, by_id[detail.parent_task_id], chain)
+            position = parent.child(steps, detail)
         positions[detail.task_id] = position
         return position
 
@@ -243,7 +254,7 @@ def build_run_tree(
     for detail in details:
         if detail.parent_task_id == 0:
             continue
-        position = locate(detail, set())
+        position = locate(by_id, detail, set())
         if position.under_extra_root:
             continue
         if position.step is None:

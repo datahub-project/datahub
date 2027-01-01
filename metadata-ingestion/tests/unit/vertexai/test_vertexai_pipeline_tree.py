@@ -1,7 +1,9 @@
+import gc
 import json
+import weakref
 from dataclasses import replace
 from functools import lru_cache
-from typing import Dict, List, Tuple
+from typing import Callable, Dict, List, Tuple
 
 import pytest
 from google.cloud.aiplatform_v1.types import (
@@ -252,3 +254,22 @@ def test_build_run_tree_parent_is_a_started_step() -> None:
     assert by_step["exit-handler-1.branch-a.train"].parent_run_path == (
         "exit-handler-1.branch-a"
     )
+
+
+class Components(Dict[str, object]):
+    """A dict that a weak reference can point to."""
+
+
+def test_spec_and_task_details_are_let_go_without_a_collection() -> None:
+    components = Components()
+    details = [PipelineTaskDetail(detail) for detail in _details("nested_run")]
+    held: List[Callable[[], object]] = [weakref.ref(components)]
+    held += [weakref.ref(detail) for detail in details]
+    gc.disable()
+    try:
+        build_step_tree({"components": components})
+        build_run_tree(_steps("nested_run"), details, _run_name("nested_run"))
+        del components, details
+        assert all(ref() is None for ref in held)
+    finally:
+        gc.enable()

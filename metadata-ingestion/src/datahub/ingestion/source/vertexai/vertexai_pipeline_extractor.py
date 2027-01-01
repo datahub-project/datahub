@@ -2,6 +2,7 @@ import copy
 import itertools
 import logging
 import types
+import zlib
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
@@ -10,11 +11,13 @@ from typing import (
     Callable,
     Dict,
     Iterable,
+    Iterator,
     List,
     Mapping,
     Optional,
     Set,
     Tuple,
+    Type,
 )
 
 from google.api_core.exceptions import NotFound
@@ -114,9 +117,11 @@ from datahub.ingestion.source.vertexai.vertexai_state import (
     VertexAIStateHandler,
 )
 from datahub.ingestion.source.vertexai.vertexai_utils import (
+    ListedMessages,
     VertexCaller,
     artifact_uri,
     browse_path_first,
+    build_listed,
     call_vertex,
     gen_edge_aspects,
     gen_resource_subfolder_container,
@@ -125,7 +130,7 @@ from datahub.ingestion.source.vertexai.vertexai_utils import (
     in_flight,
     log_progress,
     output_edges_workunit,
-    rate_limited_gapic_list,
+    rate_limited_gapic_iter,
     time_filter,
 )
 from datahub.metadata.schema_classes import (
@@ -179,6 +184,55 @@ class ReadRun:
         )
 
 
+@dataclass(frozen=True)
+class PackedRun:
+    """A listed run, small enough to keep one of every run of a region."""
+
+    # Without its spec and task details.
+    message: bytes
+    # Compressed.
+    spec: bytes
+    # As listed: parsed again, they can come in another order.
+    labels: Dict[str, str]
+
+
+def pack_run(run: PipelineJob, specs: Dict[bytes, bytes]) -> PackedRun:
+    """Runs with equal specs share the one in `specs`."""
+    message = PipelineJobType.pb(PipelineJobType(run.gca_resource))
+    # Images and code. The connector does not read them, and they can be all that
+    # differs between two runs.
+    message.pipeline_spec.fields.pop("deploymentSpec", None)
+    message.ClearField("job_detail")
+    spec = zlib.compress(message.pipeline_spec.SerializeToString(deterministic=True))
+    message.ClearField("pipeline_spec")
+    return PackedRun(
+        message=message.SerializeToString(),
+        spec=specs.setdefault(spec, spec),
+        labels=dict(run.gca_resource.labels),
+    )
+
+
+def unpack_run(cls: Type[PipelineJob], packed: PackedRun) -> PipelineJob:
+    message = PipelineJobType.deserialize(packed.message)
+    spec = PipelineJobType.pb(message).pipeline_spec
+    spec.ParseFromString(zlib.decompress(packed.spec))
+    return next(build_listed(cls, ListedMessages(protos=[message], credentials=None)))
+
+
+@dataclass
+class ListedRun:
+    """What is kept of a listed run."""
+
+    resource_name: str
+    changed_millis: int
+    create_millis: int
+    in_flight: bool
+    # The name of the run when the id cannot be computed.
+    pipeline_id: str
+    # From the list, then from the run's own read.
+    packed: PackedRun
+
+
 @dataclass
 class PipelineWindow:
     """How the pipeline runs of one project and region are read, and what came of it."""
@@ -190,9 +244,9 @@ class PipelineWindow:
     # What the last ingestion saved for this project and region.
     prior: Optional[VertexAIPairState] = None
     # Each listed run once, the one that changed last first.
-    listed: List[PipelineJob] = field(default_factory=list)
+    listed: List[ListedRun] = field(default_factory=list)
     # Set when the runs were listed without a filter.
-    full_list: Optional[List[PipelineJob]] = None
+    full_list: Optional[List[ListedRun]] = None
     # Host clock before the first page.
     requested_millis: int = 0
     # From the list: a run read later on its own can show a newer change.
@@ -215,11 +269,9 @@ class PipelineWindow:
     # Ids of the runs read only because a step of theirs may have made a model version.
     rechecked: Set[str] = field(default_factory=set)
 
-    def covers(self, run: PipelineJob) -> bool:
-        changed = _changed_millis(run) or _first_set_millis(run.create_time)
-        return (
-            self.start_millis is None or changed is None or changed >= self.start_millis
-        )
+    def covers(self, run: ListedRun) -> bool:
+        changed = run.changed_millis or run.create_millis
+        return self.start_millis is None or not changed or changed >= self.start_millis
 
     def hold(self, run: ReadRun) -> None:
         changed = run.changed_millis
@@ -511,13 +563,14 @@ class VertexAIPipelineExtractor:
         )
 
     def seen_pipelines(
-        self, listed: Optional[List[PipelineJob]], read: Iterable[FlowRun] = ()
+        self, listed: Optional[List[ListedRun]], read: Iterable[FlowRun] = ()
     ) -> SeenPipelines:
         """`listed`: every run of the project and region, or None when only the runs
         in `read` are known."""
-        no_run_named = bool(listed) and not any(map(self._compiled_name, listed or []))
-        # One at a time: a project can list many thousands of runs.
-        flow_runs = map(self._flow_run, listed or [])
+        no_run_named = bool(listed) and not any(
+            map(self._compiled_name, self._unpacked(listed))
+        )
+        flow_runs = map(self._flow_run, self._unpacked(listed))
         seen = SeenPipelines(
             by_flow=cover_steps(run for run in flow_runs if run is not None),
             every_run_listed=listed is not None and not no_run_named,
@@ -525,6 +578,11 @@ class VertexAIPipelineExtractor:
         )
         seen.add(read)
         return seen
+
+    def _unpacked(self, listed: Optional[List[ListedRun]]) -> Iterator[PipelineJob]:
+        """One at a time: a project can list many thousands of runs."""
+        for run in listed or []:
+            yield unpack_run(self.client.PipelineJob, run.packed)
 
     def list_pipelines(self) -> SeenPipelines:
         return self.seen_pipelines(self._list_runs(None))
@@ -597,10 +655,12 @@ class VertexAIPipelineExtractor:
             sub_types=[MLAssetSubTypes.FOLDER],
         )
 
-    def _list_runs(self, filter_str: Optional[str]) -> List[PipelineJob]:
+    def _list_runs(self, filter_str: Optional[str]) -> List[ListedRun]:
         """Each listed run once, the one that changed last first."""
-        runs: Dict[str, PipelineJob] = {}
-        for run in rate_limited_gapic_list(
+        runs: Dict[str, ListedRun] = {}
+        # Most runs are of the same few pipelines.
+        specs: Dict[bytes, bytes] = {}
+        for run in rate_limited_gapic_iter(
             self.client.PipelineJob,
             self._caller,
             kind=ResourceReads.PIPELINES,
@@ -609,10 +669,23 @@ class VertexAIPipelineExtractor:
             order_by=ORDER_BY_CREATE_TIME_DESC,
             filter_str=filter_str,
         ):
-            listed = runs.get(run.resource_name)
-            if listed is None or _changed_millis(run) > _changed_millis(listed):
-                runs[run.resource_name] = run
-        return sorted(runs.values(), key=_changed_millis, reverse=True)
+            known = runs.get(run.resource_name)
+            if known is not None and _changed_millis(run) <= known.changed_millis:
+                continue
+            try:
+                pipeline_id = self._get_stable_pipeline_id(run)
+            except Exception:
+                # Reported when the run is read, as a pipeline of its own.
+                pipeline_id = run.resource_name
+            runs[run.resource_name] = ListedRun(
+                resource_name=run.resource_name,
+                changed_millis=_changed_millis(run),
+                create_millis=_first_set_millis(run.create_time) or 0,
+                in_flight=in_flight(run),
+                pipeline_id=pipeline_id,
+                packed=pack_run(run, specs),
+            )
+        return sorted(runs.values(), key=lambda run: run.changed_millis, reverse=True)
 
     def _read_window(self) -> PipelineWindow:
         """Lists the runs of the project and region: those changed since the saved
@@ -642,24 +715,19 @@ class VertexAIPipelineExtractor:
         if filter_str is None:
             window.full_list = window.listed
         if window.listed:
-            window.listed_max_millis = _changed_millis(window.listed[0]) or None
+            window.listed_max_millis = window.listed[0].changed_millis or None
         return window
 
-    def _choose_runs(self, window: PipelineWindow) -> List[Tuple[PipelineJob, bool]]:
+    def _choose_runs(self, window: PipelineWindow) -> List[Tuple[ListedRun, bool]]:
         """The listed runs to read, each with whether it writes its pipeline. Those
         that do come first, the last changed one of all, so of each pipeline the
         last changed run that can be read writes it."""
         listed = window.listed
         if window.reads_all or window.full_list is None:
             return [(run, True) for run in listed]
-        newest: Dict[str, PipelineJob] = {}
+        newest: Dict[str, ListedRun] = {}
         for run in listed:
-            try:
-                pipeline_id = self._get_stable_pipeline_id(run)
-            except Exception:
-                # Reported when the run is read, as a pipeline of its own.
-                pipeline_id = run.resource_name
-            newest.setdefault(pipeline_id, run)
+            newest.setdefault(run.pipeline_id, run)
         writers = {run.resource_name for run in listed if window.covers(run)}
         writers.update(run.resource_name for run in newest.values())
         return [
@@ -667,7 +735,7 @@ class VertexAIPipelineExtractor:
             *(
                 (run, False)
                 for run in listed
-                if run.resource_name not in writers and in_flight(run)
+                if run.resource_name not in writers and run.in_flight
             ),
         ]
 
@@ -702,19 +770,24 @@ class VertexAIPipelineExtractor:
         chosen = self._choose_runs(window)
 
         pending = _PendingTaskLineage()
+        specs: Dict[bytes, bytes] = {}
         try:
-            for job_count, (pipeline, writes_pipeline) in enumerate(chosen, start=1):
+            for job_count, (listed, writes_pipeline) in enumerate(chosen, start=1):
                 log_progress(job_count, None, "PipelineJobs")
+                pipeline = unpack_run(self.client.PipelineJob, listed.packed)
                 logger.debug(f"Fetching pipeline ({pipeline.name})")
                 details = self._read_pipeline_task_details(pipeline)
                 if window.full_list is None:
                     self._note_flow_run(window, pipeline)
+                elif details.value is not None:
+                    listed.packed = pack_run(pipeline, specs)
                 yield from self._gen_run_workunits(
                     window,
                     pipeline,
                     details,
                     pending,
                     writes_pipeline=writes_pipeline,
+                    labels=listed.packed.labels if details.value is None else None,
                 )
             read = {run.resource_name for run, _ in chosen}
             yield from self._gen_saved_in_flight_runs(window, read, pending)
@@ -809,6 +882,7 @@ class VertexAIPipelineExtractor:
         pending: _PendingTaskLineage,
         *,
         writes_pipeline: bool,
+        labels: Optional[Dict[str, str]] = None,
     ) -> Iterable[MetadataWorkUnit]:
         run = ReadRun.of(pipeline)
         if in_flight(pipeline):
@@ -830,6 +904,8 @@ class VertexAIPipelineExtractor:
         if pipeline_meta is None:
             self._keep_pipeline(pipeline)
             return
+        if labels is not None:
+            pipeline_meta.labels = labels
         yield from self._get_pipeline_workunits(
             pipeline,
             pipeline_meta,

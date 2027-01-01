@@ -120,8 +120,8 @@ def test_pipeline_task_with_none_timestamps(
         }
     }
 
-    with patch(
-        "datahub.ingestion.source.vertexai.vertexai_pipeline_extractor.rate_limited_gapic_list",
+    with serve_listings(
+        "datahub.ingestion.source.vertexai.vertexai_pipeline_extractor",
         return_value=[mock_pipeline_job],
     ):
         urns = {wu.get_urn() for wu in source.pipeline_extractor.get_workunits()}

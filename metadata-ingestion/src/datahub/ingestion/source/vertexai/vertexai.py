@@ -946,7 +946,7 @@ class VertexAISource(StatefulIngestionSourceBase):
                     window.full_list, read=window.flow_runs
                 )
             )
-        # The runs are large, and the model step does not need them.
+        # They take memory, and the model step does not need them.
         window.listed, window.full_list = [], None
 
     def _removes_pipelines(self) -> bool:
