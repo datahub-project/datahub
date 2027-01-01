@@ -25,6 +25,7 @@ from datahub.ingestion.api.source import Source, SourceReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.extractor.json_schema_util import get_schema_metadata
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
+from datahub.ingestion.source.openapi_operations import get_api_operations
 from datahub.ingestion.source.openapi_parser import (
     SCHEMA_EXTRACTABLE_METHODS,
     SpecFragment,
@@ -158,6 +159,14 @@ class OpenApiConfig(ConfigModel):
     url: str = Field(description="Endpoint URL. e.g. https://example.com")
     swagger_file: str = Field(
         description="Route for access to the swagger file. e.g. openapi.json"
+    )
+    endpoint_entity_type: Literal["dataset", "api"] = Field(
+        default="dataset",
+        description="Entity type that endpoints are ingested as. "
+        "`dataset` emits one dataset per path. `api` emits one `api` entity per path "
+        "and HTTP method, built from the specification only (no live API calls); it "
+        "requires a DataHub server that supports the `api` entity. Switching does not "
+        "remove entities ingested with the previous value.",
     )
     ignore_endpoints: List[str] = Field(
         default_factory=list,
@@ -373,7 +382,8 @@ class APISource(Source, ABC):
     Implementation notes:
     - Uses openapi_parser module for spec parsing and schema extraction
     - Supports multi-step schema extraction: spec → examples → live API calls (GET only)
-    - Represents endpoints as datasets with API_ENDPOINT subtype
+    - Represents endpoints as datasets with API_ENDPOINT subtype, or as `api`
+      entities when endpoint_entity_type is "api"
     - Optional authenticated API calls controlled by enable_api_calls_for_schema_extraction
     """
 
@@ -941,6 +951,13 @@ class APISource(Source, ABC):
         try:
             sw_dict = self.config.get_swagger()
             skipped_fragments: Counter[SpecFragment] = Counter()
+            if config.endpoint_entity_type == "api":
+                api_workunits = list(
+                    self._get_api_workunits(sw_dict, skipped_fragments)
+                )
+                self._report_skipped_spec_fragments(skipped_fragments)
+                yield from api_workunits
+                return
             self.url_basepath = get_url_basepath(sw_dict, skipped_fragments)
             url_endpoints = get_endpoints(sw_dict, skipped_fragments)
         except Exception as e:
@@ -992,6 +1009,28 @@ class APISource(Source, ABC):
                 continue
 
             yield from workunits
+
+    def _get_api_workunits(
+        self, sw_dict: Dict[str, Any], skipped_fragments: Counter[SpecFragment]
+    ) -> Iterable[MetadataWorkUnit]:
+        for operation in get_api_operations(
+            sw_dict,
+            service_id=self.config.name.replace(" ", "_"),
+            platform=self.platform,
+            skipped=skipped_fragments,
+            max_depth=self.config.schema_resolution_max_depth,
+        ):
+            if operation.path in self.config.ignore_endpoints:
+                continue
+            for mcp in operation.generate_mcp():
+                yield mcp.as_workunit()
+            if operation.tags:
+                yield MetadataChangeProposalWrapper(
+                    entityUrn=operation.urn,
+                    aspect=GlobalTagsClass(
+                        [TagAssociationClass(make_tag_urn(t)) for t in operation.tags]
+                    ),
+                ).as_workunit()
 
     def _report_skipped_spec_fragments(
         self, skipped_fragments: Counter[SpecFragment]
