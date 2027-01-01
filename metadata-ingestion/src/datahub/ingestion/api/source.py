@@ -733,7 +733,9 @@ class Source(Closeable, metaclass=ABCMeta):
             else:
                 logger.info(f"Workunit processor '{name}' disabled by should_enable()")
 
-        return [p.process for p in processors]
+        # What a processor returns besides metadata are control work units it was
+        # given, which the chain hands to the stage that consumes them.
+        return [cast(MetadataWorkUnitProcessor, p.process) for p in processors]
 
     def _apply_workunit_processors(
         self,

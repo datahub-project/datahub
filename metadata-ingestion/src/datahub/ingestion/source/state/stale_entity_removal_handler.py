@@ -76,6 +76,14 @@ class StaleEntityRemovalSourceReport(StatefulIngestionReport):
     # Entities the run did not emit but declared present, by kind of keep.
     stale_removal_kept_entities: int = 0
     stale_removal_force_kept: int = 0
+    # Why, so a run that skips removals because a source asked to doesn't look
+    # like one that had nothing to remove.
+    stale_removal_keep_reasons: Dict[str, int] = field(default_factory=dict)
+
+    def report_stale_removal_keep(self, reason: str, count: int) -> None:
+        self.stale_removal_keep_reasons[reason] = (
+            self.stale_removal_keep_reasons.get(reason, 0) + count
+        )
 
     def report_stale_entity_soft_deleted(self, urn: str) -> None:
         self.soft_deleted_stale_entities.append(urn)
@@ -295,6 +303,9 @@ class StaleEntityRemovalHandler(
         for urn in keep.urns:
             self.add_entity_to_state("", urn)
         self.report.stale_removal_force_kept += len(keep.urns)
+        self.report.report_stale_removal_keep(
+            keep.reason or "force-kept", len(keep.urns)
+        )
         logger.info(
             f"Kept {len(keep.urns)} entities: {keep.reason or 'known to exist'}"
         )
@@ -304,17 +315,25 @@ class StaleEntityRemovalHandler(
         keeps: Sequence[StaleRemovalKeepPrevious],
         last_state: GenericCheckpointState,
         cur_state: GenericCheckpointState,
-    ) -> int:
-        """Records the last run's URNs that any keep selects, and counts them."""
+    ) -> bool:
+        """Records the last run's URNs that any keep selects. Returns whether any
+        was selected, which shows that the source was read."""
+        selected_any = False
         kept_by_reason: Dict[str, int] = Counter()
         selected: List[str] = []
         present = set(cur_state.urns)
         try:
             for urn in last_state.urns:
-                if urn in present:
+                # In a run without metadata, what is present was force-kept. Asking
+                # about it tells whether the source found it unchanged.
+                is_present = urn in present
+                if is_present and (selected_any or self.report.events_produced):
                     continue
                 keep = next((k for k in keeps if k.where(urn)), None)
-                if keep is not None:
+                if keep is None:
+                    continue
+                selected_any = True
+                if not is_present:
                     selected.append(urn)
                     kept_by_reason[keep.reason or "unchanged"] += 1
         except Exception as e:
@@ -324,13 +343,14 @@ class StaleEntityRemovalHandler(
                 context=f"job_id={self.job_id}",
                 exc=e,
             )
-            return 0
+            return False
         for urn in selected:
             self.add_entity_to_state("", urn)
         self.report.stale_removal_kept_entities += len(selected)
         for reason, count in kept_by_reason.items():
+            self.report.report_stale_removal_keep(reason, count)
             logger.info(f"Kept {count} entities of the last run: {reason}")
-        return len(selected)
+        return selected_any
 
     def gen_removed_entity_workunits(
         self,
@@ -360,10 +380,10 @@ class StaleEntityRemovalHandler(
 
         assert self.stateful_ingestion_config
 
-        kept = 0
+        found_unchanged = False
         # A failed run copies the whole previous state below, so keeps add nothing.
         if keep_previous and not self.report.failures:
-            kept = self._keep_previous(
+            found_unchanged = self._keep_previous(
                 keep_previous, last_checkpoint_state, cur_checkpoint_state
             )
 
@@ -389,7 +409,7 @@ class StaleEntityRemovalHandler(
         if (
             not copy_previous_state_and_exit
             and self.report.events_produced == 0
-            and not kept
+            and not found_unchanged
         ):
             self.report.failure(
                 title="Skipping stateful ingestion / stale entity removal",
