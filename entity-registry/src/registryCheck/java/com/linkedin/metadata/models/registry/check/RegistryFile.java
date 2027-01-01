@@ -60,15 +60,21 @@ record RegistryFile(@Nonnull Map<String, EntityEntry> entities, @Nonnull Retired
       if (entity == null || entity.getName() == null || entity.getName().isBlank()) {
         throw new IOException("an entry under entities has no name");
       }
-      final List<String> listedAspects = Optional.ofNullable(entity.getAspects()).orElse(List.of());
+      // ConfigEntityRegistry builds the key aspect and every listed aspect, so both must be there.
+      if (entity.getKeyAspect() == null || entity.getKeyAspect().isBlank()) {
+        throw new IOException(String.format("entity type '%s' has no keyAspect", entity.getName()));
+      }
+      if (entity.getAspects() == null) {
+        throw new IOException(
+            String.format("entity type '%s' has no aspects list", entity.getName()));
+      }
+      final List<String> listedAspects = entity.getAspects();
       if (listedAspects.stream().anyMatch(Objects::isNull)) {
         throw new IOException(
             String.format("entity type '%s' lists an aspect with no name", entity.getName()));
       }
       final Set<String> aspects = new LinkedHashSet<>();
-      if (entity.getKeyAspect() != null) {
-        aspects.add(entity.getKeyAspect());
-      }
+      aspects.add(entity.getKeyAspect());
       aspects.addAll(listedAspects);
       // A later entry of the same entity type replaces an earlier one, as in ConfigEntityRegistry.
       entities.put(

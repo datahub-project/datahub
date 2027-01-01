@@ -158,4 +158,18 @@ public class RetiredNamesTest {
         IllegalArgumentException.class,
         () -> new RetiredAspect("dataset", "oldAspect", null, Collections.singletonList(null)));
   }
+
+  @Test
+  public void testBlankOrPaddedNameIsRejected() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new RetiredAspect("dataset", "oldAspect", List.of(" "), null));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new RetiredAspect("dataset", "oldAspect", null, List.of("")));
+    assertThrows(IllegalArgumentException.class, () -> new RetiredEntity(" oldType", false));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new RetiredAspect("dataset ", "oldAspect", null, null));
+  }
 }
