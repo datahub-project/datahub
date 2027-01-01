@@ -61,3 +61,44 @@ dependencies {
   testFixturesAnnotationProcessor externalDependency.lombok
 }
 compileTestJava.dependsOn tasks.getByPath(':entity-registry:custom-test-model:modelDeploy')
+
+// The PR check that guards removals from the core entity-registry.yml: a removed entity type or
+// aspect needs a tombstone, and a tombstone stays. Its own source set keeps it out of the jar; it
+// reuses main's classes, so the protected names and matching rules have one source of truth.
+sourceSets {
+  registryCheck {
+    compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+    runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
+  }
+}
+
+dependencies {
+  testImplementation sourceSets.registryCheck.output
+}
+
+// Compares the working tree with the file at the merge base of -PregistryBaseRef and HEAD.
+tasks.register('checkRegistryRemovals', JavaExec) {
+  group = 'verification'
+  description = 'Fails when the core entity-registry.yml drops a name without a tombstone, drops ' +
+      'a tombstone or retires a protected name, or a bootstrap template or @aspectMapping still ' +
+      'names a retired one.'
+  classpath = sourceSets.registryCheck.runtimeClasspath
+  mainClass = 'com.linkedin.metadata.models.registry.check.RegistryRemovalCheckMain'
+  args rootProject.projectDir.absolutePath,
+      providers.gradleProperty('registryBaseRef').getOrElse('origin/master')
+}
+
+// Prints the retired.aspects entry for an aspect, with the search fields and relationships its
+// annotations declare. It loads the core registry with metadata-models' compiled schemas, so run
+// it before removing the aspect from entity-registry.yml and deleting its PDL.
+tasks.register('retiredAspectTombstone', JavaExec) {
+  group = 'help'
+  description = 'Prints the retired.aspects entry that retires -Paspect from entity type -Pentity ' +
+      'in the core entity-registry.yml, listing the search fields and relationships its ' +
+      'annotations declare.'
+  classpath = sourceSets.registryCheck.runtimeClasspath
+  mainClass = 'com.linkedin.metadata.models.registry.check.RetiredAspectTombstone'
+  args rootProject.file('metadata-models/src/main/resources/entity-registry.yml').absolutePath,
+      providers.gradleProperty('entity').getOrElse(''),
+      providers.gradleProperty('aspect').getOrElse('')
+}

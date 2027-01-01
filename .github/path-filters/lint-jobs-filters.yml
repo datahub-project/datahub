@@ -27,6 +27,13 @@ code-check-sources:
 pdl:
   - added|modified: "**/*.pdl"
   - ".github/scripts/bump_schema_versions.py"
+# Removals matter too, so these match every change status.
+registry-removals:
+  - "metadata-models/src/main/resources/entity-registry.yml"
+  - "**/bootstrap_mcps/**"
+  - "**/src/main/resources/**/*.graphql"
+  - "entity-registry/src/**"
+  - "entity-registry/build.gradle"
 smoke-test-python:
   - ".jscpd.json"
   - ".github/scripts/*smoke_duplicates*"
