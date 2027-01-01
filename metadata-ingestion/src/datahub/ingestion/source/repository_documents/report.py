@@ -18,6 +18,7 @@ class RepositoryDocumentsSourceReport(StaleEntityRemovalSourceReport):
     okf_parse_errors: int = 0
     okf_unresolved_values: int = 0
     okf_invalid_values: int = 0
+    okf_extensions_dropped: int = 0
     okf_unversioned_index_files: int = 0
     repositories_imported: int = 0
     repositories_failed: LossyList[str] = field(default_factory=LossyList)
