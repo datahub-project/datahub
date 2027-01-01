@@ -15,31 +15,14 @@ import com.linkedin.datahub.upgrade.system.elasticsearch.ReindexDebug;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import io.datahubproject.metadata.context.OperationContext;
 import jakarta.inject.Named;
-import java.util.List;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.stereotype.Component;
-import picocli.CommandLine;
 
 @Slf4j
 @Component
 public class UpgradeCli implements CommandLineRunner {
-
-  private static final class Args {
-    @CommandLine.Option(names = {"-u", "--upgrade-id"})
-    String upgradeId;
-
-    @CommandLine.Option(names = {"-a", "--arg"})
-    List<String> args;
-
-    @CommandLine.Option(
-        names = {"-n", "--nonblocking-classname"},
-        description =
-            "Run only the specified non-blocking upgrade(s). Supports comma-delimited list "
-                + "(e.g., BackfillBrowsePathsV2,BackfillPolicyFields). Only applicable with SystemUpdateNonBlocking.")
-    String nonBlockingClassnames;
-  }
 
   private final UpgradeManager _upgradeManager = new DefaultUpgradeManager();
 
@@ -160,17 +143,11 @@ public class UpgradeCli implements CommandLineRunner {
       log.info("Cleanup upgrade not available - bean not found");
     }
 
-    final Args args = new Args();
-    new CommandLine(args).setCaseInsensitiveEnumValuesAllowed(true).parseArgs(cmdLineArgs);
-
-    List<String> execArgs =
-        args.args != null ? new java.util.ArrayList<>(args.args) : new java.util.ArrayList<>();
-    if (args.nonBlockingClassnames != null && !args.nonBlockingClassnames.isBlank()) {
-      execArgs.add("nonBlockingClassnames=" + args.nonBlockingClassnames.trim());
-    }
+    final UpgradeCliArgs args = UpgradeCliArgs.parse(cmdLineArgs);
 
     UpgradeResult result =
-        _upgradeManager.execute(systemOperationContext, args.upgradeId.trim(), execArgs);
+        _upgradeManager.execute(
+            systemOperationContext, args.getUpgradeId().trim(), args.upgradeArgs());
 
     if (DataHubUpgradeState.FAILED.equals(result.result())) {
       System.exit(1);

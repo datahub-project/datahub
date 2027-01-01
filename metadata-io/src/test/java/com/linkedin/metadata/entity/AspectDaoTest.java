@@ -37,9 +37,11 @@ import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import io.opentelemetry.sdk.trace.export.SpanExporter;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -514,6 +516,28 @@ public class AspectDaoTest {
 
     @Override
     public int countUrnRows(OperationContext opContext, String urn) {
+      return 0;
+    }
+
+    @Override
+    public OptionalLong countStoredRows(
+        OperationContext opContext, String entityType, String aspectName) {
+      return OptionalLong.empty();
+    }
+
+    @Override
+    public List<String> listStoredUrns(
+        OperationContext opContext,
+        String entityType,
+        String aspectName,
+        String afterUrn,
+        int limit) {
+      return List.of();
+    }
+
+    @Override
+    public int deleteStoredRows(
+        OperationContext opContext, Collection<String> urns, String aspectName) {
       return 0;
     }
 

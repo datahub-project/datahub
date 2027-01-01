@@ -95,6 +95,10 @@ public class OpenSearchShimBridgeTest {
 
     Request updateByQuery = OpenSearchShimBridge.updateByQuery(new UpdateByQueryRequest("idx"));
     assertEquals(updateByQuery.getEndpoint(), "/idx/_update_by_query");
+    Request submitUpdateByQuery =
+        OpenSearchShimBridge.submitUpdateByQuery(new UpdateByQueryRequest("idx"));
+    assertEquals(submitUpdateByQuery.getEndpoint(), "/idx/_update_by_query");
+    assertEquals(submitUpdateByQuery.getParameters().get("wait_for_completion"), "false");
 
     ReindexRequest reindexRequest = new ReindexRequest();
     reindexRequest.setSourceIndices("src");

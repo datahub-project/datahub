@@ -519,6 +519,14 @@ public interface SearchClientShim<T> extends Closeable, IndexSettingsComparison 
       @Nonnull RequestOptions options)
       throws IOException;
 
+  /** Starts an update-by-query without waiting for it, and returns its task id. */
+  @Nonnull
+  String submitUpdateByQueryTask(
+      @Nonnull OperationFingerprint opContext,
+      @Nonnull UpdateByQueryRequest updateByQueryRequest,
+      @Nonnull RequestOptions options)
+      throws IOException;
+
   @Nonnull
   String submitReindexTask(
       @Nonnull OperationFingerprint opContext,

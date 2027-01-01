@@ -18,10 +18,12 @@ import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import io.ebean.annotation.TxIsolation;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -594,6 +596,45 @@ public interface AspectDao {
     }
     throw new UnsupportedOperationException("deleteUrnExcept with kept aspects");
   }
+
+  /**
+   * Counts the stored rows, every version, of urns that start with {@code urn:li:<entityType>:};
+   * with {@code aspectName}, only that aspect's rows. Looks nothing up in the entity registry, so
+   * it also counts the rows of a type the registry no longer has.
+   *
+   * @return the count, or empty when this store can count them only by reading the whole table
+   */
+  @Nonnull
+  OptionalLong countStoredRows(
+      @Nonnull OperationContext opContext, @Nonnull String entityType, @Nullable String aspectName);
+
+  /**
+   * Up to {@code limit} urns that start with {@code urn:li:<entityType>:} and have stored rows,
+   * every version counted; with {@code aspectName}, only urns that have rows of that aspect. Pages
+   * follow the store's own urn order: pass the last urn of a page as {@code afterUrn} for the next
+   * one, {@code null} for the first. An empty page means no urn is left after {@code afterUrn}; a
+   * short page does not. Looks nothing up in the entity registry.
+   */
+  @Nonnull
+  List<String> listStoredUrns(
+      @Nonnull OperationContext opContext,
+      @Nonnull String entityType,
+      @Nullable String aspectName,
+      @Nullable String afterUrn,
+      int limit);
+
+  /**
+   * Hard-deletes every version of every row of {@code urns}; with {@code aspectName}, only that
+   * aspect's rows. For the rows of a type the entity registry no longer has, which {@link
+   * #deleteUrn} can't resolve. Writes no change log and runs in its own transaction.
+   *
+   * @return the number of rows deleted
+   * @throws AspectWriteDisabledException if this store is read-only
+   */
+  int deleteStoredRows(
+      @Nonnull OperationContext opContext,
+      @Nonnull Collection<String> urns,
+      @Nullable String aspectName);
 
   /**
    * Optionally serialize concurrent writers on the given {@code (urn, aspect)} pairs before any row

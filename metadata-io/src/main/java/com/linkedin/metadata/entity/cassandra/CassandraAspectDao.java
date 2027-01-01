@@ -17,6 +17,7 @@ import com.datastax.oss.driver.api.core.paging.OffsetPager.Page;
 import com.datastax.oss.driver.api.querybuilder.QueryBuilder;
 import com.datastax.oss.driver.api.querybuilder.delete.Delete;
 import com.datastax.oss.driver.api.querybuilder.insert.Insert;
+import com.datastax.oss.driver.api.querybuilder.select.Select;
 import com.datastax.oss.driver.api.querybuilder.select.Selector;
 import com.datastax.oss.driver.api.querybuilder.term.Term;
 import com.datastax.oss.driver.api.querybuilder.update.Update;
@@ -32,6 +33,7 @@ import com.linkedin.metadata.aspect.SystemAspectValidator;
 import com.linkedin.metadata.config.AspectSizeValidationConfiguration;
 import com.linkedin.metadata.entity.AspectDao;
 import com.linkedin.metadata.entity.AspectMigrationsDao;
+import com.linkedin.metadata.entity.AspectWriteDisabledException;
 import com.linkedin.metadata.entity.EntityAspectIdentifier;
 import com.linkedin.metadata.entity.ListResult;
 import com.linkedin.metadata.entity.TransactionContext;
@@ -47,11 +49,14 @@ import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Function;
@@ -624,6 +629,89 @@ public class CassandraAspectDao implements AspectDao, AspectMigrationsDao {
       delete = delete.whereColumn(CassandraAspect.ASPECT_COLUMN).isLessThan(literal(upper));
     }
     return delete.build();
+  }
+
+  @Nonnull
+  @Override
+  public OptionalLong countStoredRows(
+      @Nonnull OperationContext opContext,
+      @Nonnull final String entityType,
+      @Nullable final String aspectName) {
+    // The entity type is not part of the key, so counting its rows reads the whole table.
+    return OptionalLong.empty();
+  }
+
+  @Nonnull
+  @Override
+  public List<String> listStoredUrns(
+      @Nonnull OperationContext opContext,
+      @Nonnull final String entityType,
+      @Nullable final String aspectName,
+      @Nullable final String afterUrn,
+      final int limit) {
+    validateConnection();
+    // Every row carries its urn's entity type in the entity column, so that column stands for the
+    // urn prefix. It has no index: this scans the table in token order, the order of the urn
+    // partitions, and filters. A page ends after `limit` rows, possibly partway through a urn's
+    // rows; the next page starts after that urn's token, and its delete takes the whole urn.
+    Select select =
+        selectFrom(CassandraAspect.TABLE_NAME)
+            .column(CassandraAspect.URN_COLUMN)
+            .whereColumn(CassandraAspect.ENTITY_COLUMN)
+            .isEqualTo(literal(entityType));
+    if (aspectName != null) {
+      select = select.whereColumn(CassandraAspect.ASPECT_COLUMN).isEqualTo(literal(aspectName));
+    }
+    if (afterUrn != null) {
+      // Raw, since the query builder won't name "token" as a function: it is a reserved word.
+      select = select.whereToken(CassandraAspect.URN_COLUMN).isGreaterThan(raw("token(?)"));
+    }
+    final Select query = select.limit(limit).allowFiltering();
+    final ResultSet rs =
+        _cqlSession.execute(afterUrn == null ? query.build() : query.build(afterUrn));
+
+    // One row per aspect version: keep each urn once, in token order.
+    final Set<String> urns = new LinkedHashSet<>();
+    for (Row row : rs) {
+      urns.add(row.getString(CassandraAspect.URN_COLUMN));
+    }
+    return new ArrayList<>(urns);
+  }
+
+  @Override
+  public int deleteStoredRows(
+      @Nonnull OperationContext opContext,
+      @Nonnull final Collection<String> urns,
+      @Nullable final String aspectName) {
+    validateConnection();
+    if (!canWrite) {
+      log.warn(READ_ONLY_LOG);
+      throw new AspectWriteDisabledException(READ_ONLY_LOG);
+    }
+    int deleted = 0;
+    for (String urn : urns) {
+      // Cassandra doesn't say how many rows a delete removed, so count the urn's rows first. A
+      // count within one partition is cheap.
+      Select count =
+          selectFrom(CassandraAspect.TABLE_NAME)
+              .countAll()
+              .whereColumn(CassandraAspect.URN_COLUMN)
+              .isEqualTo(literal(urn));
+      // Deletes the whole partition, or with an aspect the range of its versions; either is one
+      // mutation, so an interrupted run leaves all of it or none.
+      Delete delete =
+          deleteFrom(CassandraAspect.TABLE_NAME)
+              .whereColumn(CassandraAspect.URN_COLUMN)
+              .isEqualTo(literal(urn));
+      if (aspectName != null) {
+        count = count.whereColumn(CassandraAspect.ASPECT_COLUMN).isEqualTo(literal(aspectName));
+        delete = delete.whereColumn(CassandraAspect.ASPECT_COLUMN).isEqualTo(literal(aspectName));
+      }
+      final Row countRow = _cqlSession.execute(count.build()).one();
+      _cqlSession.execute(delete.build());
+      deleted += countRow == null ? 0 : Math.toIntExact(countRow.getLong(0));
+    }
+    return deleted;
   }
 
   @Override

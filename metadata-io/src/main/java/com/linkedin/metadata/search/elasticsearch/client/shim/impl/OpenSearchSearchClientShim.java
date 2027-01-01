@@ -1207,6 +1207,21 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
         .getTask();
   }
 
+  @Nonnull
+  @Override
+  public String submitUpdateByQueryTask(
+      @Nonnull OperationFingerprint opContext,
+      @Nonnull UpdateByQueryRequest updateByQueryRequest,
+      @Nonnull RequestOptions options)
+      throws IOException {
+    return performAndParse(
+            writeClient,
+            OpenSearchShimBridge.submitUpdateByQuery(updateByQueryRequest),
+            options,
+            TaskSubmissionResponse::fromXContent)
+        .getTask();
+  }
+
   /**
    * Submits reindex asynchronously (the submit converter sets wait_for_completion=false and returns
    * a task id). Aligned with Es8SearchClientShim which sets waitForCompletion(false) for async

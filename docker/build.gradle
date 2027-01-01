@@ -577,6 +577,7 @@ task generateQuickstartComposeConfig {
         composeExecutor.parameters.environment.put("MCP_SERVER_ENABLED", '__MCP_SERVER_ENABLED__')
         composeExecutor.parameters.environment.put("DATAHUB_AI_IMAGE", '__AI_IMAGE__')
         composeExecutor.parameters.environment.put("DATAHUB_AI_VERSION", '__AI_VERSION__')
+        composeExecutor.parameters.environment.put("SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_ENABLED", '__DELETE_RETIRED_ENTITIES_ENABLED__')
 
         def configOutput = composeExecutor.execute('config')
 
@@ -592,6 +593,7 @@ task generateQuickstartComposeConfig {
         configOutput = configOutput.replace(System.getenv('HOME'), '${HOME}')
         configOutput = configOutput.replace('__AI_MCP_ENABLED__', '${DATAHUB_AI_MCP_ENABLED:-true}')
         configOutput = configOutput.replace('__MCP_SERVER_ENABLED__', '${MCP_SERVER_ENABLED:-true}')
+        configOutput = configOutput.replace('__DELETE_RETIRED_ENTITIES_ENABLED__', '${SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_ENABLED:-false}')
         configOutput = configOutput.replace('__AI_IMAGE__', '${DATAHUB_AI_IMAGE:-acryldata/datahub-ai-service}')
         // Follows the release tag. acryldata/datahub-ai-service has no image before v1.10.0, the first
         // release that published it, so this compose only works with a DATAHUB_VERSION of v1.10.0 or later.

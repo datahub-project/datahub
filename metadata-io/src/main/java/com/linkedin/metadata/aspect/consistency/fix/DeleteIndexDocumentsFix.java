@@ -139,7 +139,7 @@ public class DeleteIndexDocumentsFix implements ConsistencyFix {
    * @param entityType entity type for search index
    * @throws RuntimeException if all index deletions fail
    */
-  void deleteFromAllIndices(
+  public void deleteFromAllIndices(
       @Nonnull OperationContext opContext, @Nonnull Urn urn, @Nonnull String entityType) {
 
     String urnStr = urn.toString();

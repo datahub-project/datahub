@@ -18,6 +18,10 @@ import com.linkedin.datahub.upgrade.impl.DefaultUpgradeManager;
 import com.linkedin.datahub.upgrade.system.SystemUpdateNonBlocking;
 import com.linkedin.datahub.upgrade.system.bootstrapmcps.BootstrapMCPStep;
 import com.linkedin.datahub.upgrade.system.restoreindices.graph.vianodes.ReindexDataJobViaNodesCLL;
+import com.linkedin.datahub.upgrade.system.retired.RetiredRecordLookup;
+import com.linkedin.datahub.upgrade.system.retired.RetiredReferenceLookup;
+import com.linkedin.datahub.upgrade.system.retired.RetiredTombstoneCheck;
+import com.linkedin.datahub.upgrade.system.retired.RetiredTombstoneHandler;
 import com.linkedin.metadata.boot.kafka.MockSystemUpdateDeserializer;
 import com.linkedin.metadata.boot.kafka.MockSystemUpdateSerializer;
 import com.linkedin.metadata.config.kafka.KafkaConfiguration;
@@ -41,10 +45,12 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
@@ -80,6 +86,14 @@ public class DatahubUpgradeNonBlockingTest extends AbstractTestNGSpringContextTe
 
   @Autowired private EntityServiceImpl entityService;
 
+  @Autowired private ObjectProvider<RetiredTombstoneCheck> retiredTombstoneChecks;
+
+  @Autowired private ObjectProvider<RetiredReferenceLookup> retiredReferenceLookups;
+
+  @Autowired private ObjectProvider<RetiredRecordLookup> retiredRecordLookups;
+
+  @Autowired private ObjectProvider<RetiredTombstoneHandler> retiredTombstoneHandlers;
+
   private OperationContext opContext;
 
   @BeforeClass
@@ -100,6 +114,47 @@ public class DatahubUpgradeNonBlockingTest extends AbstractTestNGSpringContextTe
         MockSystemUpdateSerializer.class.getName());
     assertEquals(duheKafkaEventProducer, kafkaEventProducer);
     assertEquals(entityService.getProducer(), duheKafkaEventProducer);
+  }
+
+  /** One lookups check runs every lookup, policies first, so a stop still records the rest. */
+  @Test
+  public void testRetiredEntityChecksRunRolloutThenReferencesPoliciesFirst() {
+    assertEquals(
+        retiredTombstoneChecks.orderedStream().map(RetiredTombstoneCheck::id).toList(),
+        List.of("rolloutFinished", "referenceLookups"));
+    assertEquals(
+        retiredReferenceLookups.orderedStream().findFirst().map(RetiredReferenceLookup::id),
+        Optional.of("policies"));
+  }
+
+  @Test
+  public void testEveryReferenceLookupIsRegistered() {
+    assertEquals(
+        retiredReferenceLookups
+            .orderedStream()
+            .map(RetiredReferenceLookup::id)
+            .collect(Collectors.toSet()),
+        Set.of(
+            "policies",
+            "incomingEdges",
+            "savedViews",
+            "forms",
+            "metadataTests",
+            "incidents",
+            "assertions",
+            "schemaFields",
+            "versionSets"));
+  }
+
+  /** Records go first, incidents before the assertions whose delete hooks also touch them. */
+  @Test
+  public void testRecordsAreDeletedFirstInOrder() {
+    assertEquals(
+        retiredTombstoneHandlers.orderedStream().findFirst().map(RetiredTombstoneHandler::id),
+        Optional.of("deleteRecords"));
+    assertEquals(
+        retiredRecordLookups.orderedStream().map(RetiredRecordLookup::id).toList(),
+        List.of("incidents", "assertions", "schemaFields", "versionSets"));
   }
 
   @Test

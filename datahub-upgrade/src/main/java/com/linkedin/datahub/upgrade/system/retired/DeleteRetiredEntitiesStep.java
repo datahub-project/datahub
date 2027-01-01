@@ -1,0 +1,625 @@
+package com.linkedin.datahub.upgrade.system.retired;
+
+import com.linkedin.common.urn.Urn;
+import com.linkedin.datahub.upgrade.UpgradeContext;
+import com.linkedin.datahub.upgrade.UpgradeStep;
+import com.linkedin.datahub.upgrade.UpgradeStepResult;
+import com.linkedin.datahub.upgrade.impl.DefaultUpgradeStepResult;
+import com.linkedin.datahub.upgrade.system.SystemUpdate;
+import com.linkedin.datahub.upgrade.system.SystemUpdateNonBlocking;
+import com.linkedin.metadata.boot.BootstrapStep;
+import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.upgrade.DataHubUpgradeState;
+import com.linkedin.upgrade.RetiredCleanupHistory;
+import com.linkedin.upgrade.RetiredTombstoneCleanupState;
+import com.linkedin.upgrade.RetiredTombstoneCleanupStateMap;
+import io.datahubproject.metadata.context.OperationContext;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.function.Supplier;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
+import lombok.Builder;
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * Deletes the data of retired entity types and aspects, one release after the tombstone ships, and
+ * reports on every tombstone it doesn't delete yet. Runs last in {@link SystemUpdateNonBlocking},
+ * on every upgrade, and last in the combined {@link SystemUpdate} job.
+ *
+ * <p>Each run:
+ *
+ * <ol>
+ *   <li>does nothing when no name is retired;
+ *   <li>takes the lock, or does nothing if another run holds it;
+ *   <li>reads the {@link RetiredCleanupHistory} that {@link RecordRetiredReleaseStep} wrote at the
+ *       start of the job, and skips each settled tombstone unless a forced re-scan names it;
+ *   <li>decides for each tombstone whether this run deletes it. It does when the cleanup is on, the
+ *       job deletes, the tombstone isn't paused, and {@link RetiredCleanupRules} lets it: this run
+ *       is an upgrade from a release that also had the tombstone, or the immediate-delete override
+ *       names it. Only {@link SystemUpdateNonBlocking} deletes, and a combined job that {@code
+ *       deleteInCombinedJob} allows: on Kubernetes the combined system update runs before the
+ *       rollout, while pods that still write the retired names may be running;
+ *   <li>for each tombstone, in order: renews the lock, runs every check, then every handler, and
+ *       saves what happened as the tombstone's record. A tombstone it doesn't delete runs in
+ *       report-only mode, once per release: a rerun of the same release keeps the saved report;
+ *   <li>works out the tombstone's status ({@value #STATUS_WAITING}, {@value #STATUS_NEEDS_ADMIN},
+ *       {@value #STATUS_READY}, {@value #STATUS_DELETED} or {@value #STATUS_SETTLED}) and the
+ *       earliest release it can delete after, adds them to the record, and stores how far its
+ *       cleanup has come in the history.
+ * </ol>
+ *
+ * <p>A check or handler that skips a tombstone, or a check or handler that fails, affects only that
+ * tombstone; the next run tries it again. If the lock is lost or can't be read, before a tombstone
+ * or while a check or handler renews it through {@link RetiredTombstoneRun#renewLock()}, the run
+ * stops at once and doesn't save that tombstone's record, since another run may own the work. Every
+ * deleting run looks up and deletes again until the tombstone settles, which also removes what
+ * older pods wrote after a rollback. A report-only run saves its records under their own urns, so
+ * it never replaces the record of a run that deleted. A deleting run saves its record under both
+ * urns, so the report-only urn always holds the latest run.
+ *
+ * <p>The step turns each record into metrics and a JSON log line, and logs one more line for the
+ * run (see {@link RetiredRunTelemetry}). Checks, lookups and handlers only write the record.
+ *
+ * <p>The step reports FAILED when a check or handler failed for any tombstone, or when the run lost
+ * the lock: that means it went longer than the lock TTL without renewing, or an operator reset the
+ * lock, and another run may have worked on the same tombstone. It is optional, so the upgrade logs
+ * that and carries on: the step never fails the upgrade.
+ */
+@Slf4j
+public class DeleteRetiredEntitiesStep implements UpgradeStep {
+
+  static final String STEP_ID = "delete-retired-entities";
+  static final String RECORD_UPGRADE_ID_PREFIX = "delete-retired-entities-tombstone-";
+  static final String REPORT_ONLY_RECORD_UPGRADE_ID_PREFIX =
+      "delete-retired-entities-report-only-tombstone-";
+
+  static final String STATUS_KEY = "status";
+  static final String HISTORY_UNREADABLE_REASON = "the cleanup history couldn't be read";
+  static final String REASON_KEY = "reason";
+  static final String FAILED_CHECK_KEY = "failedCheck";
+  static final String FAILED_HANDLER_KEY = "failedHandler";
+  static final String ERROR_KEY = "error";
+  static final String REPORT_ONLY_KEY = "reportOnly";
+  static final String CLEANUP_STATUS_KEY = "cleanupStatus";
+  static final String RELEASE_KEY = "release";
+  static final String CAME_FROM_RELEASE_KEY = "cameFromRelease";
+  static final String DELETE_AFTER_RELEASE_KEY = "deleteAfterRelease";
+  static final String NOT_DELETED_REASON_KEY = "notDeletedReason";
+
+  /** Record keys only the step writes; checks and handlers can't report under them. */
+  static final Set<String> RESERVED_KEYS =
+      Set.of(
+          STATUS_KEY,
+          REASON_KEY,
+          FAILED_CHECK_KEY,
+          FAILED_HANDLER_KEY,
+          ERROR_KEY,
+          REPORT_ONLY_KEY,
+          CLEANUP_STATUS_KEY,
+          RELEASE_KEY,
+          CAME_FROM_RELEASE_KEY,
+          DELETE_AFTER_RELEASE_KEY,
+          NOT_DELETED_REASON_KEY);
+
+  /** Every check passed and every handler finished. */
+  static final String STATUS_DONE = "DONE";
+
+  /** As {@link #STATUS_DONE}, in report-only mode: nothing was changed. */
+  static final String STATUS_REPORTED = "REPORTED";
+
+  /**
+   * A check stopped the tombstone before any handler ran, or a handler stopped it with {@link
+   * RetiredTombstoneSkippedException}, after the handlers before it ran. Saved with state ABORTED:
+   * nothing more runs until the next run tries it again.
+   */
+  static final String STATUS_SKIPPED = "SKIPPED";
+
+  /**
+   * A check or handler threw. A failed check stops the tombstone before any handler runs; a failed
+   * handler stops the handlers after it.
+   */
+  static final String STATUS_FAILED = "FAILED";
+
+  /**
+   * The history doesn't let this run delete the tombstone yet, or a check or handler stopped the
+   * run before it could tell: the record's reason, failed check or failed handler says why.
+   */
+  static final String STATUS_WAITING = "WAITING";
+
+  /** References block the delete; an admin must remove them. */
+  static final String STATUS_NEEDS_ADMIN = "NEEDS_ADMIN";
+
+  /**
+   * The history, or the immediate-delete override, lets the tombstone be deleted, every check
+   * passed and found nothing that blocks it, but this run didn't delete: the cleanup is off or
+   * paused, or the run isn't in a job that deletes.
+   */
+  static final String STATUS_READY = "READY";
+
+  /** This run deleted the tombstone's data. */
+  static final String STATUS_DELETED = "DELETED";
+
+  /** A full scan after the delete found nothing; later runs skip the tombstone. */
+  static final String STATUS_SETTLED = "SETTLED";
+
+  private final EntityService<?> entityService;
+  private final RetiredTombstoneSource tombstoneSource;
+  private final List<RetiredTombstoneCheck> checks;
+  private final List<RetiredTombstoneHandler> handlers;
+  private final DeleteRetiredEntitiesLock lock;
+  private final RetiredCleanupHistoryStore historyStore;
+  private final String version;
+  private final boolean deletesEnabled;
+  private final boolean deleteInCombinedJob;
+  private final RetiredTombstoneKeys pausedTombstones;
+  private final RetiredTombstoneKeys immediateDeleteTombstones;
+  private final RetiredTombstoneKeys forceRescanTombstones;
+  private final Supplier<String> runIdSupplier;
+
+  /**
+   * @param version this build's version, as {@code GitVersion} reports it; the history must show it
+   *     as the newest entry for the step to delete
+   * @param deletesEnabled whether the cleanup deletes at all; when false every tombstone is only
+   *     reported
+   * @param pausedTombstones tombstones that are only reported
+   * @param immediateDeleteTombstones tombstones deleted without waiting for the release after the
+   *     one that ships them
+   * @param forceRescanTombstones tombstones processed even when settled or already reported
+   */
+  @Builder
+  public DeleteRetiredEntitiesStep(
+      @Nonnull final EntityService<?> entityService,
+      @Nonnull final RetiredTombstoneSource tombstoneSource,
+      @Nonnull final List<RetiredTombstoneCheck> checks,
+      @Nonnull final List<RetiredTombstoneHandler> handlers,
+      @Nonnull final DeleteRetiredEntitiesLock lock,
+      @Nonnull final RetiredCleanupHistoryStore historyStore,
+      @Nonnull final String version,
+      final boolean deletesEnabled,
+      final boolean deleteInCombinedJob,
+      @Nonnull final RetiredTombstoneKeys pausedTombstones,
+      @Nonnull final RetiredTombstoneKeys immediateDeleteTombstones,
+      @Nonnull final RetiredTombstoneKeys forceRescanTombstones,
+      @Nonnull final Supplier<String> runIdSupplier) {
+    this.entityService = Objects.requireNonNull(entityService, "entityService");
+    this.tombstoneSource = Objects.requireNonNull(tombstoneSource, "tombstoneSource");
+    this.checks = List.copyOf(checks);
+    this.handlers = List.copyOf(handlers);
+    this.lock = Objects.requireNonNull(lock, "lock");
+    this.historyStore = Objects.requireNonNull(historyStore, "historyStore");
+    this.version = Objects.requireNonNull(version, "version");
+    this.deletesEnabled = deletesEnabled;
+    this.deleteInCombinedJob = deleteInCombinedJob;
+    this.pausedTombstones = Objects.requireNonNull(pausedTombstones, "pausedTombstones");
+    this.immediateDeleteTombstones =
+        Objects.requireNonNull(immediateDeleteTombstones, "immediateDeleteTombstones");
+    this.forceRescanTombstones =
+        Objects.requireNonNull(forceRescanTombstones, "forceRescanTombstones");
+    this.runIdSupplier = Objects.requireNonNull(runIdSupplier, "runIdSupplier");
+  }
+
+  @Override
+  public String id() {
+    return STEP_ID;
+  }
+
+  @Override
+  public boolean isOptional() {
+    return true;
+  }
+
+  @Override
+  public Function<UpgradeContext, UpgradeStepResult> executable() {
+    return context -> {
+      final boolean anyFailed = run(Objects.requireNonNull(context));
+      return new DefaultUpgradeStepResult(
+          id(), anyFailed ? DataHubUpgradeState.FAILED : DataHubUpgradeState.SUCCEEDED);
+    };
+  }
+
+  /**
+   * What this run does with one tombstone.
+   *
+   * @param state the tombstone's state in the history, or null when there is none
+   * @param mayDelete whether the history, or the immediate-delete override, lets it be deleted
+   * @param deletes whether the run deletes it; otherwise it only reports it
+   * @param notDeletedReason why it doesn't delete it, or null when it does
+   */
+  private record Plan(
+      @Nonnull RetiredTombstone tombstone,
+      @Nullable RetiredTombstoneCleanupState state,
+      @Nonnull RetiredCleanupRules.Decision decision,
+      boolean mayDelete,
+      boolean deletes,
+      @Nullable String notDeletedReason) {}
+
+  /**
+   * How one tombstone ended in this run.
+   *
+   * @param recordSaved whether its record was written, so the report it holds can be kept
+   */
+  private record Outcome(
+      @Nonnull DataHubUpgradeState state,
+      boolean foundNothing,
+      boolean settles,
+      boolean recordSaved) {}
+
+  /** Returns true if a check or handler failed for any tombstone, or the run lost the lock. */
+  private boolean run(@Nonnull final UpgradeContext context) {
+    final String upgradeId = context.upgrade().id();
+    final boolean jobDeletes =
+        SystemUpdateNonBlocking.class.getSimpleName().equals(upgradeId)
+            || (deleteInCombinedJob && SystemUpdate.class.getSimpleName().equals(upgradeId));
+    final List<RetiredTombstone> tombstones = tombstoneSource.tombstones();
+    if (tombstones.isEmpty()) {
+      log.info("{}: no entity type or aspect is retired", id());
+      return false;
+    }
+    pausedTombstones.warnAboutUnmatched(tombstones);
+    immediateDeleteTombstones.warnAboutUnmatched(tombstones);
+    forceRescanTombstones.warnAboutUnmatched(tombstones);
+    if (deletesEnabled && !jobDeletes) {
+      // WARN: a deployment that runs only the combined job on Kubernetes never deletes anything,
+      // and should see why.
+      log.warn(
+          "{} deletes only in {}, which runs after the rollout; only reporting in {}",
+          id(),
+          SystemUpdateNonBlocking.class.getSimpleName(),
+          upgradeId);
+    }
+    final OperationContext opContext = Objects.requireNonNull(context.opContext());
+    final String runId = runIdSupplier.get();
+    boolean anyFailed = false;
+    // tryAcquire sits inside the try: if it throws after its write committed, release still frees
+    // the lock. release does nothing when this run doesn't hold it.
+    try {
+      if (!lock.tryAcquire(opContext, runId)) {
+        log.warn("{}: another cleanup run holds the lock; doing nothing in this run", id());
+        return false;
+      }
+      RetiredCleanupHistory history;
+      boolean historyRead = true;
+      try {
+        history = historyStore.read(opContext);
+      } catch (RuntimeException e) {
+        // Without the history nothing may wait out its release, and nothing can be skipped as
+        // settled or already reported, so every tombstone is reported again and none is deleted,
+        // not even one the immediate-delete override names: its first delete couldn't be stored.
+        log.warn("{}: couldn't read the cleanup history; only reporting in this run", id(), e);
+        history = new RetiredCleanupHistory();
+        historyRead = false;
+      }
+      final List<Plan> plans = new ArrayList<>();
+      for (RetiredTombstone tombstone : tombstones) {
+        plan(tombstone, history, historyRead, jobDeletes).ifPresent(plans::add);
+      }
+      if (plans.isEmpty()) {
+        return false;
+      }
+      final boolean reportOnly = plans.stream().noneMatch(Plan::deletes);
+      log.info(
+          "{} run {}: {} of {} tombstone(s) to process{}",
+          id(),
+          runId,
+          plans.size(),
+          tombstones.size(),
+          reportOnly ? ", report-only" : "");
+      final RetiredRunTelemetry telemetry =
+          new RetiredRunTelemetry(
+              opContext.getMetricUtils().orElse(null),
+              runId,
+              reportOnly,
+              plans.size(),
+              System.nanoTime());
+      for (Plan plan : plans) {
+        final RetiredTombstoneRun run =
+            new RetiredTombstoneRun(
+                opContext,
+                runId,
+                plan.tombstone(),
+                !plan.deletes(),
+                () -> lock.renew(opContext, runId));
+        try {
+          run.renewLock();
+          final Outcome outcome = process(run, plan);
+          telemetry.tombstoneFinished(run);
+          anyFailed |= outcome.state() == DataHubUpgradeState.FAILED;
+          if (historyRead) {
+            saveState(run, plan, outcome);
+          }
+        } catch (RetiredEntitiesLockLostException e) {
+          log.warn(
+              "{} run {} lost the lock, or couldn't read it, at tombstone {}; stopping this run",
+              id(),
+              runId,
+              plan.tombstone().key(),
+              e);
+          telemetry.runFinished(true, System.nanoTime());
+          return true;
+        }
+      }
+      telemetry.runFinished(false, System.nanoTime());
+    } finally {
+      lock.release(opContext, runId);
+    }
+    return anyFailed;
+  }
+
+  /** What this run does with {@code tombstone}, or empty when it skips it. */
+  @Nonnull
+  private Optional<Plan> plan(
+      @Nonnull final RetiredTombstone tombstone,
+      @Nonnull final RetiredCleanupHistory history,
+      final boolean historyRead,
+      final boolean jobDeletes) {
+    final RetiredTombstoneCleanupState state = history.getTombstones().get(tombstone.key());
+    final boolean forced = forceRescanTombstones.contains(tombstone);
+    if (state != null && state.hasSettledInRelease() && !forced) {
+      log.info(
+          "{}: tombstone {} settled in release {}; skipping it",
+          id(),
+          tombstone.key(),
+          state.getSettledInRelease());
+      return Optional.empty();
+    }
+    final RetiredCleanupRules.Decision decision =
+        RetiredCleanupRules.decide(history, version, tombstone);
+    final boolean mayDelete =
+        historyRead && (decision.passes() || immediateDeleteTombstones.contains(tombstone));
+    final String notDeletedReason;
+    if (!historyRead) {
+      notDeletedReason = HISTORY_UNREADABLE_REASON;
+    } else if (!deletesEnabled) {
+      notDeletedReason = "the cleanup is off";
+    } else if (!jobDeletes) {
+      notDeletedReason = "this job doesn't delete";
+    } else if (pausedTombstones.contains(tombstone)) {
+      notDeletedReason = "paused";
+    } else if (!mayDelete) {
+      notDeletedReason = decision.reason();
+    } else {
+      notDeletedReason = null;
+    }
+    final boolean deletes = notDeletedReason == null;
+    if (!deletes
+        && !forced
+        && state != null
+        && decision.release() != null
+        && decision.release().toString().equals(state.getReportedInRelease())) {
+      log.info(
+          "{}: tombstone {} was reported in release {} already; keeping that report",
+          id(),
+          tombstone.key(),
+          decision.release());
+      return Optional.empty();
+    }
+    return Optional.of(new Plan(tombstone, state, decision, mayDelete, deletes, notDeletedReason));
+  }
+
+  @Nonnull
+  private Outcome process(@Nonnull final RetiredTombstoneRun run, @Nonnull final Plan plan) {
+    run.recordOutcome(REPORT_ONLY_KEY, String.valueOf(run.isReportOnly()));
+    final RetiredCleanupRules.Decision decision = plan.decision();
+    if (decision.release() != null) {
+      run.recordOutcome(RELEASE_KEY, decision.release().toString());
+    }
+    if (decision.cameFrom() != null) {
+      run.recordOutcome(CAME_FROM_RELEASE_KEY, decision.cameFrom().toString());
+    }
+    if (decision.deleteAfter() != null) {
+      run.recordOutcome(DELETE_AFTER_RELEASE_KEY, decision.deleteAfter().toString());
+    }
+    if (plan.notDeletedReason() != null) {
+      run.recordOutcome(NOT_DELETED_REASON_KEY, plan.notDeletedReason());
+    }
+    final DataHubUpgradeState state = runChecksAndHandlers(run);
+    final List<RetiredRecordStore> stores =
+        RetiredRecordStore.readAll(run.getReport(), plan.tombstone().key());
+    final boolean foundNothing = RetiredRecordStore.foundNothing(stores);
+    final boolean deleted = state == DataHubUpgradeState.SUCCEEDED && !run.isReportOnly();
+    final boolean settles =
+        deleted && RetiredCleanupRules.settles(plan.state(), decision, foundNothing);
+    final String status;
+    if (RetiredRecordStore.blockers(stores) > 0) {
+      status = STATUS_NEEDS_ADMIN;
+    } else if (deleted) {
+      status = settles ? STATUS_SETTLED : STATUS_DELETED;
+    } else if (plan.mayDelete() && state == DataHubUpgradeState.SUCCEEDED) {
+      // Only when every check passed: a run a check stopped didn't look for blockers.
+      status = STATUS_READY;
+    } else {
+      status = STATUS_WAITING;
+    }
+    run.recordOutcome(CLEANUP_STATUS_KEY, status);
+    final boolean recordSaved = saveRecord(run, state);
+    return new Outcome(state, foundNothing, settles, recordSaved);
+  }
+
+  /**
+   * Stores how far the tombstone's cleanup has come: the release of its latest delete that found
+   * data, the release it settled in, or the release whose report this run saved. Those need a
+   * readable current release. A settled tombstone whose forced re-scan still found data is
+   * unsettled, whether or not this run deleted: otherwise later runs would skip it for good. A
+   * failure is logged: the next run works from the history as it was.
+   */
+  private void saveState(
+      @Nonnull final RetiredTombstoneRun run,
+      @Nonnull final Plan plan,
+      @Nonnull final Outcome outcome) {
+    final RetiredRelease release = plan.decision().release();
+    final boolean failed = outcome.state() == DataHubUpgradeState.FAILED;
+    final boolean deleted =
+        release != null && outcome.state() == DataHubUpgradeState.SUCCEEDED && !run.isReportOnly();
+    final boolean reported = release != null && !plan.deletes() && !failed && outcome.recordSaved();
+    final boolean unsettles =
+        !failed
+            && !outcome.foundNothing()
+            && plan.state() != null
+            && plan.state().hasSettledInRelease();
+    if (!deleted && !reported && !unsettles) {
+      return;
+    }
+    final String key = plan.tombstone().key();
+    try {
+      historyStore.update(
+          run.getOpContext(),
+          history -> {
+            final RetiredTombstoneCleanupState state = copyOf(history.getTombstones().get(key));
+            if (deleted) {
+              // The latest release that deleted data, so a tombstone settles only in a release
+              // after its last delete, and a rerun of that release never settles it.
+              if (!state.hasDeletedInRelease() || !outcome.foundNothing()) {
+                state.setDeletedInRelease(release.toString());
+              }
+              if (outcome.settles()) {
+                state.setSettledInRelease(release.toString());
+              }
+            }
+            if (reported) {
+              state.setReportedInRelease(release.toString());
+            }
+            if (!outcome.foundNothing() && !failed) {
+              state.removeSettledInRelease();
+            }
+            // A copy: a field left at its default holds a read-only map.
+            final RetiredTombstoneCleanupStateMap tombstones =
+                new RetiredTombstoneCleanupStateMap(history.getTombstones());
+            tombstones.put(key, state);
+            return history.setTombstones(tombstones);
+          });
+    } catch (RuntimeException e) {
+      log.warn("{}: failed to store the cleanup state of tombstone {}", id(), key, e);
+    }
+  }
+
+  @Nonnull
+  private static RetiredTombstoneCleanupState copyOf(
+      @Nullable final RetiredTombstoneCleanupState state) {
+    if (state == null) {
+      return new RetiredTombstoneCleanupState();
+    }
+    try {
+      return state.copy();
+    } catch (CloneNotSupportedException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  @Nonnull
+  private DataHubUpgradeState runChecksAndHandlers(@Nonnull final RetiredTombstoneRun run) {
+    for (RetiredTombstoneCheck check : checks) {
+      final Optional<String> skipReason;
+      try {
+        skipReason = check.skipReason(run);
+      } catch (RetiredEntitiesLockLostException e) {
+        throw e;
+      } catch (RuntimeException e) {
+        // A failure, not a skip: a check that can't answer, for example because search is down,
+        // must show up in the step's result, not pass as a deliberate skip.
+        log.warn(
+            "{}: check {} failed for tombstone {}; the next run tries again",
+            id(),
+            check.id(),
+            run.getTombstone().key(),
+            e);
+        run.recordOutcome(STATUS_KEY, STATUS_FAILED);
+        run.recordOutcome(FAILED_CHECK_KEY, check.id());
+        run.recordOutcome(ERROR_KEY, describe(e));
+        return DataHubUpgradeState.FAILED;
+      }
+      if (skipReason.isPresent()) {
+        run.recordOutcome(STATUS_KEY, STATUS_SKIPPED);
+        run.recordOutcome(REASON_KEY, check.id() + ": " + skipReason.get());
+        return DataHubUpgradeState.ABORTED;
+      }
+    }
+    for (RetiredTombstoneHandler handler : handlers) {
+      try {
+        handler.handle(run);
+      } catch (RetiredEntitiesLockLostException e) {
+        throw e;
+      } catch (RetiredTombstoneSkippedException e) {
+        run.recordOutcome(STATUS_KEY, STATUS_SKIPPED);
+        run.recordOutcome(REASON_KEY, handler.id() + ": " + e.getReason());
+        return DataHubUpgradeState.ABORTED;
+      } catch (RuntimeException e) {
+        log.warn(
+            "{}: handler {} failed for tombstone {}; the next run tries again",
+            id(),
+            handler.id(),
+            run.getTombstone().key(),
+            e);
+        run.recordOutcome(STATUS_KEY, STATUS_FAILED);
+        run.recordOutcome(FAILED_HANDLER_KEY, handler.id());
+        run.recordOutcome(ERROR_KEY, describe(e));
+        return DataHubUpgradeState.FAILED;
+      }
+    }
+    run.recordOutcome(STATUS_KEY, run.isReportOnly() ? STATUS_REPORTED : STATUS_DONE);
+    return DataHubUpgradeState.SUCCEEDED;
+  }
+
+  /**
+   * Saves the record under the run's own urn. A deleting run also saves it under the report-only
+   * urn, so that urn always shows the latest run of either kind, while a report-only run never
+   * replaces a deleting run's record. Returns whether the run's own record was written.
+   */
+  private boolean saveRecord(
+      @Nonnull final RetiredTombstoneRun run, @Nonnull final DataHubUpgradeState state) {
+    try {
+      BootstrapStep.setUpgradeResult(
+          run.getOpContext(),
+          recordUrn(run.getTombstone(), run.isReportOnly()),
+          entityService,
+          state,
+          run.getReport());
+    } catch (RuntimeException e) {
+      log.warn("{}: failed to save the record for tombstone {}", id(), run.getTombstone().key(), e);
+      return false;
+    }
+    if (run.isReportOnly()) {
+      return true;
+    }
+    try {
+      BootstrapStep.setUpgradeResult(
+          run.getOpContext(),
+          recordUrn(run.getTombstone(), true),
+          entityService,
+          state,
+          run.getReport());
+      return true;
+    } catch (RuntimeException e) {
+      log.warn(
+          "{}: failed to save the latest-run copy of the record for tombstone {}",
+          id(),
+          run.getTombstone().key(),
+          e);
+      return true;
+    }
+  }
+
+  /**
+   * The exception's class and its message, cut as {@link RetiredRecordKeys#cut} cuts a value, so a
+   * huge message can't bloat or break the record.
+   */
+  @Nonnull
+  static String describe(@Nonnull final Throwable e) {
+    final String message = e.getMessage();
+    if (message == null) {
+      return e.getClass().getSimpleName();
+    }
+    return e.getClass().getSimpleName() + ": " + RetiredRecordKeys.cut(message);
+  }
+
+  @Nonnull
+  static Urn recordUrn(@Nonnull final RetiredTombstone tombstone, final boolean reportOnly) {
+    final String prefix =
+        reportOnly ? REPORT_ONLY_RECORD_UPGRADE_ID_PREFIX : RECORD_UPGRADE_ID_PREFIX;
+    return Objects.requireNonNull(BootstrapStep.getUpgradeUrn(prefix + tombstone.key()));
+  }
+}

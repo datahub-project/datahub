@@ -6,7 +6,9 @@ import io.fabric8.kubernetes.api.model.ConfigMap;
 import io.fabric8.kubernetes.api.model.ConfigMapBuilder;
 import io.fabric8.kubernetes.api.model.Container;
 import io.fabric8.kubernetes.api.model.EnvVar;
+import io.fabric8.kubernetes.api.model.LabelSelector;
 import io.fabric8.kubernetes.api.model.ListOptionsBuilder;
+import io.fabric8.kubernetes.api.model.Pod;
 import io.fabric8.kubernetes.api.model.apps.Deployment;
 import io.fabric8.kubernetes.api.model.apps.DeploymentStatus;
 import io.fabric8.kubernetes.client.KubernetesClient;
@@ -20,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 
@@ -196,14 +199,8 @@ public class KubernetesApiAccessor {
   @Nullable
   public String getDeploymentNameByLabel(String labelSelector, String namespace) {
     try {
-      List<Deployment> list =
-          client
-              .apps()
-              .deployments()
-              .inNamespace(namespace)
-              .list(new ListOptionsBuilder().withLabelSelector(labelSelector).build())
-              .getItems();
-      if (list == null || list.isEmpty()) {
+      final List<Deployment> list = listDeployments(labelSelector, namespace);
+      if (list.isEmpty()) {
         return null;
       }
       return list.get(0).getMetadata() != null ? list.get(0).getMetadata().getName() : null;
@@ -211,6 +208,38 @@ public class KubernetesApiAccessor {
       log.debug("Could not list deployments by label {}: {}", labelSelector, e.getMessage());
       return null;
     }
+  }
+
+  /**
+   * Lists the Deployments matching {@code labelSelector}. Unlike the lookups above, an API failure,
+   * such as a 403 for missing RBAC, is thrown rather than logged.
+   *
+   * @throws io.fabric8.kubernetes.client.KubernetesClientException if the API call fails
+   */
+  @Nonnull
+  public List<Deployment> listDeployments(
+      @Nonnull final String labelSelector, @Nonnull final String namespace) {
+    final List<Deployment> items =
+        client
+            .apps()
+            .deployments()
+            .inNamespace(namespace)
+            .list(new ListOptionsBuilder().withLabelSelector(labelSelector).build())
+            .getItems();
+    return items == null ? List.of() : items;
+  }
+
+  /**
+   * Lists the pods matching {@code selector}, including terminating ones. An API failure is thrown.
+   *
+   * @throws io.fabric8.kubernetes.client.KubernetesClientException if the API call fails
+   */
+  @Nonnull
+  public List<Pod> listPods(
+      @Nonnull final LabelSelector selector, @Nonnull final String namespace) {
+    final List<Pod> items =
+        client.pods().inNamespace(namespace).withLabelSelector(selector).list().getItems();
+    return items == null ? List.of() : items;
   }
 
   @Nullable
@@ -385,9 +414,8 @@ public class KubernetesApiAccessor {
 
   /**
    * One-line snapshot of Deployment status fields relevant to {@link #isDeploymentRolloutComplete}.
-   * Package-private for unit tests (same package).
    */
-  static String formatRolloutProgressSnapshot(Deployment deployment) {
+  public static String formatRolloutProgressSnapshot(Deployment deployment) {
     Integer desired = deployment.getSpec() != null ? deployment.getSpec().getReplicas() : null;
     Long gen = deployment.getMetadata() != null ? deployment.getMetadata().getGeneration() : null;
     DeploymentStatus st = deployment.getStatus();
@@ -421,7 +449,7 @@ public class KubernetesApiAccessor {
    * <p><strong>Scale to zero:</strong> requires the same generation check and all replica counters
    * at zero so no workload pods remain in Running/terminating states tracked by this Deployment.
    */
-  static boolean isDeploymentRolloutComplete(Deployment deployment) {
+  public static boolean isDeploymentRolloutComplete(Deployment deployment) {
     if (deployment == null || deployment.getSpec() == null) {
       return false;
     }
