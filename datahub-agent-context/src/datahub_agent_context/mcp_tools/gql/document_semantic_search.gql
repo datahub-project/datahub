@@ -4,6 +4,20 @@
 fragment DocumentSearchInfo on Document {
   urn
   subType
+  okfProperties {
+    type
+    status
+    conceptId
+    declaredId
+    description
+    staleAfter
+    bundle {
+      location
+      rootPath
+      okfVersion
+    }
+    frontmatter
+  }
   platform {
     urn
     name
