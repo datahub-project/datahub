@@ -135,8 +135,8 @@ mlflow-skinny>=3.17.2,<4.0.0
 mlflow>=3.17.2,<4.0.0
 # ujson: parsing huge out-of-range integers leaked memory in 5.4.0–5.11.0; indent handling
 # DoS (GHSA-c8rr-9gxc-jprv) fixed in 5.12.0. CVE-2026-44660 (dump() write-failure memory
-# leak) fixed in 5.12.1. Cap major until reviewed.
-ujson>=5.12.1,<6
+# leak) fixed in 5.12.1. default() handler memory leak (CVE-2026-145573) fixed in 6.0.0.
+ujson>=6.0.0,<7
 # Pygments: CVE-2026-4539 (ReDoS in AdlLexer); fixed in 2.20.0.
 Pygments>=2.20.0
 # pypdf: GHSA-4pxv-j86v-mhcw (incremental trailer /Size DoS, fixed 6.10.2);
