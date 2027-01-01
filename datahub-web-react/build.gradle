@@ -155,6 +155,11 @@ task yarnTest(type: YarnTask, dependsOn: [yarnInstall, yarnGenerate, generateLaz
   inputs.files(project.fileTree(dir: 'src', include: ['**/*.ts', '**/*.tsx']))
   inputs.files(project.fileTree(dir: 'vite-plugins'))
   inputs.files(project.fileTree(dir: 'devtools'))
+  // eslint-rules/__tests__ test the custom rules and the import bans in .eslintrc.js.
+  inputs.files(project.fileTree(dir: 'eslint-rules'))
+  inputs.files('.eslintrc.js', 'eslint-airbnb-typescript.js')
+  // Vitest config, test scripts and installed dependencies.
+  inputs.files('vite.config.ts', 'package.json', 'yarn.lock')
   doLast {
     // touch a file with name yarn-lint.txt in the build directory
     def file = file(test_sentinel)

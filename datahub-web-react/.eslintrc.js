@@ -3,6 +3,88 @@
 const path = require('path');
 
 // --------------------------------------------------------------------------
+// `no-restricted-imports` bans
+//
+// ESLint replaces (does not merge) a rule's options when an override sets the
+// same rule, so every override that sets `no-restricted-imports` must build
+// its options with restrictedImports() below, which always includes the base
+// bans. eslint-rules/__tests__/eslintrc-import-bans.test.ts checks this.
+// --------------------------------------------------------------------------
+
+// moment was removed for bundle size; these must hold everywhere.
+const MOMENT_RESTRICTED_IMPORT_PATHS = [
+    {
+        name: 'moment',
+        message: 'moment was removed for bundle size. Use dayjs instead.',
+    },
+    {
+        name: 'moment-timezone',
+        message: 'moment-timezone was removed for bundle size. Use dayjs with timezone plugin instead.',
+    },
+    {
+        name: 'moment/moment',
+        message: 'moment was removed for bundle size. Use dayjs instead.',
+    },
+];
+
+// Everywhere except src/utils/dayjs.ts, the wrapper that registers the plugins.
+const BARE_DAYJS_RESTRICTED_IMPORT_PATH = {
+    name: 'dayjs',
+    message:
+        "Import dayjs from '@utils/dayjs' instead. The utils wrapper registers all required plugins (utc, isoWeek, timezone, etc.) — importing bare 'dayjs' silently skips plugin registration.",
+};
+
+const COLOR_RESTRICTED_IMPORT_PATTERNS = [
+    {
+        group: ['@conf/theme/colorThemes/color', '**/conf/theme/colorThemes/color'],
+        message:
+            'Do not import the raw color palette. Use semantic tokens via `props.theme.colors.*` or `useTheme().colors.*`. See colorThemes/types.ts.',
+    },
+    {
+        group: [
+            '**/alchemy-components/**',
+            '@src/alchemy-components',
+            '@src/alchemy-components/**',
+            '@components',
+            '@components/**',
+        ],
+        importNames: ['colors'],
+        message:
+            'Do not import alchemy colors directly. Use semantic tokens via `props.theme.colors.*` or `useTheme().colors.*`. See colorThemes/types.ts.',
+    },
+];
+
+const COLOR_RESTRICTED_IMPORT_PATHS = [
+    {
+        name: '@src/alchemy-components/theme/foundations/colors',
+        message:
+            'Do not import the raw color palette. Use semantic tokens via `props.theme.colors.*` or `useTheme().colors.*`. See colorThemes/types.ts.',
+    },
+    {
+        name: '@components/theme/foundations/colors',
+        message:
+            'Do not import the raw color palette. Use semantic tokens via `props.theme.colors.*` or `useTheme().colors.*`. See colorThemes/types.ts.',
+    },
+    {
+        name: '@app/entityV2/shared/constants',
+        importNames: ['ANTD_GRAY', 'ANTD_GRAY_V2', 'REDESIGN_COLORS', 'LINEAGE_COLORS'],
+        message:
+            'ANTD_GRAY / REDESIGN_COLORS / LINEAGE_COLORS are deprecated. Use semantic tokens via `props.theme.colors.*` or `useTheme().colors.*`.',
+    },
+];
+
+// Options for `no-restricted-imports`: the moment bans always, plus the bare
+// dayjs ban (unless allowBareDayjs) and the color bans (if colors).
+function restrictedImports({ colors = false, allowBareDayjs = false } = {}) {
+    const paths = [
+        ...MOMENT_RESTRICTED_IMPORT_PATHS,
+        ...(allowBareDayjs ? [] : [BARE_DAYJS_RESTRICTED_IMPORT_PATH]),
+        ...(colors ? COLOR_RESTRICTED_IMPORT_PATHS : []),
+    ];
+    return ['error', colors ? { paths, patterns: COLOR_RESTRICTED_IMPORT_PATTERNS } : { paths }];
+}
+
+// --------------------------------------------------------------------------
 // Semantic color token enforcement (dark mode initiative)
 //
 // These rules block hardcoded colors and deprecated color imports across the
@@ -14,48 +96,7 @@ const rulesDirPlugin = require('eslint-plugin-rulesdir');
 rulesDirPlugin.RULES_DIR = path.join(__dirname, 'eslint-rules');
 
 const COLOR_ENFORCEMENT_RULES = {
-    'no-restricted-imports': [
-        'error',
-        {
-            patterns: [
-                {
-                    group: ['@conf/theme/colorThemes/color', '**/conf/theme/colorThemes/color'],
-                    message:
-                        'Do not import the raw color palette. Use semantic tokens via `props.theme.colors.*` or `useTheme().colors.*`. See colorThemes/types.ts.',
-                },
-                {
-                    group: [
-                        '**/alchemy-components/**',
-                        '@src/alchemy-components',
-                        '@src/alchemy-components/**',
-                        '@components',
-                        '@components/**',
-                    ],
-                    importNames: ['colors'],
-                    message:
-                        'Do not import alchemy colors directly. Use semantic tokens via `props.theme.colors.*` or `useTheme().colors.*`. See colorThemes/types.ts.',
-                },
-            ],
-            paths: [
-                {
-                    name: '@src/alchemy-components/theme/foundations/colors',
-                    message:
-                        'Do not import the raw color palette. Use semantic tokens via `props.theme.colors.*` or `useTheme().colors.*`. See colorThemes/types.ts.',
-                },
-                {
-                    name: '@components/theme/foundations/colors',
-                    message:
-                        'Do not import the raw color palette. Use semantic tokens via `props.theme.colors.*` or `useTheme().colors.*`. See colorThemes/types.ts.',
-                },
-                {
-                    name: '@app/entityV2/shared/constants',
-                    importNames: ['ANTD_GRAY', 'ANTD_GRAY_V2', 'REDESIGN_COLORS', 'LINEAGE_COLORS'],
-                    message:
-                        'ANTD_GRAY / REDESIGN_COLORS / LINEAGE_COLORS are deprecated. Use semantic tokens via `props.theme.colors.*` or `useTheme().colors.*`.',
-                },
-            ],
-        },
-    ],
+    'no-restricted-imports': restrictedImports({ colors: true }),
     'rulesdir/no-hardcoded-colors': 'error',
     'rulesdir/no-background-token-in-border': 'error',
 };
@@ -201,7 +242,7 @@ const COLOR_RULE_EXCLUDED_FILES = [
 ];
 
 // Base `@typescript-eslint/no-restricted-imports` paths. The alchemy override
-// sets the same rule, which replaces these options, so it repeats them.
+// sets the same rule, which replaces these options, so it spreads them in.
 const TS_RESTRICTED_IMPORT_PATHS = [
     {
         name: '@monaco-editor/react',
@@ -238,30 +279,7 @@ module.exports = {
         tsconfigRootDir: __dirname,
     },
     rules: {
-        'no-restricted-imports': [
-            'error',
-            {
-                paths: [
-                    {
-                        name: 'moment',
-                        message: 'moment was removed for bundle size. Use dayjs instead.',
-                    },
-                    {
-                        name: 'moment-timezone',
-                        message: 'moment-timezone was removed for bundle size. Use dayjs with timezone plugin instead.',
-                    },
-                    {
-                        name: 'moment/moment',
-                        message: 'moment was removed for bundle size. Use dayjs instead.',
-                    },
-                    {
-                        name: 'dayjs',
-                        message:
-                            "Import dayjs from '@utils/dayjs' instead. The utils wrapper registers all required plugins (utc, isoWeek, timezone, etc.) — importing bare 'dayjs' silently skips plugin registration.",
-                    },
-                ],
-            },
-        ],
+        'no-restricted-imports': restrictedImports(),
         '@typescript-eslint/no-explicit-any': 'off',
         '@stylistic/js/comma-dangle': ['error', 'always-multiline'],
         'arrow-body-style': 'off',
@@ -349,11 +367,6 @@ module.exports = {
             rules: { 'import-alias/import-alias': 'off', 'import/extensions': 'off' },
         },
         {
-            // The dayjs utils wrapper itself must import bare 'dayjs' to extend plugins.
-            files: ['src/utils/dayjs.ts'],
-            rules: { 'no-restricted-imports': 'off' },
-        },
-        {
             files: ['src/alchemy-components/theme/**/*.ts'],
             rules: { 'import/no-relative-packages': 'off', 'import-alias/import-alias': 'off' },
         },
@@ -362,6 +375,12 @@ module.exports = {
             files: ['src/**/*.ts', 'src/**/*.tsx'],
             excludedFiles: COLOR_RULE_EXCLUDED_FILES,
             rules: COLOR_ENFORCEMENT_RULES,
+        },
+        {
+            // The dayjs utils wrapper itself must import bare 'dayjs' to extend plugins.
+            // Must stay after the color override, which sets the same rule.
+            files: ['src/utils/dayjs.ts'],
+            rules: { 'no-restricted-imports': restrictedImports({ colors: true, allowBareDayjs: true }) },
         },
         // alchemy-components → src/app and generated GraphQL code ban. Uses the typescript-eslint rule so it
         // doesn't collide with the `no-restricted-imports` color override above.
