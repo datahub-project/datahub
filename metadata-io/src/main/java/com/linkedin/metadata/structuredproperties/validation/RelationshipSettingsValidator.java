@@ -21,7 +21,6 @@ import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
-import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.structuredproperties.util.EntityWithPropertyIterator;
 import com.linkedin.metadata.structuredproperties.util.RelationshipProperties;
 import com.linkedin.structured.StructuredPropertyDefinition;
@@ -249,8 +248,6 @@ public class RelationshipSettingsValidator extends AspectPayloadValidator {
             .definition(definition)
             .searchRetriever(retrieverContext.getSearchRetriever())
             .entityRegistry(retrieverContext.getAspectRetriever().getEntityRegistry())
-            .searchFlags(
-                SearchRetriever.RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS_INCLUDE_SOFT_DELETED)
             .count(1)
             .build();
     return withProperty.hasNext() && !withProperty.next().getEntities().isEmpty();

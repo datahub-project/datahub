@@ -271,3 +271,46 @@ def test_graphql_create_and_head_flags(
     )["data"]
     assert flags["head"]["versionProperties"] == {"isHead": True, "isSnapshot": False}
     assert flags["snap"]["versionProperties"] == {"isHead": False, "isSnapshot": True}
+
+
+def test_data_product_snapshot_pins_asset_to_its_snapshot(
+    auth_session: TestSessionWrapper,
+    live_entities: Callable[[str, str], str],
+    orders: str,
+) -> None:
+    asset_snapshot = sh.snapshot_ok(auth_session, orders, expected_latest="HEAD")["urn"]
+    product = live_entities(
+        "dataProduct", f"urn:li:dataProduct:snap_{sh.unique_suffix()}"
+    )
+    response = sh.upsert(
+        auth_session,
+        "dataProduct",
+        product,
+        {
+            "dataProductProperties": {
+                "name": "dp",
+                "assets": [{"destinationUrn": orders}],
+            }
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    created = sh.snapshot_ok(auth_session, product, expected_latest="HEAD")
+    assert created["urn"] == f"{product}~1"
+    assert any(
+        pin["from"] == orders
+        and pin["to"] == asset_snapshot
+        and pin["status"] == "PINNED"
+        for pin in created["pins"]
+    ), created["pins"]
+
+    copy = sh.get_entity(auth_session, "dataProduct", created["urn"])
+    assets = sh.aspect_value(copy, "dataProductProperties")["assets"]
+    assert assets[0]["destinationUrn"] == asset_snapshot
+
+    flags = sh.graphql(
+        auth_session,
+        "query($u:String!){ dataProduct(urn:$u){ versionProperties { isSnapshot } } }",
+        {"u": created["urn"]},
+    )
+    assert flags["data"]["dataProduct"]["versionProperties"]["isSnapshot"] is True

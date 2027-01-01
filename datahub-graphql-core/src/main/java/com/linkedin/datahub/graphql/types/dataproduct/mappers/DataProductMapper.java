@@ -14,6 +14,7 @@ import static com.linkedin.metadata.Constants.GLOSSARY_TERMS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.INSTITUTIONAL_MEMORY_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.OWNERSHIP_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 
 import com.linkedin.application.Applications;
 import com.linkedin.common.Access;
@@ -23,6 +24,7 @@ import com.linkedin.common.GlobalTags;
 import com.linkedin.common.GlossaryTerms;
 import com.linkedin.common.InstitutionalMemory;
 import com.linkedin.common.Ownership;
+import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.DataMap;
@@ -45,6 +47,7 @@ import com.linkedin.datahub.graphql.types.mappers.ModelMapper;
 import com.linkedin.datahub.graphql.types.rolemetadata.mappers.AccessMapper;
 import com.linkedin.datahub.graphql.types.structuredproperty.StructuredPropertiesMapper;
 import com.linkedin.datahub.graphql.types.tag.mappers.GlobalTagsMapper;
+import com.linkedin.datahub.graphql.types.versioning.VersionPropertiesMapper;
 import com.linkedin.datahub.graphql.util.EntityResponseUtils;
 import com.linkedin.dataproduct.DataProductProperties;
 import com.linkedin.domain.Domains;
@@ -85,6 +88,11 @@ public class DataProductMapper implements ModelMapper<EntityResponse, DataProduc
         (dataProduct, dataMap) ->
             mapDataProductProperties(
                 dataProduct, dataMap, entityUrn, createdAuditStampFromKeyAspect));
+    mappingHelper.mapToResult(
+        VERSION_PROPERTIES_ASPECT_NAME,
+        (dataProduct, dataMap) ->
+            dataProduct.setVersionProperties(
+                VersionPropertiesMapper.map(context, entityUrn, new VersionProperties(dataMap))));
     mappingHelper.mapToResult(
         GLOBAL_TAGS_ASPECT_NAME,
         (dataProduct, dataMap) ->

@@ -4,6 +4,7 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertThrows;
+import static org.testng.Assert.assertTrue;
 
 import com.google.common.collect.ImmutableList;
 import com.linkedin.assertion.AssertionAction;
@@ -40,6 +41,8 @@ import com.linkedin.common.AuditStamp;
 import com.linkedin.common.GlobalTags;
 import com.linkedin.common.TagAssociationArray;
 import com.linkedin.common.UrnArray;
+import com.linkedin.common.VersionProperties;
+import com.linkedin.common.VersionTag;
 import com.linkedin.common.url.Url;
 import com.linkedin.common.urn.TagUrn;
 import com.linkedin.common.urn.Urn;
@@ -117,6 +120,27 @@ public class AssertionMapperTest {
     assertEquals(assertion.getTags().getTags().size(), 1);
     assertEquals(
         assertion.getTags().getTags().get(0).getTag().getUrn().toString(), "urn:li:tag:test");
+  }
+
+  @Test
+  public void testMapVersionPropertiesOfSnapshot() {
+    VersionProperties versionProperties =
+        new VersionProperties()
+            .setVersionSet(UrnUtils.getUrn("urn:li:versionSet:(set,assertion)"))
+            .setVersion(new VersionTag().setVersionTag("1.0.0"))
+            .setSortId("001")
+            .setIsSnapshot(true);
+    HashMap<String, EnvelopedAspect> aspects = new HashMap<>();
+    aspects.put(
+        Constants.ASSERTION_INFO_ASPECT_NAME,
+        createEnvelopedAspect(createFreshnessAssertionInfoWithoutNullableFields().data()));
+    aspects.put(
+        Constants.VERSION_PROPERTIES_ASPECT_NAME, createEnvelopedAspect(versionProperties.data()));
+
+    Assertion assertion = AssertionMapper.map(null, createEntityResponse(aspects));
+
+    assertTrue(assertion.getVersionProperties().getIsSnapshot());
+    assertEquals(assertion.getVersionProperties().getVersion().getVersionTag(), "1.0.0");
   }
 
   @Test

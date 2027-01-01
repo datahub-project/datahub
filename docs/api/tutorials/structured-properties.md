@@ -1435,6 +1435,7 @@ The hard delete is NOT reversible.
 Structured Property Hard Delete Effects:
 
 - Hard delete requires the property to be soft deleted first (`status.removed=true`); hard deleting an active property is rejected. Ingestion rollback and internal system operations are exempt.
+- Hard delete is refused while a version snapshot holds a value for the property. Soft delete still works. Ingestion rollback is exempt.
 - Structured Property entity is removed
 - GMS emits a companion `propertyDefinition` DELETE metadata change log before the entity is removed, so assignment cleanup (`PropertyDefinitionDeleteSideEffect`) can scroll entities and issue PATCH REMOVE operations on their `structuredProperties` aspects
 - Structured Property values are removed from other entities asynchronously via those PATCH operations

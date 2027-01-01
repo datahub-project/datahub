@@ -24,6 +24,7 @@ import static org.testng.Assert.*;
 import static org.testng.Assert.assertFalse;
 
 import com.datahub.context.OperationFingerprint;
+import com.datahub.plugins.auth.authorization.Authorizer;
 import com.datahub.util.exception.ESQueryException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -80,6 +81,7 @@ import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateR
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.RequestContext;
 import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.datahubproject.test.search.config.SearchCommonTestConfiguration;
@@ -2086,6 +2088,22 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
 
   @Test(expectedExceptions = IllegalArgumentException.class)
   public void testInvalidStructuredProperty() {
+    filterOnRemovedStructuredProperty(false, false);
+  }
+
+  @Test(expectedExceptions = IllegalArgumentException.class)
+  public void testRemovedStructuredPropertyRejectedForCallerIncludingSoftDeleted() {
+    filterOnRemovedStructuredProperty(true, true);
+  }
+
+  @Test
+  public void testRemovedStructuredPropertyAllowedForSystemSearchIncludingSoftDeleted() {
+    BoolQueryBuilder query = filterOnRemovedStructuredProperty(false, true);
+    assertTrue(query.toString().contains("\"exists\""));
+  }
+
+  private BoolQueryBuilder filterOnRemovedStructuredProperty(
+      boolean asCaller, boolean includeSoftDeleted) {
     AspectRetriever aspectRetriever = mock(AspectRetriever.class);
     Map<Urn, Map<String, Aspect>> aspectResponse = new HashMap<>();
     DataMap statusData = new DataMap();
@@ -2122,13 +2140,18 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
     Filter filter = new Filter();
     filter.setOr(conjunctiveCriterionArray);
 
-    BoolQueryBuilder test =
-        SearchRequestHandler.getFilterQuery(
-            mockRetrieverContext.withSearchFlags(flags -> flags.setFulltext(false)),
-            Collections.emptyList(),
-            filter,
-            new HashMap<>(),
-            QueryFilterRewriteChain.EMPTY);
+    OperationContext session =
+        asCaller
+            ? mockRetrieverContext.asSession(
+                RequestContext.TEST, Authorizer.EMPTY, TestOperationContexts.TEST_USER_AUTH)
+            : mockRetrieverContext;
+    return SearchRequestHandler.getFilterQuery(
+        session.withSearchFlags(
+            flags -> flags.setFulltext(false).setIncludeSoftDeleted(includeSoftDeleted)),
+        Collections.emptyList(),
+        filter,
+        new HashMap<>(),
+        QueryFilterRewriteChain.EMPTY);
   }
 
   @Test

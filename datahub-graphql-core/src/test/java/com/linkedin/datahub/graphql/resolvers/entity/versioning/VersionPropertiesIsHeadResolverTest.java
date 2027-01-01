@@ -1,6 +1,8 @@
 package com.linkedin.datahub.graphql.resolvers.entity.versioning;
 
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
@@ -85,7 +87,15 @@ public class VersionPropertiesIsHeadResolverTest {
   }
 
   @Test
-  public void testEntityTheSetNamesAsHeadIsHeadWhateverItsLabel() throws Exception {
-    assertTrue(isHead(LIVE_URN, "1.2.0", setWithHead(LIVE_URN)));
+  public void testVersionSetIsNotLoadedForAnyOtherLabel() throws Exception {
+    final VersionTag tag = new VersionTag();
+    tag.setVersionTag("1.2.0");
+    final EntityVersionProperties source = new EntityVersionProperties(LIVE_URN);
+    source.setVersion(tag);
+    final DataFetchingEnvironment env = mock(DataFetchingEnvironment.class);
+    when(env.getSource()).thenReturn(source);
+
+    assertFalse(new VersionPropertiesIsHeadResolver().get(env).get());
+    verify(env, never()).getDataLoaderRegistry();
   }
 }

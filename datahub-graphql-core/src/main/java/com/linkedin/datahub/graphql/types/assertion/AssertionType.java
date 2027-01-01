@@ -34,7 +34,8 @@ public class AssertionType
           Constants.ASSERTION_ACTIONS_ASPECT_NAME,
           Constants.OWNERSHIP_ASPECT_NAME,
           Constants.STATUS_ASPECT_NAME,
-          Constants.STRUCTURED_PROPERTIES_ASPECT_NAME);
+          Constants.STRUCTURED_PROPERTIES_ASPECT_NAME,
+          Constants.VERSION_PROPERTIES_ASPECT_NAME);
   private final EntityClient _entityClient;
 
   public AssertionType(final EntityClient entityClient) {

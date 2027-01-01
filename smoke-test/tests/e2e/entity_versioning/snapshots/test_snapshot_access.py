@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Callable, Iterator, Tuple
+from typing import Callable, Iterator, List, Tuple
 
 import pytest
 import tenacity
@@ -191,6 +191,23 @@ def test_user_without_view_access_sees_nothing_and_a_head_policy_covers_snapshot
         )
         return body["data"]["batchResolveVersions"][0]
 
+    def graphql_list_current() -> List[str]:
+        urns: List[str] = []
+        scroll_id = None
+        while True:
+            body = sh.graphql(
+                reader_session,
+                """query($s:String){
+                  listCurrentVersions(entityType:"dataset", count:1000, scrollId:$s){
+                    nextScrollId results { urn } } }""",
+                {"s": scroll_id},
+            )
+            page = body["data"]["listCurrentVersions"]
+            urns += [result["urn"] for result in page["results"]]
+            scroll_id = page["nextScrollId"]
+            if not scroll_id:
+                return urns
+
     try:
         set_base_platform_privileges_policy_status("INACTIVE", admin_ui)
         set_view_dataset_sensitive_info_policy_status("INACTIVE", admin_ui)
@@ -205,17 +222,16 @@ def test_user_without_view_access_sees_nothing_and_a_head_policy_covers_snapshot
             assert resolved["data"]["resolveVersion"] is None
             assert graphql_batch(orders) == graphql_batch(missing)
 
-            code, _, _ = sh.resolve(reader_session, orders, "1")
-            assert code == sh.resolve(reader_session, missing, "1")[0] == 404
+            # OpenAPI refuses a caller without read rights before it looks anything up.
+            for urn in (orders, missing):
+                code, _, _ = sh.resolve(reader_session, urn, "1")
+                assert code == 403, urn
+                code, _ = sh.batch_resolve(
+                    reader_session, [{"urn": urn, "version": "1"}]
+                )
+                assert code == 403, urn
 
-            _, rest_batch = sh.batch_resolve(
-                reader_session,
-                [{"urn": orders, "version": "1"}, {"urn": missing, "version": "1"}],
-            )
-            assert [r["resolved"].get("entityUrn") for r in rest_batch] == [None, None]
-            assert [r["resolved"].get("version") for r in rest_batch] == [None, None]
-
-            assert orders not in sh.list_all_current(reader_session, "dataset")
+            assert orders not in graphql_list_current()
 
         hidden()
 
@@ -234,7 +250,7 @@ def test_user_without_view_access_sees_nothing_and_a_head_policy_covers_snapshot
             )
             code, _, body = sh.resolve(reader_session, orders, "1")
             assert code == 200 and body["urn"] == snapshot["urn"], (code, body)
-            assert orders in sh.list_all_current(reader_session, "dataset")
+            assert orders in graphql_list_current()
 
         visible()
     finally:

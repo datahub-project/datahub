@@ -20,6 +20,7 @@ import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.structuredproperties.util.EntityWithPropertyIterator;
+import com.linkedin.metadata.utils.elasticsearch.FilterUtils;
 import com.linkedin.metadata.utils.metrics.CascadeOperationContext;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.structured.StructuredPropertyDefinition;
@@ -122,6 +123,9 @@ public class PropertyDefinitionDeleteSideEffect extends MCPSideEffect {
             .propertyUrn(propertyUrn)
             .definition(definition)
             .searchRetriever(retrieverContext.getSearchRetriever())
+            // Soft-deleted entities are cleared too, so a restore doesn't bring the value back.
+            // Snapshots must never be patched.
+            .narrowFilter(FilterUtils::excludeVersionSnapshots)
             // Without a registry (strict handling) every listed entity type is searched.
             .entityRegistry(
                 handling().toleratesUnknownEntityAspect()

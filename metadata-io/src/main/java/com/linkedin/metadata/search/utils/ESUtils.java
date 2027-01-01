@@ -525,7 +525,16 @@ public class ESUtils {
     BoolQueryBuilder finalQueryBuilder = QueryBuilders.boolQuery();
     // No early return on a null filter: unfiltered searches still need the latest-version clause.
     if (filter != null) {
-      StructuredPropertyUtils.validateFilter(opContext, filter, opContext.getAspectRetriever());
+      // Refusing a filter on a soft-deleted property guards callers from a retired property; it
+      // is not access control. A server search that asks for soft-deleted content may use one:
+      // the hard-delete check finds who still holds such a property's values this way.
+      final boolean isSystemSearch = opContext.isSystemAuth();
+      final boolean includesSoftDeleted =
+          Boolean.TRUE.equals(opContext.getSearchContext().getSearchFlags().isIncludeSoftDeleted());
+      final boolean mayFilterOnRemovedProperties = isSystemSearch && includesSoftDeleted;
+      if (!mayFilterOnRemovedProperties) {
+        StructuredPropertyUtils.validateFilter(opContext, filter, opContext.getAspectRetriever());
+      }
 
       if (filter.getOr() != null) {
         // If caller is using the new Filters API, build boolean query from that.
@@ -1200,6 +1209,9 @@ public class ESUtils {
       @Nullable final Object opContext,
       @Nonnull final String filterField,
       @Nullable final AspectRetriever aspectRetriever) {
+    if (opContext instanceof OperationContext searchContext && usesIndexFieldNames(searchContext)) {
+      return filterField;
+    }
     // Only structured-property filters need definition lookup to sanitize/version the ES field
     // name. Non-SP fields pass through unchanged aside from stripping known subfield suffixes.
     String fieldName =
@@ -1213,6 +1225,12 @@ public class ESUtils {
             .orElse(filterField);
 
     return replaceSuffix(fieldName);
+  }
+
+  private static boolean usesIndexFieldNames(@Nonnull final OperationContext opContext) {
+    return opContext.isSystemAuth()
+        && Boolean.TRUE.equals(
+            opContext.getSearchContext().getSearchFlags().isFilterOnIndexFieldNames());
   }
 
   /**

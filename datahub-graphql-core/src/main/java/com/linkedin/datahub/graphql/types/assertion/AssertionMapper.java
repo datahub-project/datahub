@@ -9,6 +9,7 @@ import com.linkedin.assertion.AssertionNote;
 import com.linkedin.common.DataPlatformInstance;
 import com.linkedin.common.GlobalTags;
 import com.linkedin.common.Status;
+import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.DataMap;
 import com.linkedin.datahub.graphql.QueryContext;
@@ -48,6 +49,7 @@ import com.linkedin.datahub.graphql.types.dataset.mappers.SchemaMetadataMapper;
 import com.linkedin.datahub.graphql.types.mappers.PdlEnumMapper;
 import com.linkedin.datahub.graphql.types.structuredproperty.StructuredPropertiesMapper;
 import com.linkedin.datahub.graphql.types.tag.mappers.GlobalTagsMapper;
+import com.linkedin.datahub.graphql.types.versioning.VersionPropertiesMapper;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.EnvelopedAspectMap;
@@ -110,6 +112,16 @@ public class AssertionMapper {
       } catch (RuntimeException e) {
         log.warn("Failed to map target dataset for assertion {}: {}", entityUrn, e.getMessage());
       }
+    }
+
+    final EnvelopedAspect envelopedVersionProperties =
+        aspects.get(Constants.VERSION_PROPERTIES_ASPECT_NAME);
+    if (envelopedVersionProperties != null) {
+      result.setVersionProperties(
+          VersionPropertiesMapper.map(
+              context,
+              entityUrn,
+              new VersionProperties(envelopedVersionProperties.getValue().data())));
     }
 
     final EnvelopedAspect envelopedAssertionActions =

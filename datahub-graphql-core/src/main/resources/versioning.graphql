@@ -21,6 +21,11 @@ type VersionSet implements Entity {
   latestVersion: Entity @aspectMapping(aspects: ["versionSetProperties"])
 
   """
+  The live entity (HEAD) of a version set with snapshots. Null for any other version set.
+  """
+  head: Entity @aspectMapping(aspects: ["versionSetProperties"])
+
+  """
   Executes a search on all versioned entities linked to this version set
   By default sorts by sortId in descending order
   Searches the types and entityTypeNames given; when neither is given, the version set's own
@@ -169,6 +174,16 @@ extend type Mutation {
 }
 
 extend type Api implements SupportsVersions {
+  versionProperties: VersionProperties
+    @aspectMapping(aspects: ["versionProperties"])
+}
+
+extend type Assertion implements SupportsVersions {
+  versionProperties: VersionProperties
+    @aspectMapping(aspects: ["versionProperties"])
+}
+
+extend type DataProduct implements SupportsVersions {
   versionProperties: VersionProperties
     @aspectMapping(aspects: ["versionProperties"])
 }
