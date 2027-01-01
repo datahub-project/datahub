@@ -1,6 +1,7 @@
 package com.linkedin.metadata.models.registry.check;
 
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.metadata.models.registry.check.RegistryRemovalCheck.Failure;
@@ -379,6 +380,48 @@ public class RegistryRemovalCheckTest {
     List<Failure> failures = check(BASE, pr, List.of(), List.of());
     assertEquals(kindsAndNames(failures), List.of("ASPECT_REMOVED chartInfo"));
     assertTrue(failures.get(0).message().contains("'ChartInfo'"));
+  }
+
+  @Test
+  public void reusingARetiredNameFails() throws IOException {
+    // The change registers the retired legacyThing again and attaches the retired legacyAspect.
+    String pr =
+        BASE.replace(
+                "      - sharedNotes\n  - name: chart",
+                "      - sharedNotes\n      - legacyAspect\n  - name: chart")
+            .replace(
+                "retired:\n",
+                "  - name: legacyThing\n    keyAspect: legacyThingKey\n    aspects: []\nretired:\n");
+
+    assertEquals(
+        kindsAndNames(check(BASE, pr, List.of(), List.of())),
+        List.of("RETIRED_NAME_REUSED legacyAspect", "RETIRED_NAME_REUSED legacyThing"));
+  }
+
+  @Test
+  public void escapedQuotesInAStringArentReadAsAspectNames() throws IOException {
+    SourceFile graphql =
+        new SourceFile(
+            "x/src/main/resources/entity.graphql",
+            """
+            type Chart {
+              old: String @deprecated(reason: "see @aspectMapping(aspects: [\\"oldChartAspect\\"])")
+            }
+            """);
+
+    assertEquals(
+        kindsAndNames(check(BASE, RETIRES_WITH_TOMBSTONES, List.of(), List.of(graphql))),
+        List.of());
+  }
+
+  @Test
+  public void entityTypeWithoutKeyAspectOrAspectsListIsUnreadable() {
+    assertThrows(
+        IOException.class,
+        () -> RegistryFile.parse("entities:\n  - name: dataset\n    aspects: []\n"));
+    assertThrows(
+        IOException.class,
+        () -> RegistryFile.parse("entities:\n  - name: dataset\n    keyAspect: datasetKey\n"));
   }
 
   private static List<Failure> check(
