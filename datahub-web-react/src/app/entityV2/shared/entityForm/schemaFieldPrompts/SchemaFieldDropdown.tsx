@@ -19,7 +19,7 @@ const StyledCollapse = styled(Collapse)`
         background-color: ${(props) => props.theme.colors.bg};
         border-radius: 5px;
     }
-    .ant-collapse-content-box {
+    .ant-collapse-body {
         padding: 0;
     }
 `;

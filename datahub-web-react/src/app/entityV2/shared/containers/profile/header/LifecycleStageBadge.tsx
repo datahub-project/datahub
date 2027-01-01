@@ -5,7 +5,7 @@ import { Pill, Text, Tooltip } from '@src/alchemy-components';
 import { ColorOptions, SizeOptions } from '@src/alchemy-components/theme/config/types';
 
 const StyledTooltip = styled(Tooltip)`
-    .ant-tooltip-inner {
+    .ant-tooltip-container {
         border-radius: 8px;
     }
 `;

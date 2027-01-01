@@ -1,7 +1,6 @@
 import { Button, EmptyState, Pagination, Text } from '@components';
 import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import * as QueryString from 'query-string';
-import { AlignType } from 'rc-table/lib/interface';
 import React, { useEffect, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router';
@@ -116,7 +115,7 @@ export const DomainsList = () => {
             title: '',
             dataIndex: '',
             width: '5%',
-            align: 'right' as AlignType,
+            align: 'right' as const,
             key: 'menu',
             render: DomainListMenuColumn(handleDelete),
         },

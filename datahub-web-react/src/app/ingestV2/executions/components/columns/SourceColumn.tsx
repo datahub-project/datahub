@@ -29,7 +29,7 @@ export default function SourceColumn({ record, navigateToSource }: Props) {
                 tooltip: {
                     title: record.name,
                     overlayInnerStyle: { color: theme.colors.textSecondary },
-                    showArrow: false,
+                    arrow: false,
                 },
             }}
         >

@@ -14,7 +14,7 @@ const EntitySelect = styled(Select)`
     min-width: 400px;
     max-width: 600px;
 
-    .ant-select-selector {
+    && {
         padding: 4px;
     }
 `;

@@ -94,8 +94,8 @@ export class LineageBasePage extends BasePage {
     this.lineageTabDirectionSelect = page.getByTestId('lineage-tab-direction-select');
     this.lineageTabDownstreamOption = page.getByTestId('lineage-tab-direction-select-option-downstream');
     this.lineageTabUpstreamOption = page.getByTestId('lineage-tab-direction-select-option-upstream');
-    // eslint-disable-next-line playwright/no-raw-locators -- rc-virtual-list internal class; no data-testid or ARIA role
-    this.columnDropdownVirtualList = page.locator('.rc-virtual-list');
+    // eslint-disable-next-line playwright/no-raw-locators -- antd Select option list class; no data-testid or ARIA role
+    this.columnDropdownVirtualList = page.locator('.ant-select-dropdown-list');
     // eslint-disable-next-line playwright/no-raw-locators -- CSS class substring match for generated class name; no data-testid on ResultText
     this.resultTextLink = page.getByTestId('entity-search-results').locator('[class*="ResultText"]').first();
     this.lineageFiltersSelect = page.getByTestId('lineage-filters-select-base');

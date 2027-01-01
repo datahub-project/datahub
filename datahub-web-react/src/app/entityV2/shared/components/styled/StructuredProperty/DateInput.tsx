@@ -10,9 +10,9 @@ interface Props {
 }
 
 export default function DateInput({ selectedValues, updateSelectedValues }: Props) {
-    // antd 5 types dateString as string | string[] to cover multi-select pickers; this one is single
-    function updateInput(_: Dayjs | null, value: string | string[]) {
-        updateSelectedValues(([] as string[]).concat(value));
+    // antd 6 types a cleared single picker's dateString as null; keep the empty string antd 5 sent
+    function updateInput(_: Dayjs | null, value: string | null) {
+        updateSelectedValues([value ?? '']);
     }
 
     const currentValue = selectedValues[0] ? dayjs(selectedValues[0]) : undefined;

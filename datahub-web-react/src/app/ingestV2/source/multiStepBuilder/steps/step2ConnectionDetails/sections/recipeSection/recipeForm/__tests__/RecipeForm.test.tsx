@@ -68,7 +68,8 @@ function Harness() {
 
 async function selectDeployment(currentLabel: string, value: string) {
     // The first match is the selected value in the select; an open list repeats the label.
-    fireEvent.click(screen.getAllByText(currentLabel)[0]);
+    // The select reads its value through Form.useWatch, which updates a task after the form does.
+    fireEvent.click((await screen.findAllByText(currentLabel))[0]);
     fireEvent.click(await screen.findByTestId(`option-${value}`));
 }
 

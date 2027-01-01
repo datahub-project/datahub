@@ -1,6 +1,5 @@
 import { CheckSquare } from '@phosphor-icons/react/dist/csr/CheckSquare';
 import { Table, Typography } from 'antd';
-import { AlignType } from 'rc-table/lib/interface';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -36,7 +35,7 @@ export default function TableOfMlFeatures({ features }: Props) {
             dataIndex: 'dataType',
             key: 'dataType',
             width: 100,
-            align: 'left' as AlignType,
+            align: 'left' as const,
             render: (dataType: MlFeatureDataType) => {
                 return <MlFeatureDataTypeIcon dataType={dataType} />;
             },

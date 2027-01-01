@@ -38,6 +38,12 @@ h6 {
     background: #533fd1;
 }
 
+// antd 6's reset.css dropped this rule from antd 5's; search result highlights are spaced by its padding
+mark {
+    padding: 0.2em;
+    background-color: #feffe6;
+}
+
 a {
     color: #533fd1;
     text-decoration: none;
@@ -82,7 +88,7 @@ body {
 }
 
 // antd 4 cleared borderless selects with !important, over GlobalThemeStyles' border and fill
-.ant-select-borderless .ant-select-selector {
+.ant-select.ant-select-borderless {
     background-color: transparent !important;
     border-color: transparent !important;
     box-shadow: none !important;
@@ -103,8 +109,13 @@ body {
 
 // antd 5 fixes single selects at the control height; selects that render their own input (AutoComplete
 // search bars) need to grow with it as they did in antd 4
-.ant-select-single.ant-select-customize-input {
+.ant-select-single.ant-select-customize {
     height: auto;
+}
+
+// antd 6 dropped the faint text-shadow antd 5 used to make the selected tab read slightly bolder
+.ant-tabs .ant-tabs-tab.ant-tabs-tab-active .ant-tabs-tab-btn {
+    text-shadow: 0 0 0.25px currentcolor;
 }
 
 // antd 5 puts an 8px gap between every child of a button, which widens buttons built from custom
@@ -120,7 +131,7 @@ body {
 }
 
 // antd 5 pads the whole modal box; restore antd 4's padded header, body and footer with dividers
-.ant-modal .ant-modal-content {
+.ant-modal .ant-modal-container {
     padding: 0;
 }
 .ant-modal .ant-modal-header {

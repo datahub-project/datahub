@@ -140,6 +140,8 @@ export const SelectFormItem = styled(Form.Item)<{ customStyle?: React.CSSPropert
     }
     .ant-form-item-control {
         width: auto !important;
+        /* antd 6 sets flex: none on vertical form controls; this row layout needs antd 5's grow */
+        flex: 1 1 auto !important;
     }
     .ant-form-item-label {
         min-width: 25%;

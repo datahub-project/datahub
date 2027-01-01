@@ -181,8 +181,11 @@ export const editorContentCss = css<ContentStyleProps>`
 
     table {
         display: block;
+        /* antd 6 typography styles bare tables (1em block margin, semibold headers); keep antd 5's */
+        margin: 0;
         th:not(.remirror-table-controller) {
             background: ${(props) => props.theme.colors.bgSurface};
+            font-weight: 700;
         }
 
         th:not(.remirror-table-controller),

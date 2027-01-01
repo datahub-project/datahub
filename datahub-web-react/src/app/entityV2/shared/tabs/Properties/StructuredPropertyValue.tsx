@@ -198,7 +198,7 @@ export default function StructuredPropertyValue({
                         ) : (
                             <>
                                 {truncateText ? (
-                                    <Typography.Text ellipsis={{ tooltip: attribution ? false : { showArrow: false } }}>
+                                    <Typography.Text ellipsis={{ tooltip: attribution ? false : { arrow: false } }}>
                                         {value.value?.toString() || <div style={{ minHeight: 22 }} />}
                                     </Typography.Text>
                                 ) : (

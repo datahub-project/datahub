@@ -104,7 +104,7 @@ const UnborderedTabs = styled(Tabs)<{ $isClosed: boolean }>`
             box-shadow: ${(props) => props.theme.colors.shadowXs};
         }
     }
-    &&& .ant-tabs-content-holder {
+    &&& .ant-tabs-body-holder {
         display: none;
     }
     background-color: ${(props) => props.theme.colors.bg};

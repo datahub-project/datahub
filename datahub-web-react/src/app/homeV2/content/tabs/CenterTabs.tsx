@@ -17,7 +17,9 @@ const Container = styled.div<{ $isShowNavBarRedesign?: boolean }>`
 `;
 
 const SkeletonButton = styled(Skeleton.Button)`
-    &&& {
+    /* antd 6 puts className on the wrapper only; size the inner block too, as antd 5 did */
+    &&&,
+    &&& > .ant-skeleton-button {
         width: 100%;
         height: 44px;
         border-radius: 8px;

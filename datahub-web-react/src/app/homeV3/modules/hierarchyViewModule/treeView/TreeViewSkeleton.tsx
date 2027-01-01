@@ -11,7 +11,9 @@ const Wrapper = styled.div`
 `;
 
 const SkeletonRow = styled(Skeleton.Input)`
-    &&& {
+    /* antd 6 puts className on the wrapper only; size the inner block too, as antd 5 did */
+    &&&,
+    &&& > .ant-skeleton-input {
         width: 100%;
     }
 `;

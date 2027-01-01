@@ -99,7 +99,7 @@ export default function DownloadAsCsvModal({
             message: t('download.preparing'),
             description,
             placement: 'bottomRight',
-            duration: null,
+            duration: false,
             icon: <StyledSpinner $height={24} />,
         });
     };

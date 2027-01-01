@@ -8,7 +8,7 @@ import { ModalButton } from '@components/components/Modal/Modal';
 const StyledModal = styled(Modal)`
     font-family: ${typography.fonts.body};
 
-    &&& .ant-modal-content {
+    &&& .ant-modal-container {
         box-shadow: ${(props) => props.theme.colors.shadowLg};
         border-radius: 12px;
     }

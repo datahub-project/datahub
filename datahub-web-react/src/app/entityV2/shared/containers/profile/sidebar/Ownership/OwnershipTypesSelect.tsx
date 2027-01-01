@@ -7,7 +7,7 @@ import styled from 'styled-components';
 import { OwnershipTypeEntity } from '@src/types.generated';
 
 const StyledSelect = styled(Select)`
-    .ant-select-selection-placeholder {
+    .ant-select-placeholder {
         font-size: 12px;
     }
 `;

@@ -9,7 +9,7 @@ import { typography } from '@components/theme';
 const StyledModal = styled(Modal)`
     font-family: ${typography.fonts.body};
 
-    &&& .ant-modal-content {
+    &&& .ant-modal-container {
         box-shadow: ${(props) => props.theme.colors.shadowMd};
         border-radius: 12px;
     }

@@ -2,13 +2,9 @@ import styled, { createGlobalStyle } from 'styled-components';
 
 /**
  * Repaints the backgrounds that `react-js-cron`'s shipped `dist/styles.css`
- * hardcodes as light-mode colors.
- *
- * The library paints the wrapper around its hour/minute selects `white`, and in
- * the very next rule forces the antd `.ant-select-selector` inside them to
- * `transparent`. Our global antd theming only reaches that selector, so it has
- * no way to override the white — the wrapper itself has to be repainted. The
- * disabled (`#f5f5f5`) and error (`#fff6f6`) fills have the same problem.
+ * hardcodes as light-mode colors: the disabled (`#f5f5f5`) and error
+ * (`#fff6f6`) selects. Its error rule outranks our global antd theming, so it
+ * is overridden here.
  *
  * `display: contents` keeps the wrapper out of layout, so callers lay out the
  * cron fields exactly as if `<Cron />` were rendered directly.
@@ -26,7 +22,7 @@ export const CronBuilderContainer = styled.div`
     }
 
     .react-js-cron-error .react-js-cron-custom-select,
-    .react-js-cron-error .react-js-cron-select .ant-select-selector {
+    .react-js-cron-error .react-js-cron-select {
         background: ${(props) => props.theme.colors.bgSurfaceError};
         border-color: ${(props) => props.theme.colors.borderError};
     }

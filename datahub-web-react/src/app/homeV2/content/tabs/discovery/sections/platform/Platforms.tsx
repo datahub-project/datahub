@@ -15,7 +15,9 @@ import { useUpdateEducationStepsAllowList } from '@app/onboarding/useUpdateEduca
 import { Carousel } from '@app/sharedV2/carousel/Carousel';
 
 const SkeletonCard = styled(Skeleton.Button)<{ width: string }>`
-    &&& {
+    /* antd 6 puts className on the wrapper only; size the inner block too, as antd 5 did */
+    &&&,
+    &&& > .ant-skeleton-button {
         height: 83px;
         width: 180px;
     }

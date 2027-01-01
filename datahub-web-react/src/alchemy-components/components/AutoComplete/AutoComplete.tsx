@@ -24,6 +24,7 @@ export default function AutoComplete({
     clickOutsideWidth,
     options,
     shouldPreventOptionSelectingByMouseMove,
+    dropdownAlign,
     ...props
 }: React.PropsWithChildren<AutoCompleteProps>) {
     const { open } = props;
@@ -119,6 +120,7 @@ export default function AutoComplete({
                     value={value}
                     options={processedOptions}
                     {...props}
+                    popupAlign={dropdownAlign}
                     listHeight={dropdownContentHeight}
                     data-testid={dataTestId}
                     onClick={() => setInternalOpen(true)}

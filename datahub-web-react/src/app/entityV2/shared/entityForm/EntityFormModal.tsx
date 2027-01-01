@@ -8,7 +8,7 @@ import EntityFormContextProvider from '@src/app/entityV2/shared/entityForm/Entit
 import FormPageHeader from '@src/app/entityV2/shared/entityForm/FormHeader/FormPageHeader';
 
 const StyledModal = styled(Modal)`
-    &&& .ant-modal-content {
+    &&& .ant-modal-container {
         display: flex;
         flex-direction: column;
         height: calc(100vh);

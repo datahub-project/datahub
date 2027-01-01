@@ -103,7 +103,7 @@ const UnborderedTabs = styled(Tabs).attrs({ className: 'schema-field-drawer-tabs
         }
     }
 
-    .ant-tabs-content-holder {
+    .ant-tabs-body-holder {
         display: none;
     }
 `;

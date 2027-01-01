@@ -10,7 +10,9 @@ const SkeletonContainer = styled.div<{ $width: string }>`
 `;
 
 const SkeletonButton = styled(AntdSkeleton.Button)`
-    &&& {
+    /* antd 6 puts className on the wrapper only; size the inner block too, as antd 5 did */
+    &&&,
+    &&& > .ant-skeleton-button {
         height: inherit;
         width: inherit;
     }

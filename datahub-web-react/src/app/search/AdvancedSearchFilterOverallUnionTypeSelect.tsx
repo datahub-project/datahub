@@ -15,9 +15,12 @@ const { Option } = Select;
 
 const StyledSelect = styled(Select)`
     border-radius: 5px;
-    background: ${(props) => props.theme.colors.border};
-    :hover {
-        background: ${(props) => props.theme.colors.border};
+
+    /* antd 6 paints the select root, which the global borderless reset clears with !important */
+    &&&.ant-select-borderless {
+        background: ${(props) => props.theme.colors.border} !important;
+        /* antd 5 kept 18px after the value for the (hidden) arrow; antd 6 keeps none */
+        padding-inline-end: 19px;
     }
 `;
 

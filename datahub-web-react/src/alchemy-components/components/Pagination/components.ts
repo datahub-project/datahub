@@ -32,6 +32,8 @@ export const PaginationContainer = styled.div`
         border: none;
         background: transparent;
         box-shadow: none;
+        /* antd 6 sets the anchor to border-radius: inherit with a more specific selector */
+        border-radius: 200px;
 
         a {
             border-radius: 200px;

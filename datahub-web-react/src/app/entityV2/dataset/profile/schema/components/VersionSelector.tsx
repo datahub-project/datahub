@@ -22,20 +22,21 @@ const Wrapper = styled.div`
 `;
 
 const SchemaBlameSelector = styled(Select)`
-    &&& .ant-select-selector {
+    &&& {
         background: ${(props) => props.theme.colors.bgSurface};
         font-size: 14px;
         font-weight: 500;
-        line-height: 24px;
+        /* antd sizes the padding for the theme's 12px font; this keeps the 14px pill 32px tall */
+        padding-block: 4px;
         color: ${(props) => props.theme.colors.textSecondary};
         min-width: 30px;
         border-radius: 20px;
     }
 
-    /* antd 4 counted a 10px selector margin in the select's width and stretched the pill over it;
-       antd 5's flex layout doesn't, so the extra width lives in the item's end padding instead */
-    &&& .ant-select-selection-item {
-        padding-inline-end: 25px;
+    /* Keeps the pill as wide as it was in antd 4, which counted a 10px selector margin in its
+       width. antd 6 lays the arrow out after the value, so it no longer needs room in this padding. */
+    &&& .ant-select-content {
+        padding-inline-end: 10px;
     }
 `;
 

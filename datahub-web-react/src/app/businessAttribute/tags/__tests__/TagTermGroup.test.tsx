@@ -57,9 +57,9 @@ describe('TagTermGroup', () => {
         );
         expect(queryByText('Add Tag')).not.toBeInTheDocument();
         expect(getByText('Legacy')).toBeInTheDocument();
-        // The tag's close icon and the confirm dialog's close button are both labelled "Close"
-        expect(queryAllByRole('img', { name: 'Close' })).toHaveLength(1);
-        fireEvent.click(getByRole('img', { name: 'Close' }));
+        // The tag's close icon and the confirm dialog's close button are both "Close" buttons
+        expect(queryAllByRole('button', { name: 'Close' })).toHaveLength(1);
+        fireEvent.click(getByRole('button', { name: 'Close' }));
         const dialog = await findByRole('dialog');
         expect(dialog).toHaveTextContent('Do you want to remove Legacy tag?');
 
@@ -80,7 +80,7 @@ describe('TagTermGroup', () => {
         );
         expect(queryByText('Add Tag')).not.toBeInTheDocument();
         expect(getByText('NeedsOwnership')).toBeInTheDocument();
-        expect(queryByRole('img', { name: 'Close' })).not.toBeInTheDocument();
+        expect(queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
     });
 
     it('renders both together', () => {
@@ -98,7 +98,7 @@ describe('TagTermGroup', () => {
         expect(queryByText('Add Tag')).not.toBeInTheDocument();
         expect(getByText('Legacy')).toBeInTheDocument();
         expect(getByText('NeedsOwnership')).toBeInTheDocument();
-        expect(queryAllByRole('img', { name: 'Close' })).toHaveLength(1);
+        expect(queryAllByRole('button', { name: 'Close' })).toHaveLength(1);
     });
 
     it('renders create tag', () => {

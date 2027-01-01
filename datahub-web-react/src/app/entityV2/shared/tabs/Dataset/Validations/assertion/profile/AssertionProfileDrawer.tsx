@@ -15,7 +15,7 @@ type Props = {
 
 export const AssertionProfileDrawer = ({ urn, contract, contractLoading, closeDrawer, refetch }: Props) => {
     return (
-        <Drawer width={600} placement="right" closable={false} visible bodyStyle={{ padding: 0 }} onClose={closeDrawer}>
+        <Drawer width={600} placement="right" closable={false} open bodyStyle={{ padding: 0 }} onClose={closeDrawer}>
             <AssertionProfile
                 urn={urn}
                 contract={contract}

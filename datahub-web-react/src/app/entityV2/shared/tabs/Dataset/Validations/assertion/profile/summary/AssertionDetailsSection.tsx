@@ -20,7 +20,7 @@ const StyledCollapse = styled(Collapse)`
         color: ${(props) => props.theme.colors.text};
     }
 
-    .ant-collapse-content-box {
+    .ant-collapse-body {
         padding: 16px;
     }
 `;

@@ -8,7 +8,9 @@ const Wrapper = styled(Space)`
 `;
 
 const NameSkeleton = styled(Skeleton.Input)`
-    &&& {
+    /* antd 6 puts className on the wrapper only; size the inner block too, as antd 5 did */
+    &&&,
+    &&& > .ant-skeleton-input {
         height: 20px;
         width: 240px;
         border-radius: 4px;

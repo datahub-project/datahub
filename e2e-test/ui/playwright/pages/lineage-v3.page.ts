@@ -43,8 +43,8 @@ export class LineageV3Page extends LineageBasePage {
     this.columnFieldBar = page.getByTestId('column-field_bar');
     this.creatingCsvText = page.getByText('Creating CSV');
     this.selectColumnDropdownButton = page.getByTestId('column-selector-dropdown');
-    // eslint-disable-next-line playwright/no-raw-locators -- RC virtual list component uses class-based selector; no semantic API
-    this.columnSelectVirtualList = page.locator('.rc-virtual-list');
+    // eslint-disable-next-line playwright/no-raw-locators -- antd Select option list class; no semantic API
+    this.columnSelectVirtualList = page.locator('.ant-select-dropdown-list');
   }
 
   // ── Private Helpers ────────────────────────────────────────────────────────

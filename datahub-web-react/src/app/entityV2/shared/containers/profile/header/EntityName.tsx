@@ -168,7 +168,7 @@ function EntityName(props: Props) {
             }}
             $showEntityLink={showEntityLink}
             ellipsis={{
-                tooltip: { showArrow: false, overlayInnerStyle: { color: theme.colors.textSecondary } },
+                tooltip: { arrow: false, overlayInnerStyle: { color: theme.colors.textSecondary } },
             }}
             key={`${updatedName}-${key}`}
             data-testid="entity-name-editable"
@@ -179,7 +179,7 @@ function EntityName(props: Props) {
         <EntityTitle
             $showEntityLink={showEntityLink}
             ellipsis={{
-                tooltip: { showArrow: false, overlayInnerStyle: { color: theme.colors.textSecondary } },
+                tooltip: { arrow: false, overlayInnerStyle: { color: theme.colors.textSecondary } },
             }}
             key={`${entityName}-${key}`}
             data-testid="entity-name-display"

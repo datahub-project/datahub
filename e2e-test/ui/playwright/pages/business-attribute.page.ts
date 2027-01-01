@@ -220,7 +220,7 @@ export class BusinessAttributePage extends BasePage {
     if ((await this.businessAttributeModalInput.count()) === 0) return;
     // The Select component requires typing into the inner search input, not fill() on the outer wrapper.
     // eslint-disable-next-line playwright/no-raw-locators -- Ant Design internal search input class; no data-testid available
-    const searchInput = this.businessAttributeModalInput.locator('.ant-select-selection-search-input');
+    const searchInput = this.businessAttributeModalInput.locator('.ant-select-input');
     await searchInput.fill(attributeName);
     // Wait for options to appear, then use ArrowDown + Enter to select without depending on click position.
     // The ant-modal-footer overlaps the option list and intercepts direct clicks.
