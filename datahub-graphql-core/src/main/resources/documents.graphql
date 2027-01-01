@@ -827,6 +827,49 @@ input SearchDocumentsInput {
   states: [DocumentState!]
 
   """
+  Optional list of OKF concept types (okfProperties.type, e.g. "Guide", "Runbook") to filter by.
+  Matching ignores case. ANDed with other filters.
+  """
+  okfTypes: [String!]
+
+  """
+  Optional list of OKF lifecycle statuses (okfProperties.status, e.g. "draft", "stable",
+  "deprecated") to filter by. Matching ignores case. As OKF defines, a concept that declares no
+  status is stable, so "stable" also matches OKF documents without a status. ANDed with other
+  filters.
+  """
+  okfStatuses: [String!]
+
+  """
+  Optional list of OKF bundles to filter by. A document matches when it belongs to ANY of them.
+  ANDed with other filters.
+  """
+  okfBundles: [OkfBundleFilterInput!]
+
+  """
+  Optional list of OKF concept identifiers. A document matches when its concept id
+  (bundle-relative path, e.g. "guides/revenue") or its declared `id` equals ANY of them.
+  Matching is exact. Identifiers are scoped to a bundle, so combine with okfBundles to
+  resolve one concept. ANDed with other filters.
+  """
+  okfIds: [String!]
+
+  """
+  Optional time in milliseconds since epoch. Only documents whose okfProperties.staleAfter is
+  earlier than this time are returned; pass the current time to find stale documents.
+  Documents without staleAfter never match, including those whose staleAfter could not be read
+  at ingestion. ANDed with other filters.
+  """
+  okfStaleBefore: Long
+
+  """
+  Optional time in milliseconds since epoch. Only documents whose okfProperties.staleAfter is at
+  or after this time are returned. Documents without staleAfter never match. ANDed with other
+  filters.
+  """
+  okfStaleOnOrAfter: Long
+
+  """
   Optional sort. When omitted, defaults to createdAt descending.
   """
   sortInput: SearchSortInput
@@ -842,6 +885,23 @@ input SearchDocumentsInput {
   Optional search flags (e.g. maxAggValues for facet bucket size).
   """
   searchFlags: SearchFlags
+}
+
+"""
+Identifies an OKF bundle when filtering Documents
+"""
+input OkfBundleFilterInput {
+  """
+  The bundle's canonical location URI (okfProperties.bundle.location), e.g.
+  "https://github.com/example-org/analytics". Matching is exact.
+  """
+  location: String!
+
+  """
+  Optional bundle root path (okfProperties.bundle.rootPath), "." for a bundle at the location's
+  root. When omitted, every bundle at the location matches. Matching is exact.
+  """
+  rootPath: String
 }
 
 """
