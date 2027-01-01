@@ -372,8 +372,7 @@ class _CustomCondition(_BaseFilter):
 class _And(_BaseFilter):
     """Represents an AND conjunction of filters."""
 
-    and_: Sequence["Filter"] = pydantic.Field(alias="and")
-    # TODO: Add validator to ensure that the "and" field is not empty
+    and_: Sequence["Filter"] = pydantic.Field(alias="and", min_length=1)
 
     def compile(self) -> _OrFilters:
         # The "and" operator must be implemented by doing a Cartesian product
@@ -425,8 +424,7 @@ class _And(_BaseFilter):
 class _Or(_BaseFilter):
     """Represents an OR conjunction of filters."""
 
-    or_: Sequence["Filter"] = pydantic.Field(alias="or")
-    # TODO: Add validator to ensure that the "or" field is not empty
+    or_: Sequence["Filter"] = pydantic.Field(alias="or", min_length=1)
 
     def compile(self) -> _OrFilters:
         merged_filter = []

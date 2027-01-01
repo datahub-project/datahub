@@ -840,3 +840,20 @@ def test_get_document_urns() -> None:
             call_vars = mock_execute_graphql.call_args[0][1]
         assert call_vars["types"] == ["DOCUMENT"]
         assert call_vars["query"] == "getting started"
+
+
+def test_empty_and_or_filters_are_rejected() -> None:
+    # An empty "or" used to compile to no clauses at all, which the search
+    # layer reads as "no filter", so the search silently matched everything
+    # (even filters ANDed with it were dropped). An empty "and" crashed
+    # compile() with IndexError. Both should fail validation instead.
+    with pytest.raises(ValidationError):
+        F.or_()
+    with pytest.raises(ValidationError):
+        F.and_()
+    with pytest.raises(ValidationError):
+        load_filters({"or": []})
+    with pytest.raises(ValidationError):
+        load_filters({"and": []})
+    with pytest.raises(ValidationError):
+        load_filters({"and": [{"or": []}, {"platform": ["snowflake"]}]})
