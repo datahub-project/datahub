@@ -10,6 +10,7 @@ import com.linkedin.common.urn.GlossaryTermUrn;
 import com.linkedin.common.urn.TagUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.mxe.MetadataChangeProposal;
+import com.linkedin.structured.PrimitivePropertyValue;
 import java.io.InputStream;
 import java.util.List;
 import org.testng.annotations.BeforeClass;
@@ -350,6 +351,31 @@ public class PatchBuilderParityTest {
                 Urn.createFromString(ATTRIBUTION_SOURCE))
             .build();
     assertPayloadMatches("structuredProperties_remove_attributed", mcp);
+  }
+
+  @Test
+  public void testStructuredPropertiesReplaceOneValue() throws Exception {
+    Urn property = Urn.createFromString("urn:li:structuredProperty:io.acryl.testProperty");
+    Urn source = Urn.createFromString(ATTRIBUTION_SOURCE);
+    MetadataChangeProposal mcp =
+        new StructuredPropertiesPatchBuilder()
+            .urn(Urn.createFromString(DATASET_URN))
+            .removePropertyValue(property, PrimitivePropertyValue.create(2.5), source)
+            .addPropertyValue(property, PrimitivePropertyValue.create(90.0), source)
+            .build();
+    assertPayloadMatches("structuredProperties_replace_one_value", mcp);
+  }
+
+  @Test
+  public void testStructuredPropertiesReplaceValuesWithoutASource() throws Exception {
+    Urn property = Urn.createFromString("urn:li:structuredProperty:io.acryl.testProperty");
+    MetadataChangeProposal mcp =
+        new StructuredPropertiesPatchBuilder()
+            .urn(Urn.createFromString(DATASET_URN))
+            .removePropertyValues(property, null)
+            .addPropertyValue(property, PrimitivePropertyValue.create("testValue"), null)
+            .build();
+    assertPayloadMatches("structuredProperties_replace_without_source", mcp);
   }
 
   @Test

@@ -5,11 +5,14 @@ import static com.linkedin.datahub.graphql.TestUtils.getMockAllowContextForResou
 import static com.linkedin.datahub.graphql.TestUtils.getMockContextDenyingSubResource;
 import static com.linkedin.datahub.graphql.TestUtils.getMockDenyContext;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.models.StructuredPropertyUtils.UI_SOURCE_URN;
 import static org.mockito.ArgumentMatchers.any;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertThrows;
 
 import com.linkedin.assertion.AssertionInfo;
+import com.linkedin.common.AuditStamp;
 import com.linkedin.common.MetadataAttribution;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -18,11 +21,14 @@ import com.linkedin.datahub.graphql.generated.PropertyValueInput;
 import com.linkedin.datahub.graphql.generated.StringValue;
 import com.linkedin.datahub.graphql.generated.StructuredPropertyInputParams;
 import com.linkedin.datahub.graphql.generated.UpsertStructuredPropertiesInput;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteTestUtils;
 import com.linkedin.entity.Aspect;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.entity.client.EntityClient;
+import com.linkedin.metadata.aspect.patch.PatchOperationUtils;
+import com.linkedin.metadata.aspect.patch.template.common.StructuredPropertiesTemplate;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
@@ -33,6 +39,8 @@ import graphql.com.google.common.collect.ImmutableList;
 import graphql.com.google.common.collect.ImmutableSet;
 import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.context.OperationContext;
+import java.util.Collection;
+import java.util.Map;
 import java.util.concurrent.CompletionException;
 import javax.annotation.Nullable;
 import org.mockito.Mockito;
@@ -43,6 +51,8 @@ public class UpsertStructuredPropertiesResolverTest {
       "urn:li:dataset:(urn:li:dataPlatform:hive,name,PROD)";
   private static final String PROPERTY_URN_1 = "urn:li:structuredProperty:test1";
   private static final String PROPERTY_URN_2 = "urn:li:structuredProperty:test2";
+  private static final Urn OTHER_ACTOR = UrnUtils.getUrn("urn:li:corpuser:other");
+  private StructuredProperties storedAspect;
   private static final StructuredPropertyInputParams PROP_INPUT_1 =
       new StructuredPropertyInputParams(
           PROPERTY_URN_1, ImmutableList.of(new PropertyValueInput("test1", null)));
@@ -95,7 +105,7 @@ public class UpsertStructuredPropertiesResolverTest {
 
     // Validate that we called ingestProposal the correct number of times
     Mockito.verify(mockEntityClient, Mockito.times(1))
-        .ingestProposal(any(), Mockito.any(MetadataChangeProposal.class), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 
   @Test
@@ -128,7 +138,7 @@ public class UpsertStructuredPropertiesResolverTest {
 
     // Validate that we called ingestProposal the correct number of times
     Mockito.verify(mockEntityClient, Mockito.times(1))
-        .ingestProposal(any(), Mockito.any(MetadataChangeProposal.class), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 
   @Test
@@ -169,70 +179,39 @@ public class UpsertStructuredPropertiesResolverTest {
 
     // Validate that we called ingestProposal the correct number of times
     Mockito.verify(mockEntityClient, Mockito.times(1))
-        .ingestProposal(any(), Mockito.any(MetadataChangeProposal.class), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 
   @Test
-  public void testUpdateExistingPropertiesRemovesAttribution() throws Exception {
-    // Create mock properties with attribution set
-    StructuredPropertyValueAssignmentArray initialProperties =
-        new StructuredPropertyValueAssignmentArray();
-    PrimitivePropertyValueArray propertyValues = new PrimitivePropertyValueArray();
-    propertyValues.add(PrimitivePropertyValue.create("hello"));
-
-    // Create attribution object
-    MetadataAttribution attribution = new MetadataAttribution();
-    attribution.setTime(1234567890L);
-    attribution.setActor(UrnUtils.getUrn("urn:li:corpuser:testuser"));
-
-    // Create assignment with attribution
-    StructuredPropertyValueAssignment assignmentWithAttribution =
-        new StructuredPropertyValueAssignment()
-            .setPropertyUrn(UrnUtils.getUrn(PROPERTY_URN_1))
-            .setValues(propertyValues)
-            .setAttribution(attribution);
-
-    initialProperties.add(assignmentWithAttribution);
-
-    // Create second property without attribution for comparison
-    initialProperties.add(
-        new StructuredPropertyValueAssignment()
-            .setPropertyUrn(UrnUtils.getUrn(PROPERTY_URN_2))
-            .setValues(propertyValues));
-
-    // Mock entity client with these initial properties
-    EntityClient mockEntityClient = initMockEntityClient(true, initialProperties);
-    UpsertStructuredPropertiesResolver resolver =
-        new UpsertStructuredPropertiesResolver(mockEntityClient);
-
-    // Execute resolver
-    QueryContext mockContext = getMockAllowContext();
+  public void testUpdateTouchesOnlyTheEditedPropertyAndReturnsWhatIsStored() throws Exception {
+    AuditStamp created = new AuditStamp().setTime(1L).setActor(OTHER_ACTOR);
+    EntityClient mockEntityClient =
+        initMockEntityClient(
+            true,
+            new StructuredPropertyValueAssignmentArray(
+                assignment(PROPERTY_URN_1, "hello")
+                    .setCreated(created)
+                    .setLastModified(created)
+                    .setAttribution(new MetadataAttribution().setTime(1L).setActor(OTHER_ACTOR))));
+    // Written by someone else after the resolver read the aspect.
+    storedAspect.getProperties().add(assignment(PROPERTY_URN_2, "concurrent"));
     DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
-    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_INPUT);
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input")))
+        .thenReturn(
+            new UpsertStructuredPropertiesInput(TEST_DATASET_URN, ImmutableList.of(PROP_INPUT_1)));
+    QueryContext mockContext = getMockAllowContext();
     Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
 
     com.linkedin.datahub.graphql.generated.StructuredProperties result =
-        resolver.get(mockEnv).get();
+        new UpsertStructuredPropertiesResolver(mockEntityClient).get(mockEnv).get();
 
-    // Verify the result contains the updated properties
     assertEquals(result.getProperties().size(), 2);
-
-    // Verify that ingestProposal was called - this means the resolver completed successfully
-    // and the removeAttribution() call in updateExistingProperties() executed without throwing
-    // exceptions
-    Mockito.verify(mockEntityClient, Mockito.times(1))
-        .ingestProposal(any(), Mockito.any(MetadataChangeProposal.class), Mockito.eq(false));
-
-    // The test validates that:
-    // 1. Properties with attribution can be updated without throwing exceptions
-    // 2. The resolver processes the update correctly when removeAttribution() is called
-    // 3. The final result maintains the expected structure and values
-    // 4. The removeAttribution() call is executed in the updateExistingProperties method
-    //    (as verified by the successful execution without exceptions)
-
-    // Verify the result has the expected structure
-    assertEquals(result.getProperties().get(0).getValues().size(), 1);
-    assertEquals(result.getProperties().get(1).getValues().size(), 1);
+    StructuredPropertyValueAssignment edited = storedAspect.getProperties().get(0);
+    assertEquals(edited.getValues().get(0).getString(), "test1");
+    assertEquals(edited.getCreated().getTime(), created.getTime());
+    assertNotEquals(edited.getLastModified().getTime(), created.getTime());
+    assertEquals(edited.getAttribution().getSource(), UI_SOURCE_URN);
+    assertEquals(storedAspect.getProperties().get(1).getValues().get(0).getString(), "concurrent");
   }
 
   @Test
@@ -251,7 +230,7 @@ public class UpsertStructuredPropertiesResolverTest {
 
     // Validate that we never attempted to ingest the change
     Mockito.verify(mockEntityClient, Mockito.times(0))
-        .ingestProposal(any(), Mockito.any(MetadataChangeProposal.class), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 
   /** An empty list used to pass authorization and rewrite the current aspect. */
@@ -276,7 +255,7 @@ public class UpsertStructuredPropertiesResolverTest {
     assertEquals(resolver.get(allowed).get().getProperties().size(), 0);
 
     Mockito.verify(mockEntityClient, Mockito.times(0))
-        .ingestProposal(any(), Mockito.any(MetadataChangeProposal.class), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 
   // getMockDenyContext (used by testGetUnauthorized) denies every privilege outright, so it
@@ -299,7 +278,7 @@ public class UpsertStructuredPropertiesResolverTest {
 
     // Validate that we never attempted to ingest the change
     Mockito.verify(mockEntityClient, Mockito.times(0))
-        .ingestProposal(any(), Mockito.any(MetadataChangeProposal.class), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 
   @Test(
@@ -332,7 +311,7 @@ public class UpsertStructuredPropertiesResolverTest {
     }
 
     Mockito.verify(mockEntityClient, Mockito.times(allowed ? 1 : 0))
-        .ingestProposal(any(), Mockito.any(MetadataChangeProposal.class), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 
   @Test
@@ -351,7 +330,7 @@ public class UpsertStructuredPropertiesResolverTest {
 
     // Validate that we called ingestProposal the correct number of times
     Mockito.verify(mockEntityClient, Mockito.times(0))
-        .ingestProposal(any(), Mockito.any(MetadataChangeProposal.class), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 
   private EntityClient initMockEntityClient(
@@ -363,6 +342,28 @@ public class UpsertStructuredPropertiesResolverTest {
     Mockito.when(client.exists(any(OperationContext.class), Mockito.eq(assetUrn), any()))
         .thenReturn(true);
     Mockito.when(client.exists(any(OperationContext.class), Mockito.eq(assetUrn))).thenReturn(true);
+
+    storedAspect =
+        new StructuredProperties()
+            .setProperties(
+                properties == null
+                    ? new StructuredPropertyValueAssignmentArray()
+                    : new StructuredPropertyValueAssignmentArray(properties));
+    Mockito.when(client.batchIngestProposalsReturningWritten(any(), Mockito.anyCollection()))
+        .thenAnswer(
+            invocation -> {
+              Collection<MetadataChangeProposal> proposals = invocation.getArgument(1);
+              storedAspect =
+                  new StructuredPropertiesTemplate()
+                      .applyPatch(
+                          storedAspect,
+                          PatchOperationUtils.convertToJsonPatch(proposals.iterator().next())
+                              .getFirst());
+              return Map.of(
+                  assetUrn,
+                  ReadAfterWriteTestUtils.response(
+                      assetUrn, Map.of(STRUCTURED_PROPERTIES_ASPECT_NAME, storedAspect)));
+            });
 
     if (!shouldSucceed) {
       Mockito.doThrow(new RuntimeException())
@@ -396,5 +397,11 @@ public class UpsertStructuredPropertiesResolverTest {
       }
     }
     return client;
+  }
+
+  private static StructuredPropertyValueAssignment assignment(String propertyUrn, String value) {
+    return new StructuredPropertyValueAssignment()
+        .setPropertyUrn(UrnUtils.getUrn(propertyUrn))
+        .setValues(new PrimitivePropertyValueArray(PrimitivePropertyValue.create(value)));
   }
 }

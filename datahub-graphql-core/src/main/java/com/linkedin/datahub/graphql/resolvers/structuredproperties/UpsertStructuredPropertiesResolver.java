@@ -12,21 +12,23 @@ import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.authorization.AuthorizationUtils;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
 import com.linkedin.datahub.graphql.exception.AuthorizationException;
+import com.linkedin.datahub.graphql.exception.DataHubGraphQLException;
 import com.linkedin.datahub.graphql.generated.PropertyValueInput;
 import com.linkedin.datahub.graphql.generated.UpsertStructuredPropertiesInput;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteUtils;
 import com.linkedin.datahub.graphql.resolvers.assertion.AssertionUtils;
 import com.linkedin.datahub.graphql.resolvers.mutate.util.StructuredPropertyUtils;
 import com.linkedin.datahub.graphql.types.structuredproperty.StructuredPropertiesMapper;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.EntityClient;
-import com.linkedin.metadata.entity.AspectUtils;
+import com.linkedin.metadata.aspect.patch.builder.StructuredPropertiesPatchBuilder;
+import com.linkedin.metadata.entity.WrittenEntity;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyValueAssignment;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
-import graphql.com.google.common.collect.ImmutableSet;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.context.OperationContext;
@@ -35,6 +37,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
@@ -42,6 +45,9 @@ import javax.annotation.Nonnull;
 public class UpsertStructuredPropertiesResolver
     implements DataFetcher<
         CompletableFuture<com.linkedin.datahub.graphql.generated.StructuredProperties>> {
+
+  private static final Set<String> STRUCTURED_PROPERTIES_ASPECTS =
+      Set.of(STRUCTURED_PROPERTIES_ASPECT_NAME);
 
   private final EntityClient _entityClient;
 
@@ -100,28 +106,34 @@ public class UpsertStructuredPropertiesResolver
                   assetUrn);
             }
 
-            // get or default the structured properties aspect
-            StructuredProperties structuredProperties =
-                getStructuredProperties(context.getOperationContext(), assetUrn);
+            final MetadataChangeProposal proposal =
+                buildPatch(
+                    assetUrn,
+                    updateMap,
+                    getStructuredProperties(context.getOperationContext(), assetUrn),
+                    auditStamp);
 
-            // update the existing properties based on new value
-            StructuredPropertyValueAssignmentArray properties =
-                updateExistingProperties(structuredProperties, updateMap, auditStamp);
+            final WrittenEntity written =
+                WrittenEntity.of(
+                    assetUrn,
+                    _entityClient.batchIngestProposalsReturningWritten(
+                        context.getOperationContext(), List.of(proposal)));
 
-            // append any new properties from our input
-            addNewProperties(properties, updateMap, auditStamp);
+            final EntityResponse response =
+                ReadAfterWriteUtils.resolveAfterWrite(
+                    context,
+                    written,
+                    STRUCTURED_PROPERTIES_ASPECTS,
+                    STRUCTURED_PROPERTIES_ASPECTS,
+                    this::readStructuredProperties);
 
-            structuredProperties.setProperties(properties);
-
-            // ingest change proposal
-            final MetadataChangeProposal structuredPropertiesProposal =
-                AspectUtils.buildMetadataChangeProposal(
-                    assetUrn, STRUCTURED_PROPERTIES_ASPECT_NAME, structuredProperties);
-
-            _entityClient.ingestProposal(
-                context.getOperationContext(), structuredPropertiesProposal, false);
-
-            return StructuredPropertiesMapper.map(context, structuredProperties, assetUrn);
+            return StructuredPropertiesMapper.map(
+                context,
+                new StructuredProperties(
+                    response.getAspects().get(STRUCTURED_PROPERTIES_ASPECT_NAME).getValue().data()),
+                assetUrn);
+          } catch (DataHubGraphQLException e) {
+            throw e;
           } catch (Exception e) {
             throw new RuntimeException(
                 String.format("Failed to perform update against input %s", input), e);
@@ -131,71 +143,55 @@ public class UpsertStructuredPropertiesResolver
         "get");
   }
 
-  private StructuredProperties getStructuredProperties(
-      @Nonnull OperationContext opContext, Urn assetUrn) throws Exception {
-    EntityResponse response =
-        _entityClient.getV2(
-            opContext.withReadPreference(ReadPreference.PRIMARY),
-            assetUrn.getEntityType(),
-            assetUrn,
-            ImmutableSet.of(STRUCTURED_PROPERTIES_ASPECT_NAME));
-    StructuredProperties structuredProperties = new StructuredProperties();
-    structuredProperties.setProperties(new StructuredPropertyValueAssignmentArray());
-    if (response != null
-        && response.getAspects() != null
-        && response.getAspects().containsKey(STRUCTURED_PROPERTIES_ASPECT_NAME)) {
-      structuredProperties =
-          new StructuredProperties(
-              response.getAspects().get(STRUCTURED_PROPERTIES_ASPECT_NAME).getValue().data());
-    }
-    return structuredProperties;
-  }
+  /** Sets only the given properties, so that a concurrent write to another one is kept. */
+  private static MetadataChangeProposal buildPatch(
+      @Nonnull Urn assetUrn,
+      @Nonnull Map<String, List<PropertyValueInput>> updates,
+      @Nonnull StructuredProperties current,
+      @Nonnull AuditStamp auditStamp) {
+    final Map<Urn, AuditStamp> createdStamps = new HashMap<>();
+    current.getProperties().stream()
+        .filter(StructuredPropertyValueAssignment::hasCreated)
+        .forEach(entry -> createdStamps.put(entry.getPropertyUrn(), entry.getCreated()));
 
-  private StructuredPropertyValueAssignmentArray updateExistingProperties(
-      StructuredProperties structuredProperties,
-      Map<String, List<PropertyValueInput>> updateMap,
-      AuditStamp auditStamp) {
-    return new StructuredPropertyValueAssignmentArray(
-        structuredProperties.getProperties().stream()
-            .map(
-                propAssignment -> {
-                  String propUrnString = propAssignment.getPropertyUrn().toString();
-                  if (updateMap.containsKey(propUrnString)) {
-                    List<PropertyValueInput> valueList = updateMap.get(propUrnString);
-                    PrimitivePropertyValueArray values =
-                        new PrimitivePropertyValueArray(
-                            valueList.stream()
-                                .map(StructuredPropertyUtils::mapPropertyValueInput)
-                                .collect(Collectors.toList()));
-                    propAssignment.setValues(values);
-                    propAssignment.setLastModified(auditStamp);
-                    propAssignment.removeAttribution();
-                  }
-                  return propAssignment;
-                })
-            .collect(Collectors.toList()));
-  }
-
-  private void addNewProperties(
-      StructuredPropertyValueAssignmentArray properties,
-      Map<String, List<PropertyValueInput>> updateMap,
-      AuditStamp auditStamp) {
-    // first remove existing properties from updateMap so that we append only new properties
-    properties.forEach(prop -> updateMap.remove(prop.getPropertyUrn().toString()));
-
-    updateMap.forEach(
-        (structuredPropUrn, values) -> {
-          StructuredPropertyValueAssignment valueAssignment =
-              new StructuredPropertyValueAssignment();
-          valueAssignment.setPropertyUrn(UrnUtils.getUrn(structuredPropUrn));
-          valueAssignment.setValues(
+    final StructuredPropertiesPatchBuilder patchBuilder =
+        new StructuredPropertiesPatchBuilder().urn(assetUrn);
+    updates.forEach(
+        (urn, values) -> {
+          final Urn propertyUrn = UrnUtils.getUrn(urn);
+          patchBuilder.setPropertyFromUi(
+              propertyUrn,
               new PrimitivePropertyValueArray(
                   values.stream()
                       .map(StructuredPropertyUtils::mapPropertyValueInput)
-                      .collect(Collectors.toList())));
-          valueAssignment.setCreated(auditStamp);
-          valueAssignment.setLastModified(auditStamp);
-          properties.add(valueAssignment);
+                      .collect(Collectors.toList())),
+              createdStamps.getOrDefault(propertyUrn, auditStamp),
+              auditStamp);
         });
+    return patchBuilder.build();
+  }
+
+  private StructuredProperties getStructuredProperties(
+      @Nonnull OperationContext opContext, @Nonnull Urn assetUrn) {
+    final EntityResponse response =
+        readStructuredProperties(opContext.withReadPreference(ReadPreference.PRIMARY), assetUrn);
+    if (response != null
+        && response.getAspects() != null
+        && response.getAspects().containsKey(STRUCTURED_PROPERTIES_ASPECT_NAME)) {
+      return new StructuredProperties(
+          response.getAspects().get(STRUCTURED_PROPERTIES_ASPECT_NAME).getValue().data());
+    }
+    return new StructuredProperties().setProperties(new StructuredPropertyValueAssignmentArray());
+  }
+
+  private EntityResponse readStructuredProperties(
+      @Nonnull OperationContext opContext, @Nonnull Urn assetUrn) {
+    try {
+      return _entityClient.getV2(
+          opContext, assetUrn.getEntityType(), assetUrn, STRUCTURED_PROPERTIES_ASPECTS);
+    } catch (Exception e) {
+      throw new RuntimeException(
+          String.format("Failed to fetch structured properties from %s", assetUrn), e);
+    }
   }
 }

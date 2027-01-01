@@ -1,10 +1,12 @@
 package com.linkedin.metadata.aspect.patch;
 
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -19,6 +21,7 @@ import jakarta.json.Json;
 import jakarta.json.JsonPatch;
 import jakarta.json.JsonValue;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -49,6 +52,24 @@ public class PatchOperationUtilsTest {
     assertEquals(parsed.getSecond().get().getPatch().size(), 1);
     assertEquals(
         parsed.getSecond().get().getArrayPrimaryKeys().get("properties"), List.of("propertyUrn"));
+  }
+
+  @Test
+  public void testNullStructuredPropertyValueIsRejectedAsInvalid() {
+    GenericJsonPatch.PatchOp add = new GenericJsonPatch.PatchOp();
+    add.setOp("add");
+    add.setPath("/properties/urn:li:structuredProperty:foo");
+    add.setValue(
+        Map.of(
+            "propertyUrn",
+            "urn:li:structuredProperty:foo",
+            "values",
+            List.of(Collections.singletonMap("string", null))));
+    GenericJsonPatch patch = GenericJsonPatch.builder().patch(List.of(add)).build();
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> PatchOperationUtils.translateClientPatch(STRUCTURED_PROPERTIES_ASPECT_NAME, patch));
   }
 
   @Test
@@ -110,8 +131,10 @@ public class PatchOperationUtilsTest {
             mcpItem(OBJECT_MAPPER.writeValueAsString(patch)));
 
     assertNotNull(resolved);
-    assertEquals(resolved.getPatch().size(), 1);
-    assertEquals(resolved.getArrayPrimaryKeys().get("properties"), List.of("propertyUrn"));
+    assertEquals(
+        resolved.getPatch().get(0).getPath(),
+        "/properties/urn:li:structuredProperty:foo/allAttributedValues/");
+    assertTrue(resolved.getArrayPrimaryKeys().isEmpty());
   }
 
   @Test
@@ -122,7 +145,7 @@ public class PatchOperationUtilsTest {
     GenericJsonPatch resolved = PatchOperationUtils.resolveGenericJsonPatch(mcpItem(payload));
 
     assertNotNull(resolved);
-    assertEquals(resolved.getPatch().get(0).getPath(), "/properties/x/");
+    assertEquals(resolved.getPatch().get(0).getPath(), "/properties/x/allAttributedValues/");
   }
 
   @Test
