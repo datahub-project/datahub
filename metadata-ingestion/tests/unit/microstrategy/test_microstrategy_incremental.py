@@ -2535,11 +2535,11 @@ def test_unknown_references_keep_the_projects_metrics_from_the_last_run(
     with (
         patch.object(handler, "is_checkpointing_enabled", return_value=True),
         patch.object(handler.state_provider, "get_last_checkpoint", return_value=last),
-        patch.object(handler, "add_entity_to_state") as add,
     ):
         source._keep_previous_metrics(PROJECT_ID)
 
-    add.assert_called_once_with("metric", this_project)
+    assert this_project in source._kept_urns
+    assert not {other_project, dataset} & source._kept_urns
     assert source.report.metrics_kept_for_unknown_references == 1
 
 
@@ -2684,7 +2684,7 @@ def test_urns_kept_for_a_partial_read_reach_stale_removal(
         CheckpointDraft(), ObjectCheckpoint(urns=[kept_urn])
     )
 
-    assert kept_urn in _stale_urns(first.source)
+    assert kept_urn in first.source._kept_urns
 
 
 def test_size_probe_counts_escaped_non_ascii(
