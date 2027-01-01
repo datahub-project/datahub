@@ -175,6 +175,7 @@ from datahub.metadata.schema_classes import (
     ViewPropertiesClass,
     _Aspect,
 )
+from datahub.specific.dataset import DatasetPatchBuilder
 from datahub.sql_parsing.sql_parsing_aggregator import (
     SqlAggregatorReport,
     SqlParsingAggregator,
@@ -201,6 +202,39 @@ DATAHUB_SYSTEM_ACTOR = "urn:li:corpuser:__datahub_system"
 # the tag came from Lake Formation ingestion (as opposed to being added in the
 # DataHub UI, which leaves the association without attribution).
 LAKE_FORMATION_TAG_ORIGIN = "lake-formation"
+
+# Custom properties naming the shared table a Lake Formation resource link points at, so the UI
+# can tell a shared copy from its origin and link back to it. The UI reads these keys by name
+# (datahub-web-react/src/app/sharedV2/sharedCopy/sharedCopy.utils.ts): rename them in both places.
+# Only ingestion may write keys with this prefix: a Glue table parameter of the same name would
+# otherwise make any table look like a shared copy, or link one to an arbitrary URN.
+SHARED_COPY_ORIGIN_PROP_PREFIX = "shared_copy_origin_"
+SHARED_COPY_ORIGIN_URN_PROP = f"{SHARED_COPY_ORIGIN_PROP_PREFIX}urn"
+SHARED_COPY_ORIGIN_ACCOUNT_PROP = f"{SHARED_COPY_ORIGIN_PROP_PREFIX}account"
+SHARED_COPY_ORIGIN_DATABASE_PROP = f"{SHARED_COPY_ORIGIN_PROP_PREFIX}database"
+SHARED_COPY_ORIGIN_TABLE_PROP = f"{SHARED_COPY_ORIGIN_PROP_PREFIX}table"
+SHARED_COPY_ORIGIN_REGION_PROP = f"{SHARED_COPY_ORIGIN_PROP_PREFIX}region"
+SHARED_COPY_ORIGIN_PROPS = (
+    SHARED_COPY_ORIGIN_URN_PROP,
+    SHARED_COPY_ORIGIN_ACCOUNT_PROP,
+    SHARED_COPY_ORIGIN_DATABASE_PROP,
+    SHARED_COPY_ORIGIN_TABLE_PROP,
+    SHARED_COPY_ORIGIN_REGION_PROP,
+)
+
+
+def _resource_link_target(table: Mapping[str, Any]) -> Optional[Mapping[str, Any]]:
+    """The TargetTable of a table-level Lake Formation resource link, or None for any other table.
+
+    A missing, null or empty TargetTable is not a link (as with TargetDatabase): there is no shared
+    table to name, link to or draw lineage to.
+    """
+    return table.get("TargetTable") or None
+
+
+def is_resource_link(table: Mapping[str, Any]) -> bool:
+    return _resource_link_target(table) is not None
+
 
 # Structural shape of a Glue catalog ARN authority: arn:{partition}:glue:{region}:{account}. The
 # partition/region agreement is validated separately (check_catalog_arn_keys) against botocore's
@@ -794,6 +828,7 @@ class GlueSourceReport(StaleEntityRemovalSourceReport):
     num_resource_link_database_tables: int = 0
     num_resource_link_missing_target: int = 0
     num_resource_link_self_referential: int = 0
+    num_tables_with_reserved_parameters: int = 0
     # Storage lineage (emit_storage_lineage) outcomes per S3 table Location.
     num_storage_lineage_folded: int = 0
     num_storage_lineage_raw_location: int = 0
@@ -1130,7 +1165,9 @@ class GlueSource(StatefulIngestionSourceBase):
             return f"{prefix}:table/{database}/{table}"
         return f"{prefix}:database/{database}"
 
-    def _resolve_platform_instance(self, catalog_id: Optional[str]) -> ResolvedTarget:
+    def _resolve_platform_instance(
+        self, catalog_id: Optional[str], region: Optional[str] = None
+    ) -> ResolvedTarget:
         """Resolve the platform_instance/env to stamp on a table owned by ``catalog_id``.
 
         Cross-account tables (a different ``catalog_id``, or Lake Formation shared tables) must be
@@ -1138,14 +1175,25 @@ class GlueSource(StatefulIngestionSourceBase):
         Glue ingestion emits — not the ingestion account's instance. The owning catalog is keyed by
         its ARN authority ``arn:{partition}:glue:{region}:{account}`` (account + region; account
         alone is not unique across regions), the same key the Spark/OpenLineage ``connections`` map
-        uses. Falls back to the source's own ``platform_instance``/``env`` when there is no mapping.
+        uses. ``region`` is the owning catalog's region when known (a resource link's
+        ``TargetTable.Region``); its key is tried first, then the source's ``aws_region`` key, so
+        mappings keyed on the source's region keep matching. Falls back to the source's own
+        ``platform_instance``/``env`` when there is no mapping.
         """
         instance = self.source_config.platform_instance
         env = self.env
-        if catalog_id and self.source_config.catalog_to_platform_instance:
-            region = self.source_config.aws_region or ""
-            arn = f"arn:{_aws_partition_for_region(region)}:glue:{region}:{catalog_id}"
-            detail = self.source_config.catalog_to_platform_instance.get(arn)
+        mapping = self.source_config.catalog_to_platform_instance
+        if catalog_id and mapping:
+            detail = None
+            for candidate in dict.fromkeys(
+                (region or "", self.source_config.aws_region or "")
+            ):
+                if not candidate:
+                    continue
+                arn = f"arn:{_aws_partition_for_region(candidate)}:glue:{candidate}:{catalog_id}"
+                detail = mapping.get(arn)
+                if detail is not None:
+                    break
             if detail is not None:
                 if detail.platform_instance is not None:
                     instance = detail.platform_instance
@@ -1153,7 +1201,7 @@ class GlueSource(StatefulIngestionSourceBase):
                     env = detail.env
         return ResolvedTarget(platform_instance=instance, env=env)
 
-    def _resource_link_owner_urn(self, target: Dict) -> Optional[str]:
+    def _resource_link_owner_urn(self, target: Mapping[str, Any]) -> Optional[str]:
         """URN of the table a resource link points at, stamped with the owning catalog's instance."""
         catalog_id = target.get("CatalogId")
         database_name = target.get("DatabaseName")
@@ -1162,7 +1210,7 @@ class GlueSource(StatefulIngestionSourceBase):
         # fall back to our own) and a cross-account glue:GetTable would fail parameter validation.
         if not catalog_id or not database_name or not name:
             return None
-        owner = self._resolve_platform_instance(catalog_id)
+        owner = self._resolve_platform_instance(catalog_id, target.get("Region"))
         return make_dataset_urn_with_platform_instance(
             platform=self.platform,
             name=f"{database_name}.{name}",
@@ -1179,8 +1227,8 @@ class GlueSource(StatefulIngestionSourceBase):
         target that is missing identifiers or resolves to the dataset's own URN (no catalog
         mapping).
         """
-        target = table.get("TargetTable")
-        if not target:
+        target = _resource_link_target(table)
+        if target is None:
             return None
 
         owner_urn = self._resource_link_owner_urn(target)
@@ -1208,7 +1256,7 @@ class GlueSource(StatefulIngestionSourceBase):
                 "upstream edge to the owner or owner schema is emitted for it. A link to a view "
                 "instead gets lineage parsed from the view's SQL under this source's "
                 "platform_instance, which can name datasets that do not exist. Map the owning "
-                "account (arn:<partition>:glue:<region>:<account_id>) in "
+                "account (arn:<partition>:glue:<owner_region>:<account_id>) in "
                 "catalog_to_platform_instance to the platform_instance/env its own Glue ingestion "
                 "uses; for a link to a view, this also replaces the parsed lineage with an edge to "
                 "the owner view. If both ingestions use the same instance and env, give one of "
@@ -1218,6 +1266,32 @@ class GlueSource(StatefulIngestionSourceBase):
             return None
 
         return owner_urn
+
+    def _resource_link_properties(
+        self, table: Mapping[str, Any], upstream_urn: Optional[str]
+    ) -> Dict[str, str]:
+        """Custom properties identifying the shared table a resource link points at.
+
+        Each TargetTable identifier is written when Glue returns it. ``upstream_urn`` is the owner
+        URN ``_resource_link_upstream_urn`` emitted the upstream edge to (``None`` when it reported a
+        missing target or a self-referential owner), so the origin link and the lineage always agree.
+        """
+        target = _resource_link_target(table)
+        if target is None:
+            return {}
+        props = {
+            prop: str(target[field])
+            for prop, field in (
+                (SHARED_COPY_ORIGIN_ACCOUNT_PROP, "CatalogId"),
+                (SHARED_COPY_ORIGIN_DATABASE_PROP, "DatabaseName"),
+                (SHARED_COPY_ORIGIN_TABLE_PROP, "Name"),
+                (SHARED_COPY_ORIGIN_REGION_PROP, "Region"),
+            )
+            if target.get(field)
+        }
+        if upstream_urn is not None:
+            props[SHARED_COPY_ORIGIN_URN_PROP] = upstream_urn
+        return props
 
     def _resource_link_schema(
         self, table: Dict, dataset_urn: str, table_name: str
@@ -1234,8 +1308,8 @@ class GlueSource(StatefulIngestionSourceBase):
         """
         if not self.source_config.resolve_resource_link_schema:
             return None
-        target = table.get("TargetTable")
-        if not target:
+        target = _resource_link_target(table)
+        if target is None:
             return None
         owner_urn = self._resource_link_owner_urn(target)
         if owner_urn is None or owner_urn == dataset_urn:
@@ -1254,7 +1328,7 @@ class GlueSource(StatefulIngestionSourceBase):
         return link_schema
 
     def _resolve_owner_schema(
-        self, owner_urn: str, target: Dict, table_name: str
+        self, owner_urn: str, target: Mapping[str, Any], table_name: str
     ) -> Optional[SchemaMetadata]:
         """Resolve a shared table's schema: DataHub first, then cross-account Glue.
 
@@ -1310,7 +1384,7 @@ class GlueSource(StatefulIngestionSourceBase):
             return OwnerSchemaFetch(schema=None, warned=True)
 
     def _resource_link_schema_from_glue(
-        self, target: Dict, table_name: str, owner_urn: str
+        self, target: Mapping[str, Any], table_name: str, owner_urn: str
     ) -> OwnerSchemaFetch:
         """Read the owning table's schema via a cross-account ``glue:GetTable`` on the target."""
         try:
@@ -2298,7 +2372,7 @@ class GlueSource(StatefulIngestionSourceBase):
             # Database-level filtering in get_all_databases() does not catch these,
             # since they live inside non-resource-link databases.
             if not table_link_verdict(
-                self.source_config, is_resource_link="TargetTable" in table
+                self.source_config, is_resource_link=is_resource_link(table)
             ).included:
                 logger.debug(
                     f"Skipping resource link table {database_name}.{table.get('Name')} "
@@ -2316,7 +2390,7 @@ class GlueSource(StatefulIngestionSourceBase):
                 owner_database_name = target_database.get("DatabaseName") or table.get(
                     "DatabaseName"
                 )
-                if "TargetTable" not in table:
+                if not is_resource_link(table):
                     table["TargetTable"] = {
                         "CatalogId": owner_catalog_id,
                         "DatabaseName": owner_database_name,
@@ -2862,11 +2936,16 @@ class GlueSource(StatefulIngestionSourceBase):
 
         is_view = table.get("TableType") == self._VIRTUAL_VIEW_TABLE_TYPE
 
+        type_names: List[str] = [
+            DatasetSubTypes.VIEW if is_view else DatasetSubTypes.TABLE
+        ]
+        if is_resource_link(table):
+            # Appended so the UI keeps showing Table/View as the entity's type. The "Shared copy"
+            # badge and the search filter both key on this subtype.
+            type_names.append(DatasetSubTypes.SHARED_COPY)
         yield MetadataChangeProposalWrapper(
             entityUrn=dataset_urn,
-            aspect=SubTypes(
-                typeNames=[DatasetSubTypes.VIEW if is_view else DatasetSubTypes.TABLE]
-            ),
+            aspect=SubTypes(typeNames=type_names),
         ).as_workunit()
 
         if is_view:
@@ -3016,6 +3095,13 @@ class GlueSource(StatefulIngestionSourceBase):
         )
 
         dataset_properties = self._get_dataset_properties(table)
+        # Keep this order: drop Glue's reserved keys first, then add ingestion's own.
+        dropped_reserved_keys = self._drop_reserved_custom_properties(
+            dataset_properties.customProperties, dataset_urn
+        )
+        dataset_properties.customProperties.update(
+            self._resource_link_properties(table, resource_link_owner_urn)
+        )
         aspects: List[_Aspect] = [Status(removed=False), dataset_properties]
 
         # Add operations if available
@@ -3134,6 +3220,10 @@ class GlueSource(StatefulIngestionSourceBase):
                 entityUrn=dataset_urn, aspect=aspect
             ).as_workunit()
 
+        yield from self._remove_stale_shared_copy_properties(
+            dataset_urn, table, dataset_properties, dropped_reserved_keys
+        )
+
         if self.source_config.extract_column_parameters:
             yield from self._get_column_param_workunits(table, dataset_urn)
 
@@ -3156,6 +3246,63 @@ class GlueSource(StatefulIngestionSourceBase):
                 message="Failed to extract profile for table",
                 context=f"Table: {dataset_urn}",
                 exc=e,
+            )
+
+    def _drop_reserved_custom_properties(
+        self, custom_properties: Dict[str, str], dataset_urn: str
+    ) -> List[str]:
+        """Remove Glue table parameters that use the shared copy keys only ingestion may write.
+
+        Returns the keys removed.
+        """
+        reserved = sorted(
+            key
+            for key in custom_properties
+            if key.startswith(SHARED_COPY_ORIGIN_PROP_PREFIX)
+        )
+        if not reserved:
+            return reserved
+        for key in reserved:
+            del custom_properties[key]
+        self.report.num_tables_with_reserved_parameters += 1
+        self.report.warning(
+            title="Glue table parameter uses a reserved key",
+            message=f"A Glue table parameter starts with '{SHARED_COPY_ORIGIN_PROP_PREFIX}', "
+            "which DataHub reserves for marking Lake Formation resource links as shared copies. "
+            "The parameter was not ingested as a custom property. Rename it in Glue to keep it.",
+            context=f"{dataset_urn}: {', '.join(reserved)}",
+        )
+        return reserved
+
+    def _remove_stale_shared_copy_properties(
+        self,
+        dataset_urn: str,
+        table: Mapping[str, Any],
+        dataset_properties: DatasetPropertiesClass,
+        dropped_reserved_keys: List[str],
+    ) -> Iterable[MetadataWorkUnit]:
+        """With incremental_properties, remove shared copy keys this run did not write.
+
+        Incremental properties are add-only patches, so without this a shared copy keeps an origin
+        URN an earlier run wrote (e.g. before the owner resolved to the link's own URN), and a table
+        keeps reserved Glue parameters ingested before they were dropped. Full writes replace the
+        aspect and need nothing. A table that is no longer a link keeps its old keys, but the UI
+        only reads them on a dataset with the Shared Copy subtype.
+        """
+        if not self.source_config.incremental_properties:
+            return
+        candidates = set(dropped_reserved_keys)
+        if is_resource_link(table):
+            candidates.update(SHARED_COPY_ORIGIN_PROPS)
+        stale = sorted(candidates - dataset_properties.customProperties.keys())
+        if not stale:
+            return
+        patch = DatasetPatchBuilder(dataset_urn)
+        for key in stale:
+            patch.remove_custom_property(key)
+        for mcp in patch.build():
+            yield MetadataWorkUnit(
+                id=f"{dataset_urn}-shared-copy-origin-cleanup", mcp_raw=mcp
             )
 
     def _get_dataset_properties(self, table: Dict) -> DatasetPropertiesClass:

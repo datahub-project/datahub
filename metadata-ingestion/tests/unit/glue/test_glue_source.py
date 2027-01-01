@@ -12,6 +12,7 @@ from typing import (
     Set,
     Tuple,
     Type,
+    TypeVar,
     Union,
     cast,
 )
@@ -44,6 +45,7 @@ from datahub.ingestion.source.aws.glue import (
     TargetPlatformConfig,
     _redact_secret_fields_in_dataflow_script,
     _sanitize_jdbc_url,
+    is_resource_link,
     simplify_glue_field_path,
 )
 from datahub.ingestion.source.aws.s3_util import make_s3_urn_for_lineage
@@ -119,6 +121,27 @@ GMS_PORT = 8080
 GMS_SERVER = f"http://localhost:{GMS_PORT}"
 
 test_resources_dir = Path(__file__).parent
+
+
+AspectT = TypeVar("AspectT", bound=models._Aspect)
+
+
+def _aspect_of(
+    wus: List[MetadataWorkUnit], urn: str, aspect_type: Type[AspectT]
+) -> AspectT:
+    aspects = [
+        aspect
+        for wu in wus
+        if wu.get_urn() == urn
+        for aspect in [wu.get_aspect_of_type(aspect_type)]
+        if aspect is not None
+    ]
+    assert len(aspects) == 1
+    return aspects[0]
+
+
+def _custom_properties(wus: List[MetadataWorkUnit], urn: str) -> Dict[str, str]:
+    return _aspect_of(wus, urn, models.DatasetPropertiesClass).customProperties
 
 
 def glue_source(
@@ -503,6 +526,33 @@ def test_resource_link_upstream_urn_handles_malformed_target():
     assert source.report.num_resource_link_missing_target == 1
 
 
+@pytest.mark.parametrize(
+    "table, expected",
+    [
+        ({"Name": "plain"}, False),
+        ({"Name": "null_target", "TargetTable": None}, False),
+        ({"Name": "empty_target", "TargetTable": {}}, False),
+        (
+            {
+                "Name": "link",
+                "TargetTable": {
+                    "CatalogId": "432143214321",
+                    "DatabaseName": "my_db",
+                    "Name": "events",
+                },
+            },
+            True,
+        ),
+    ],
+)
+def test_is_resource_link_requires_a_non_empty_target(
+    table: Dict[str, Any], expected: bool
+) -> None:
+    # The Shared Copy subtype, the shared_copy_origin_* properties and owner lineage all key on
+    # this, so a null or empty TargetTable can't get the subtype without the badge.
+    assert is_resource_link(table) is expected
+
+
 def test_database_resource_link_without_owner_catalog_reports_missing_target() -> None:
     # Neither TargetDatabase nor the table carries the owning CatalogId. The owner can't be
     # identified, so the table must be reported as a missing target rather than attempting a
@@ -529,6 +579,16 @@ def test_database_resource_link_without_owner_catalog_reports_missing_target() -
     titles = [w.title for w in source.report.warnings]
     assert "Resource link missing target identifiers" in titles
     assert "Failed to read resource-link owner schema from Glue" not in titles
+    # Still a shared copy, but with no owning account there is nothing to link to: the badge
+    # needs an origin URN or account, so neither may be guessed.
+    assert _aspect_of(wus, link_urn, models.SubTypesClass).typeNames == [
+        "Table",
+        "Shared Copy",
+    ]
+    custom_properties = _custom_properties(wus, link_urn)
+    assert "shared_copy_origin_urn" not in custom_properties
+    assert "shared_copy_origin_account" not in custom_properties
+    assert custom_properties["shared_copy_origin_table"] == "transactions"
 
 
 @pytest.mark.parametrize("include_column_lineage", [True, False])
@@ -1282,6 +1342,131 @@ def test_glue_ingest_cross_account_and_resource_links(
     )
 
 
+def test_table_resource_link_unmapped_owner_links_origin_like_lineage() -> None:
+    # A table-level link (Glue returns the TargetTable itself) whose owning account is not in
+    # catalog_to_platform_instance: the owner falls back to this source's instance, which is right
+    # when the owner ingests with the same values. The badge links where the upstream edge points.
+    source = GlueSource(
+        ctx=PipelineContext(run_id="glue-source-test"),
+        config=GlueSourceConfig(
+            aws_region="us-east-1",
+            platform_instance="consumer_domain",
+            extract_transforms=False,
+            use_s3_bucket_tags=False,
+            use_s3_object_tags=False,
+        ),
+    )
+
+    with Stubber(source.glue_client) as glue_stubber:
+        glue_stubber.add_response(
+            "get_databases", get_databases_response_with_mixed_database, {}
+        )
+        glue_stubber.add_response(
+            "get_tables",
+            get_tables_response_for_mixed_database,
+            {"DatabaseName": "mixed-database"},
+        )
+        glue_stubber.add_response(
+            "get_table",
+            {"Table": {"Name": "transactions", "DatabaseName": "test-database"}},
+            {
+                "CatalogId": "432143214321",
+                "DatabaseName": "test-database",
+                "Name": "transactions",
+            },
+        )
+        wus = list(source.get_workunits())
+
+    link_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "consumer_domain.mixed-database.shared-transactions,PROD)"
+    )
+    assert _aspect_of(wus, link_urn, models.SubTypesClass).typeNames == [
+        "Table",
+        "Shared Copy",
+    ]
+    owner_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "consumer_domain.test-database.transactions,PROD)"
+    )
+    assert _upstream_urns(wus, link_urn) == [owner_urn]
+    custom_properties = _custom_properties(wus, link_urn)
+    assert custom_properties["shared_copy_origin_urn"] == owner_urn
+    assert custom_properties["shared_copy_origin_account"] == "432143214321"
+
+
+@pytest.mark.parametrize(
+    "mapping_region",
+    [
+        pytest.param("us-west-2", id="keyed_on_owner_region"),
+        pytest.param("us-east-1", id="keyed_on_source_region"),
+    ],
+)
+def test_cross_region_resource_link_resolves_owner_mapping(
+    mapping_region: str,
+) -> None:
+    # The owner lives in us-west-2 while this source ingests us-east-1. The mapping keyed on the
+    # owner's region (what shared_copy_origin_region shows) must match; one keyed on this source's
+    # aws_region keeps matching, as it did before the owner's region was considered.
+    cross_region_link = {
+        **resource_link_table_in_mixed_database,
+        "TargetTable": {
+            "CatalogId": "432143214321",
+            "DatabaseName": "test-database",
+            "Name": "transactions",
+            "Region": "us-west-2",
+        },
+    }
+    source = GlueSource(
+        ctx=PipelineContext(run_id="glue-source-test"),
+        config=GlueSourceConfig(
+            aws_region="us-east-1",
+            platform_instance="consumer_domain",
+            catalog_to_platform_instance={
+                f"arn:aws:glue:{mapping_region}:432143214321": {
+                    "platform_instance": "owner_domain"
+                }
+            },
+            extract_transforms=False,
+            use_s3_bucket_tags=False,
+            use_s3_object_tags=False,
+        ),
+    )
+
+    with Stubber(source.glue_client) as glue_stubber:
+        glue_stubber.add_response(
+            "get_databases", get_databases_response_with_mixed_database, {}
+        )
+        glue_stubber.add_response(
+            "get_tables",
+            {"TableList": [normal_table_in_mixed_database, cross_region_link]},
+            {"DatabaseName": "mixed-database"},
+        )
+        glue_stubber.add_response(
+            "get_table",
+            {"Table": {"Name": "transactions", "DatabaseName": "test-database"}},
+            {
+                "CatalogId": "432143214321",
+                "DatabaseName": "test-database",
+                "Name": "transactions",
+            },
+        )
+        wus = list(source.get_workunits())
+
+    link_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "consumer_domain.mixed-database.shared-transactions,PROD)"
+    )
+    owner_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "owner_domain.test-database.transactions,PROD)"
+    )
+    assert _upstream_urns(wus, link_urn) == [owner_urn]
+    custom_properties = _custom_properties(wus, link_urn)
+    assert custom_properties["shared_copy_origin_urn"] == owner_urn
+    assert custom_properties["shared_copy_origin_region"] == "us-west-2"
+
+
 def test_extract_urns_from_query_applies_target_platform_instance():
     source = GlueSource(
         ctx=PipelineContext(run_id="glue-source-test"),
@@ -1446,7 +1631,8 @@ _LINK_VIEW_SAME_INSTANCE_ACCOUNT = "333333333333"
 
 
 @pytest.mark.parametrize(
-    "target_table, expected_upstream, expected_missing, expected_self_referential",
+    "target_table, expected_upstream, expected_missing, expected_self_referential, "
+    "expected_origin_urn",
     [
         pytest.param(
             {
@@ -1460,6 +1646,7 @@ _LINK_VIEW_SAME_INSTANCE_ACCOUNT = "333333333333"
             ),
             0,
             0,
+            "urn:li:dataset:(urn:li:dataPlatform:glue,owner_inst.owner_db.events_v,PROD)",
             id="owner_resolved_copy_edge_only",
         ),
         pytest.param(
@@ -1470,6 +1657,7 @@ _LINK_VIEW_SAME_INSTANCE_ACCOUNT = "333333333333"
             ),
             1,
             0,
+            None,
             id="owner_unresolved_keeps_parsed_lineage",
         ),
         pytest.param(
@@ -1484,6 +1672,8 @@ _LINK_VIEW_SAME_INSTANCE_ACCOUNT = "333333333333"
             ),
             0,
             1,
+            # Mapped, so resolvable, but it names the link itself: never a self-link.
+            None,
             id="owner_is_link_keeps_parsed_lineage",
         ),
     ],
@@ -1494,6 +1684,7 @@ def test_resource_link_to_view_lineage(
     expected_upstream: Tuple[str, str],
     expected_missing: int,
     expected_self_referential: int,
+    expected_origin_urn: Optional[str],
 ) -> None:
     # A link to a view carries the owner's SQL. With a COPY edge to the owner, parsing it
     # would overwrite that edge; without one, the parsed lineage is all the link has.
@@ -1552,6 +1743,68 @@ def test_resource_link_to_view_lineage(
     assert [(u.dataset, u.type) for u in upstreams[0].upstreams] == [expected_upstream]
     assert source.report.num_resource_link_missing_target == expected_missing
     assert source.report.num_resource_link_self_referential == expected_self_referential
+    # View stays first so the UI keeps showing the link as a view.
+    assert _aspect_of(wus, link_urn, models.SubTypesClass).typeNames == [
+        "View",
+        "Shared Copy",
+    ]
+    custom_properties = _custom_properties(wus, link_urn)
+    assert custom_properties.get("shared_copy_origin_urn") == expected_origin_urn
+
+
+@mock_aws
+def test_same_account_resource_link_links_origin_without_mapping() -> None:
+    # A link to a table in its own catalog needs no catalog_to_platform_instance entry: the owner
+    # is ingested by this same source under this same instance, so the origin URN is real.
+    region = "us-east-1"
+    glue = boto3.client("glue", region_name=region)
+    account = boto3.client("sts", region_name=region).get_caller_identity()["Account"]
+    for database in ("owner_db", "link_db"):
+        glue.create_database(DatabaseInput={"Name": database})
+    glue.create_table(
+        DatabaseName="owner_db",
+        TableInput={
+            "Name": "events",
+            "StorageDescriptor": {"Columns": [{"Name": "event_id", "Type": "bigint"}]},
+        },
+    )
+    glue.create_table(
+        DatabaseName="link_db",
+        TableInput={
+            "Name": "events_link",
+            "TargetTable": {
+                "CatalogId": account,
+                "DatabaseName": "owner_db",
+                "Name": "events",
+            },
+        },
+    )
+
+    source = GlueSource(
+        ctx=PipelineContext(run_id="glue-moto-same-account-link-test"),
+        config=GlueSourceConfig(
+            aws_access_key_id="test",
+            aws_secret_access_key="test",
+            aws_region=region,
+            platform_instance="consumer_inst",
+            extract_transforms=False,
+            use_s3_bucket_tags=False,
+            use_s3_object_tags=False,
+        ),
+    )
+
+    wus = list(source.get_workunits())
+
+    origin_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,consumer_inst.owner_db.events,PROD)"
+    )
+    link_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "consumer_inst.link_db.events_link,PROD)"
+    )
+    assert origin_urn in {wu.get_urn() for wu in wus}
+    custom_properties = _custom_properties(wus, link_urn)
+    assert custom_properties["shared_copy_origin_urn"] == origin_urn
 
 
 def _expected_database_link_tables() -> List[Dict[str, Any]]:
@@ -1651,6 +1904,30 @@ def test_ignore_resource_links_filters_table_level_links(
     assert tables == expected_tables
 
 
+def test_ignore_resource_links_keeps_table_with_empty_target() -> None:
+    # An empty TargetTable names no shared table, so it is not a link: ignore_resource_links must
+    # not drop it, matching how it gets no Shared Copy subtype.
+    empty_target_table = {**normal_table_in_mixed_database, "TargetTable": {}}
+    source = GlueSource(
+        ctx=PipelineContext(run_id="glue-source-test"),
+        config=GlueSourceConfig(aws_region="eu-west-1", ignore_resource_links=True),
+    )
+
+    with Stubber(source.glue_client) as glue_stubber:
+        glue_stubber.add_response(
+            "get_databases", get_databases_response_with_mixed_database, {}
+        )
+        glue_stubber.add_response(
+            "get_tables",
+            {"TableList": [empty_target_table, resource_link_table_in_mixed_database]},
+            {"DatabaseName": "mixed-database"},
+        )
+
+        _, tables = source.get_all_databases_and_tables()
+
+    assert tables == [empty_target_table]
+
+
 def _ingest_database_resource_link(
     catalog_to_platform_instance: Dict[str, Dict[str, str]],
     tables_response: Optional[Dict[str, Any]] = None,
@@ -1659,6 +1936,7 @@ def _ingest_database_resource_link(
     owner_get_table_response: Optional[Dict[str, Any]] = None,
     include_column_lineage: bool = True,
     resolve_resource_link_schema: bool = True,
+    incremental_properties: bool = False,
 ) -> Tuple[GlueSource, List[Dict[str, Any]], List[MetadataWorkUnit]]:
     # resource-link-test-database (catalog 123412341234) is a database-level link to
     # test-database in 432143214321; Glue returns its tables with the owner's CatalogId and
@@ -1679,6 +1957,7 @@ def _ingest_database_resource_link(
             catalog_to_platform_instance=catalog_to_platform_instance,
             include_column_lineage=include_column_lineage,
             resolve_resource_link_schema=resolve_resource_link_schema,
+            incremental_properties=incremental_properties,
         ),
     )
     source.ctx.graph = graph
@@ -1786,6 +2065,28 @@ def test_database_resource_link_emits_owner_lineage_with_catalog_mapping() -> No
     assert source.report.num_resource_link_self_referential == 0
 
 
+def test_database_resource_link_fills_in_an_empty_target_table() -> None:
+    # A table under a database-level link with an empty TargetTable still belongs to the shared
+    # database, so it gets the synthesized TargetTable, owner lineage and Shared Copy subtype.
+    tables_response = copy.deepcopy(get_tables_response_for_target_database)
+    tables_response["TableList"][0]["TargetTable"] = {}
+
+    _, tables, wus = _ingest_database_resource_link(
+        OWNER_CATALOG_MAPPING, tables_response
+    )
+
+    assert tables[0]["TargetTable"] == {
+        "CatalogId": "432143214321",
+        "DatabaseName": "test-database",
+        "Name": "transactions",
+    }
+    assert _upstream_urns(wus, DB_LINK_URN) == [OWNER_TABLE_URN]
+    assert _aspect_of(wus, DB_LINK_URN, models.SubTypesClass).typeNames == [
+        "Table",
+        "Shared Copy",
+    ]
+
+
 def test_database_resource_link_without_catalog_mapping_keeps_link_urn() -> None:
     _, _, wus = _ingest_database_resource_link({})
 
@@ -1795,11 +2096,16 @@ def test_database_resource_link_without_catalog_mapping_keeps_link_urn() -> None
     )
     assert link_urn in {wu.get_urn() for wu in wus}
     # Without a mapping the owner falls back to the source's own instance, matching the existing
-    # table-level link behaviour.
-    assert _upstream_urns(wus, link_urn) == [
+    # table-level link behaviour. The badge links to the same URN the upstream edge points at.
+    owner_urn = (
         "urn:li:dataset:(urn:li:dataPlatform:glue,"
         "consumer_inst.test-database.transactions,PROD)"
-    ]
+    )
+    assert _upstream_urns(wus, link_urn) == [owner_urn]
+    custom_properties = _custom_properties(wus, link_urn)
+    assert custom_properties["shared_copy_origin_urn"] == owner_urn
+    assert custom_properties["shared_copy_origin_account"] == "432143214321"
+    assert custom_properties["shared_copy_origin_table"] == "transactions"
 
 
 def test_database_resource_link_same_name_unmapped_owner_warns_once() -> None:
@@ -1832,6 +2138,163 @@ def test_database_resource_link_same_name_unmapped_owner_warns_once() -> None:
     ]
     assert len(unmapped) == 1
     assert len(unmapped[0].context) == 2
+
+
+def test_database_resource_link_marked_as_shared_copy() -> None:
+    _, _, wus = _ingest_database_resource_link(OWNER_CATALOG_MAPPING)
+
+    assert _aspect_of(wus, DB_LINK_URN, models.SubTypesClass).typeNames == [
+        "Table",
+        "Shared Copy",
+    ]
+    custom_properties = _custom_properties(wus, DB_LINK_URN)
+    assert custom_properties["shared_copy_origin_urn"] == OWNER_TABLE_URN
+    assert custom_properties["shared_copy_origin_account"] == "432143214321"
+    assert custom_properties["shared_copy_origin_database"] == "test-database"
+    assert custom_properties["shared_copy_origin_table"] == "transactions"
+
+
+def test_glue_parameters_cannot_set_shared_copy_properties() -> None:
+    # A table parameter named like a shared copy key must not survive: on a link it would replace
+    # the origin ingestion resolved, and on any table it would show the badge.
+    tables_response = copy.deepcopy(get_tables_response_for_target_database)
+    tables_response["TableList"][0]["Parameters"] = {
+        "shared_copy_origin_urn": "urn:li:dataset:(urn:li:dataPlatform:glue,other.table,PROD)",
+        "shared_copy_origin_account": "999999999999",
+        "classification": "parquet",
+    }
+    source, _, wus = _ingest_database_resource_link({}, tables_response)
+
+    custom_properties = _custom_properties(wus, DB_LINK_URN)
+    assert custom_properties["shared_copy_origin_urn"] == (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "consumer_inst.test-database.transactions,PROD)"
+    )
+    assert custom_properties["shared_copy_origin_account"] == "432143214321"
+    assert custom_properties["classification"] == "parquet"
+    assert source.report.num_tables_with_reserved_parameters == 1
+    assert (
+        sum(
+            w.title == "Glue table parameter uses a reserved key"
+            for w in source.report.warnings
+        )
+        == 1
+    )
+
+
+def _custom_property_patch_ops(
+    wus: List[MetadataWorkUnit], urn: str
+) -> List[Dict[str, Any]]:
+    ops: List[Dict[str, Any]] = []
+    for wu in wus:
+        mcp = wu.metadata
+        if (
+            isinstance(mcp, models.MetadataChangeProposalClass)
+            and mcp.entityUrn == urn
+            and mcp.aspectName == "datasetProperties"
+            and mcp.changeType == "PATCH"
+        ):
+            assert mcp.aspect is not None
+            ops.extend(json.loads(mcp.aspect.value))
+    return ops
+
+
+def test_incremental_properties_removes_stale_shared_copy_keys() -> None:
+    # Incremental properties only add keys. The link database has the owner's name and the owner is
+    # unmapped, so the owner resolves to the link's own URN and this run writes no origin URN. The
+    # URN an earlier run wrote, and reserved Glue parameters ingested before they were dropped, must
+    # be removed rather than left in place.
+    databases_response = copy.deepcopy(get_databases_response_with_resource_link)
+    databases_response["DatabaseList"][0]["Name"] = "test-database"
+    tables_response = copy.deepcopy(get_tables_response_for_target_database)
+    tables_response["TableList"][0]["Parameters"] = {
+        "shared_copy_origin_note": "set in Glue",
+        "classification": "parquet",
+    }
+    _, _, wus = _ingest_database_resource_link(
+        {}, tables_response, databases_response, incremental_properties=True
+    )
+
+    link_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "consumer_inst.test-database.transactions,PROD)"
+    )
+    prefix = "/customProperties/"
+    removed = {
+        op["path"][len(prefix) :]
+        for op in _custom_property_patch_ops(wus, link_urn)
+        if op["op"] == "remove"
+    }
+    written = _custom_properties(wus, link_urn)
+    assert {"shared_copy_origin_urn", "shared_copy_origin_note"} <= removed
+    assert "shared_copy_origin_account" in written
+    assert not removed & written.keys()
+
+
+def test_full_properties_emit_no_shared_copy_removal() -> None:
+    # A full write replaces the aspect, so stale keys go without a removal patch.
+    _, _, wus = _ingest_database_resource_link({})
+
+    assert _custom_property_patch_ops(wus, DB_LINK_URN) == []
+
+
+def test_plain_table_parameters_cannot_mark_it_a_shared_copy() -> None:
+    # Without the drop, these parameters alone would make an ordinary table look like a shared copy.
+    databases_response = copy.deepcopy(get_databases_response_with_resource_link)
+    database = databases_response["DatabaseList"][0]
+    del database["TargetDatabase"]
+    database["Name"] = "test-database"
+    database["CatalogId"] = "432143214321"
+    tables_response = copy.deepcopy(get_tables_response_for_target_database)
+    tables_response["TableList"][0]["Parameters"] = {
+        "shared_copy_origin_urn": "urn:li:dataset:(urn:li:dataPlatform:glue,other.table,PROD)",
+        "shared_copy_origin_table": "orders",
+        "classification": "parquet",
+    }
+    source, _, wus = _ingest_database_resource_link(
+        {}, tables_response, databases_response
+    )
+
+    table_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "consumer_inst.test-database.transactions,PROD)"
+    )
+    custom_properties = _custom_properties(wus, table_urn)
+    assert not any(key.startswith("shared_copy_origin_") for key in custom_properties)
+    assert custom_properties["classification"] == "parquet"
+    assert (
+        "Shared Copy" not in _aspect_of(wus, table_urn, models.SubTypesClass).typeNames
+    )
+    assert source.report.num_tables_with_reserved_parameters == 1
+    assert (
+        sum(
+            w.title == "Glue table parameter uses a reserved key"
+            for w in source.report.warnings
+        )
+        == 1
+    )
+
+
+def test_resource_link_with_self_referential_owner_omits_origin_urn() -> None:
+    # The owner resolves to the link's own URN, so pointing at it would be a self-link; the raw
+    # identifiers still say which catalog the table is shared from.
+    databases_response = copy.deepcopy(get_databases_response_with_resource_link)
+    databases_response["DatabaseList"][0]["Name"] = "test-database"
+    _, _, wus = _ingest_database_resource_link(
+        {}, databases_response=databases_response
+    )
+
+    link_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "consumer_inst.test-database.transactions,PROD)"
+    )
+    assert _aspect_of(wus, link_urn, models.SubTypesClass).typeNames == [
+        "Table",
+        "Shared Copy",
+    ]
+    custom_properties = _custom_properties(wus, link_urn)
+    assert "shared_copy_origin_urn" not in custom_properties
+    assert custom_properties["shared_copy_origin_account"] == "432143214321"
 
 
 def test_database_resource_link_same_name_mapped_owner_does_not_overwrite_owner() -> (
