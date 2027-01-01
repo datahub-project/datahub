@@ -9,6 +9,7 @@ import com.linkedin.datahub.graphql.generated.SchemaFieldEntity;
 import com.linkedin.datahub.graphql.types.glossary.mappers.GlossaryTermsMapper;
 import com.linkedin.datahub.graphql.types.tag.mappers.GlobalTagsMapper;
 import com.linkedin.metadata.utils.SchemaFieldUtils;
+import java.util.List;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -27,7 +28,27 @@ public class SchemaFieldMapper {
       @Nullable final QueryContext context,
       @Nonnull final com.linkedin.schema.SchemaField input,
       @Nonnull Urn entityUrn) {
+    return apply(context, input, entityUrn, null, null);
+  }
+
+  /**
+   * @param hierarchy the field's place in its schema, from {@link SchemaFieldHierarchy}; null when
+   *     the field is mapped without the rest of its schema
+   * @param childFieldPaths the field's direct children in its schema; null when mapped on its own
+   */
+  public SchemaField apply(
+      @Nullable final QueryContext context,
+      @Nonnull final com.linkedin.schema.SchemaField input,
+      @Nonnull Urn entityUrn,
+      @Nullable final SchemaFieldHierarchy.Entry hierarchy,
+      @Nullable final List<String> childFieldPaths) {
     final SchemaField result = new SchemaField();
+    if (hierarchy != null) {
+      result.setParentFieldPath(hierarchy.parentFieldPath());
+      result.setDepth(hierarchy.depth());
+      result.setName(hierarchy.name());
+    }
+    result.setChildFieldPaths(childFieldPaths);
     result.setDescription(input.getDescription());
     result.setFieldPath(input.getFieldPath());
     result.setJsonPath(input.getJsonPath());

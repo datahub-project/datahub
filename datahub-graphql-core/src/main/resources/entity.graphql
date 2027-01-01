@@ -3807,6 +3807,12 @@ type SchemaMetadata implements Aspect {
   fields: [SchemaField!]!
 
   """
+  Number of top-level columns: nested struct, array and map members are not counted. Counts the
+  value schema, or the key schema when there is no value schema.
+  """
+  topLevelFieldCount: Int
+
+  """
   Client provided list of fields that define primary keys to access record
   """
   primaryKeys: [String!]
@@ -3891,6 +3897,12 @@ type Schema {
   Client provided a list of fields from value schema
   """
   fields: [SchemaField!]!
+
+  """
+  Number of top-level columns: nested struct, array and map members are not counted. Counts the
+  value schema, or the key schema when there is no value schema.
+  """
+  topLevelFieldCount: Int
 
   """
   Client provided list of fields that define primary keys to access record
@@ -4046,6 +4058,30 @@ type SchemaField {
   Flattened name of the field computed from jsonPath field
   """
   fieldPath: String!
+
+  """
+  fieldPath of the nearest parent field present in the same schema, null for a top-level field.
+  Computed from fieldPath; only set when the field is returned as part of a schema.
+  """
+  parentFieldPath: String
+
+  """
+  Nesting level of the field: 0 for a top-level field, its parent's depth plus 1 otherwise.
+  Only set when the field is returned as part of a schema.
+  """
+  depth: Int
+
+  """
+  The field's own name, the last name in its fieldPath (for example visits in totals.visits).
+  Only set when the field is returned as part of a schema.
+  """
+  name: String
+
+  """
+  fieldPaths of the field's direct children in the same schema, in schema order; empty for a leaf.
+  Computed from fieldPath; only set when the field is returned as part of a schema.
+  """
+  childFieldPaths: [String!]
 
   """
   Flattened name of a field in JSON Path notation
