@@ -311,6 +311,12 @@ Module behavior is constrained by source APIs, permissions, and metadata exposed
 - **Not Supported**: Oracle, MSSQL (may work but untested)
 - **Derby**: Not recommended (embedded metastore, typically single-user)
 
+##### Spark Datasource Tables
+
+When Spark cannot store a table's columns in Hive's format (Delta Lake tables, for example), it registers the table with a placeholder column, `col array<string>`, and keeps the real schema in the `spark.sql.sources.schema` table properties. The connector reads the columns from those properties. If they hold no usable schema, it ingests the placeholder column and reports a warning.
+
+Open-source Delta Lake stores an empty schema by default. To store the real one, set `spark.databricks.delta.catalog.update.enabled` to `true` in Spark.
+
 ##### View Lineage Parsing
 
 - **Simple SQL**: Fully supported with accurate lineage

@@ -47,6 +47,12 @@ from datahub.ingestion.source.common.subtypes import (
     DatasetSubTypes,
 )
 from datahub.ingestion.source.sql.hive.exceptions import InvalidDatasetIdentifierError
+from datahub.ingestion.source.sql.hive.spark_schema import (
+    SPARK_DATASOURCE_PREFIX,
+    SparkColumn,
+    is_spark_placeholder,
+    read_spark_columns,
+)
 from datahub.ingestion.source.sql.hive.storage_lineage import HiveStorageLineage
 from datahub.ingestion.source.sql.sql_common import get_schema_metadata
 from datahub.ingestion.source.sql.sql_report import SQLSourceReport
@@ -240,12 +246,16 @@ class HiveMetadataProcessor:
         Returns:
             List of SchemaField objects (may be multiple for complex types)
         """
-        return get_schema_fields_for_hive_column(
+        schema_fields = get_schema_fields_for_hive_column(
             column["col_name"],
             column["col_type"],
             description=column.get("col_description", ""),
             default_nullable=True,
         )
+        spark_column: Optional[SparkColumn] = column.get("spark_column")
+        if spark_column is not None:
+            spark_column.apply_to(schema_fields)
+        return schema_fields
 
     def get_schema_fields(
         self, dataset_name: str, columns: List[Dict[str, Any]]
@@ -285,6 +295,53 @@ class HiveMetadataProcessor:
                 log=False,
             )
         return schema_fields
+
+    def _resolve_spark_columns(
+        self,
+        dataset_name: str,
+        columns: List[Dict[str, Any]],
+        properties: Dict[str, str],
+    ) -> List[Dict[str, Any]]:
+        """Replace Spark's placeholder column with the schema in the table properties."""
+        partition_columns = [c for c in columns if c.get("is_partition_col")]
+        data_columns = [c for c in columns if not c.get("is_partition_col")]
+        if not is_spark_placeholder(data_columns) or not any(
+            key.startswith(SPARK_DATASOURCE_PREFIX) for key in properties
+        ):
+            return columns
+
+        try:
+            spark_columns = read_spark_columns(properties)
+        except Exception as e:
+            self.report.warning(
+                title="Spark table schema not usable",
+                message="The metastore holds only a placeholder column for some Spark "
+                "tables, and the schema in their table properties is missing or "
+                "invalid. They are ingested with the metastore columns.",
+                context=dataset_name,
+                exc=e,
+                log=False,
+            )
+            return columns
+
+        # Spark's schema includes the partition columns, which keep their metastore rows.
+        spark_columns_by_name = {c.name: c for c in spark_columns}
+        partition_names = {c["col_name"].lower() for c in partition_columns}
+        return [
+            {
+                **columns[0],
+                "col_name": c.name,
+                "col_type": c.hive_type,
+                "col_description": "",
+                "is_partition_col": 0,
+                "spark_column": c,
+            }
+            for c in spark_columns
+            if c.name not in partition_names
+        ] + [
+            {**c, "spark_column": spark_columns_by_name.get(c["col_name"].lower())}
+            for c in partition_columns
+        ]
 
     @staticmethod
     def _set_partition_key(
@@ -499,6 +556,9 @@ class HiveMetadataProcessor:
                     log=False,
                 )
 
+            properties: Dict[str, str] = properties_cache.get(dataset_name, {})
+            columns = self._resolve_spark_columns(dataset_name, columns, properties)
+
             dataset_urn: str = make_dataset_urn_with_platform_instance(
                 self.platform,
                 dataset_name,
@@ -529,7 +589,6 @@ class HiveMetadataProcessor:
                 self.aggregator.register_schema(dataset_urn, schema_metadata)
 
             # Build properties
-            properties: Dict[str, str] = properties_cache.get(dataset_name, {})
             properties["table_type"] = str(columns[-1]["table_type"] or "")
             properties["table_location"] = str(columns[-1]["table_location"] or "")
             properties["create_date"] = str(columns[-1]["create_date"] or "")
