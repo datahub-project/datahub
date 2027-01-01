@@ -46,6 +46,7 @@ import javax.annotation.Nullable;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 /**
@@ -855,20 +856,55 @@ public class PgQueueRetentionIT {
     assertEquals(sequences(), sequence(5, 20));
   }
 
-  @Test
-  public void sizeCapsDeleteTheOldestMessages() throws Exception {
-    for (String cap : List.of("max_rows_per_topic", "max_total_payload_bytes")) {
-      execute("TRUNCATE " + MESSAGE);
-      enqueue(20);
-      long newest = store.partitionNextExclusiveSeqs(topicId, 1).get(0) - 1;
-      execute("UPDATE queue.metadata_queue_topic SET " + cap + " = 10");
+  /** With batches of 7, deleting from 20 messages down to 6 or 13 takes exactly two or one. */
+  @DataProvider
+  public Object[][] sizeCaps() {
+    return new Object[][] {
+      {"max_rows_per_topic", 10}, {"max_rows_per_topic", 14}, {"max_rows_per_topic", 6},
+      {"max_rows_per_topic", 13}, {"max_rows_per_topic", 19}, {"max_total_payload_bytes", 10},
+      {"max_total_payload_bytes", 14}, {"max_total_payload_bytes", 6}
+    };
+  }
 
-      store.applyRetention();
+  @Test(dataProvider = "sizeCaps")
+  public void sizeCapsDeleteTheOldestMessagesAndNoMore(String column, int cap) throws Exception {
+    insertMessages(-1, 1, 20);
+    store.ensureTopic("Other_v1", DEFAULTS);
+    String otherTopic = "(SELECT id FROM queue.metadata_queue_topic WHERE topic_name = 'Other_v1')";
+    execute(
+        "INSERT INTO "
+            + MESSAGE
+            + " (topic_id, partition_id, routing_key, enqueue_seq, payload, enqueued_at)"
+            + " SELECT "
+            + otherTopic
+            + ", 0, 'k', enqueue_seq, payload, enqueued_at FROM "
+            + MESSAGE);
+    execute("UPDATE queue.metadata_queue_topic SET " + column + " = " + cap);
 
-      // Two batches of 7: whole batches are deleted until the topic is within the cap
-      assertEquals(sequences(), sequence(newest - 5, newest), cap);
-      execute("UPDATE queue.metadata_queue_topic SET " + cap + " = 0");
+    store.applyRetention();
+
+    for (String topic : List.of(Long.toString(topicId), otherTopic)) {
+      assertEquals(
+          queryStrings(
+              "SELECT enqueue_seq FROM " + MESSAGE + " WHERE topic_id = " + topic + " ORDER BY 1"),
+          sequence(20 - cap + 1, 20).stream().map(String::valueOf).toList());
     }
+  }
+
+  @Test
+  public void payloadCapCountsBytes() throws Exception {
+    insertMessages(-1, 1, 20);
+    // 1 byte, 2 bytes, ... 20 bytes
+    execute(
+        "UPDATE " + MESSAGE + " SET payload = convert_to(repeat('x', enqueue_seq::int), 'UTF8')");
+
+    execute("UPDATE queue.metadata_queue_topic SET max_total_payload_bytes = 77");
+    store.applyRetention();
+    assertEquals(sequences(), sequence(17, 20), "74 bytes; with message 16 it would be 90");
+
+    execute("UPDATE queue.metadata_queue_topic SET max_total_payload_bytes = 1");
+    store.applyRetention();
+    assertEquals(sequences(), List.of(20L), "the newest message always stays");
   }
 
   private void migrate() throws Exception {

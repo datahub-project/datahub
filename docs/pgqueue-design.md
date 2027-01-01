@@ -321,7 +321,7 @@ Each consumer group tracks progress separately per topic and partition. **STUCK_
 
 **How to notice it:** search MAE/MCE logs for `STUCK_AHEAD`, or call the messaging consumer lag API with `detailed=true` and look for a positive `aheadBy` on a partition. An empty partition with a committed offset is normal and is not reported: retention can drop every message of a quiet partition, and new messages continue after the offset.
 
-**What to do:** reset the consumer offset for the affected consumer group, topic, and partition with `POST /openapi/operations/messaging/consumer/offsets/reset` (or run a full environment reset in dev). The group then continues at the end of the log.
+**What to do:** reset the consumer offset for the affected consumer group, topic, and partition with `POST /openapi/operations/messaging/consumer/offsets/reset` (or run a full environment reset in dev). The group then continues at the current end of the log. **A reset never replays messages that are already published**, however early you do it: the group does not get those that arrived since the problem began. To not skip any more, pause the producers of the topic, reset the offset, and only then resume writes.
 
 **Known limitation:** reset the offset before new messages catch up with it. While the offset is ahead, the problem is reported, and [aggressive retention](#aggressive-retention) keeps the consumed messages of that partition. Once the log has caught up, the group looks like any other that has read everything: the warnings stop, and aggressive retention may delete the messages that it skipped.
 
@@ -345,11 +345,11 @@ If a partition exhausts the `bigint` range, behavior is undefined: allocation ma
 
 Three orthogonal retention policies run during maintenance:
 
-| Policy            | Config                                                 | Behavior                                                                             |
-| ----------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------ |
-| **Age**           | `retentionMaxAgeSeconds` (default 604800 = 7 days)     | Deletes rows where `enqueued_at < now() - retention` regardless of consumer progress |
-| **Row count**     | `maxRowsPerTopic` (default 0 = unlimited)              | Trims oldest rows when count exceeds soft cap                                        |
-| **Payload bytes** | `maxTotalPayloadBytesPerTopic` (default 0 = unlimited) | Trims oldest rows when total payload exceeds cap                                     |
+| Policy            | Config                                                 | Behavior                                                                                          |
+| ----------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| **Age**           | `retentionMaxAgeSeconds` (default 604800 = 7 days)     | Deletes rows where `enqueued_at < now() - retention` regardless of consumer progress              |
+| **Row count**     | `maxRowsPerTopic` (default 0 = unlimited)              | Trims oldest rows down to the cap, but keeps the newest row of each partition                     |
+| **Payload bytes** | `maxTotalPayloadBytesPerTopic` (default 0 = unlimited) | Trims oldest rows until the payload is within the cap, but keeps the newest row of each partition |
 
 Standard retention runs unconditionally — it does **not** wait for consumers to read messages. If a consumer falls behind, messages may be deleted before consumption.
 
@@ -383,7 +383,7 @@ Earlier versions could not drop expired partitions: retention failed with `canno
 
 - It sets how long partitions are kept, stores the sequences that are in use, removes the foreign key and moves rows out of the default partition. This happens in one transaction that locks the queue, so **producers and consumers wait until it is done**. The time depends on the size of the queue: the transaction reads all messages once and moves those in the default partition. In a test with 1 million messages, 420,000 of them in the default partition, producers waited 22 seconds: 20 for moving the rows, and less than one for reading all messages. Before it starts, the step logs how many rows it has to move and whether `pg_partman` can do it. To check yourself: `SELECT count(*) FROM queue.metadata_queue_message_default`.
 - Run the setup step before you deploy new services. Those that start earlier still work: they read sequences from the messages until the step has run.
-- Consumer groups that were `STUCK_AHEAD` before the upgrade stay so, and the step logs a warning for each. [Reset their offsets](#offset-ahead-of-log-stuck_ahead) before new messages catch up with them.
+- Consumer groups that were `STUCK_AHEAD` before the upgrade stay so, and the step logs a warning for each. Pause producers and [reset their offsets](#offset-ahead-of-log-stuck_ahead) before you resume writes. This does not replay messages that are already published.
 - It turns off `pg_partman`'s `automatic_maintenance` for the message table. If the `pg_cron` job is disabled, schedule the retention function yourself (see [pg_cron Maintenance](#pg_cron-maintenance)).
 - To get the lock, it waits for up to about two minutes while other transactions use the queue. Then it fails with `another session kept the queue tables locked`, and nothing is changed. Look for long or idle transactions in `pg_stat_activity` and run the upgrade again.
 - The step can run as another role than the owner of the message table. That role must be a superuser or a member of the owner role, because only owners can change tables. The owner gets everything that the step creates, for which it needs `CREATE` on the queue schema. Without that it only gets privileges, and the step logs a warning. Creating and dropping partitions needs ownership and `CREATE`, so run the retention function as the owner or as a superuser. Partitions created by a superuser can only be dropped by a superuser, so always use the same role.

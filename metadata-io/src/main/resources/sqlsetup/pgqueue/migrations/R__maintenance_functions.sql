@@ -159,6 +159,8 @@ BEGIN
         EXIT WHEN deleted = 0;
     END LOOP;
 
+    -- Size caps: delete the oldest messages of a topic, and stop at its cap. A batch holds the oldest messages of all
+    -- topics over their cap, so its rows of one topic are the oldest ones of that topic.
     i := 0;
     LOOP
         i := i + 1;
@@ -166,24 +168,39 @@ BEGIN
 
         DELETE FROM __PGQUEUE_PREFIX___message m
         WHERE m.id IN (
-            SELECT ms.id
-            FROM __PGQUEUE_PREFIX___message ms
-            INNER JOIN __PGQUEUE_PREFIX___topic t ON t.id = ms.topic_id
-            INNER JOIN (
-                SELECT a.topic_id, a.partition_id, MAX(a.enqueue_seq) AS enqueue_seq
-                FROM __PGQUEUE_PREFIX___message a
-                GROUP BY a.topic_id, a.partition_id
-            ) m_anchor ON m_anchor.topic_id = ms.topic_id AND m_anchor.partition_id = ms.partition_id
-            INNER JOIN (
-                SELECT m2.topic_id, COUNT(*) AS c
-                FROM __PGQUEUE_PREFIX___message m2
-                GROUP BY m2.topic_id
-            ) cnt ON cnt.topic_id = ms.topic_id
-            WHERE t.max_rows_per_topic > 0
-                AND cnt.c > t.max_rows_per_topic
-                AND ms.enqueue_seq < m_anchor.enqueue_seq
-            ORDER BY ms.enqueued_at ASC
-            LIMIT batch
+            SELECT oldest.id
+            FROM (
+                SELECT
+                    candidate.id,
+                    candidate.excess,
+                    row_number() OVER w - 1 AS rows_before
+                FROM (
+                    SELECT ms.id, ms.topic_id, ms.enqueued_at, ms.enqueue_seq, cnt.c - t.max_rows_per_topic AS excess
+                    FROM __PGQUEUE_PREFIX___message ms
+                    INNER JOIN __PGQUEUE_PREFIX___topic t ON t.id = ms.topic_id
+                    INNER JOIN (
+                        SELECT a.topic_id, a.partition_id, MAX(a.enqueue_seq) AS enqueue_seq
+                        FROM __PGQUEUE_PREFIX___message a
+                        GROUP BY a.topic_id, a.partition_id
+                    ) m_anchor ON m_anchor.topic_id = ms.topic_id AND m_anchor.partition_id = ms.partition_id
+                    INNER JOIN (
+                        SELECT m2.topic_id, COUNT(*) AS c
+                        FROM __PGQUEUE_PREFIX___message m2
+                        GROUP BY m2.topic_id
+                    ) cnt ON cnt.topic_id = ms.topic_id
+                    WHERE t.max_rows_per_topic > 0
+                        AND cnt.c > t.max_rows_per_topic
+                        AND ms.enqueue_seq < m_anchor.enqueue_seq
+                    ORDER BY ms.enqueued_at ASC, ms.enqueue_seq ASC
+                    LIMIT batch
+                ) candidate
+                WINDOW w AS (
+                    PARTITION BY candidate.topic_id
+                    ORDER BY candidate.enqueued_at, candidate.enqueue_seq, candidate.id
+                    ROWS UNBOUNDED PRECEDING
+                )
+            ) oldest
+            WHERE oldest.rows_before < oldest.excess
         );
 
         GET DIAGNOSTICS deleted = ROW_COUNT;
@@ -197,24 +214,40 @@ BEGIN
 
         DELETE FROM __PGQUEUE_PREFIX___message m
         WHERE m.id IN (
-            SELECT ms.id
-            FROM __PGQUEUE_PREFIX___message ms
-            INNER JOIN __PGQUEUE_PREFIX___topic t ON t.id = ms.topic_id
-            INNER JOIN (
-                SELECT a.topic_id, a.partition_id, MAX(a.enqueue_seq) AS enqueue_seq
-                FROM __PGQUEUE_PREFIX___message a
-                GROUP BY a.topic_id, a.partition_id
-            ) m_anchor ON m_anchor.topic_id = ms.topic_id AND m_anchor.partition_id = ms.partition_id
-            INNER JOIN (
-                SELECT m2.topic_id, COALESCE(SUM(m2.payload_bytes), 0) AS s
-                FROM __PGQUEUE_PREFIX___message m2
-                GROUP BY m2.topic_id
-            ) tot ON tot.topic_id = ms.topic_id
-            WHERE t.max_total_payload_bytes > 0
-                AND tot.s > t.max_total_payload_bytes
-                AND ms.enqueue_seq < m_anchor.enqueue_seq
-            ORDER BY ms.enqueued_at ASC
-            LIMIT batch
+            SELECT oldest.id
+            FROM (
+                SELECT
+                    candidate.id,
+                    candidate.excess,
+                    SUM(candidate.payload_bytes) OVER w - candidate.payload_bytes AS bytes_before
+                FROM (
+                    SELECT ms.id, ms.topic_id, ms.enqueued_at, ms.enqueue_seq, ms.payload_bytes,
+                        tot.s - t.max_total_payload_bytes AS excess
+                    FROM __PGQUEUE_PREFIX___message ms
+                    INNER JOIN __PGQUEUE_PREFIX___topic t ON t.id = ms.topic_id
+                    INNER JOIN (
+                        SELECT a.topic_id, a.partition_id, MAX(a.enqueue_seq) AS enqueue_seq
+                        FROM __PGQUEUE_PREFIX___message a
+                        GROUP BY a.topic_id, a.partition_id
+                    ) m_anchor ON m_anchor.topic_id = ms.topic_id AND m_anchor.partition_id = ms.partition_id
+                    INNER JOIN (
+                        SELECT m2.topic_id, COALESCE(SUM(m2.payload_bytes), 0) AS s
+                        FROM __PGQUEUE_PREFIX___message m2
+                        GROUP BY m2.topic_id
+                    ) tot ON tot.topic_id = ms.topic_id
+                    WHERE t.max_total_payload_bytes > 0
+                        AND tot.s > t.max_total_payload_bytes
+                        AND ms.enqueue_seq < m_anchor.enqueue_seq
+                    ORDER BY ms.enqueued_at ASC, ms.enqueue_seq ASC
+                    LIMIT batch
+                ) candidate
+                WINDOW w AS (
+                    PARTITION BY candidate.topic_id
+                    ORDER BY candidate.enqueued_at, candidate.enqueue_seq, candidate.id
+                    ROWS UNBOUNDED PRECEDING
+                )
+            ) oldest
+            WHERE oldest.bytes_before < oldest.excess
         );
 
         GET DIAGNOSTICS deleted = ROW_COUNT;
