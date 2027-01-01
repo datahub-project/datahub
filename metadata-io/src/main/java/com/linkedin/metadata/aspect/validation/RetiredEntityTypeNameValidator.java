@@ -80,7 +80,7 @@ public class RetiredEntityTypeNameValidator extends AspectPayloadValidator {
     if (changeMCPs.isEmpty() || retiredNames.getEntities().isEmpty()) {
       return Stream.empty();
     }
-    final Catalog fields = catalog(registry);
+    final Catalog fields = catalog(registry, changeMCPs);
     final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
     for (ChangeMCP item : changeMCPs) {
       final List<Check> checks = fields.checks(item.getAspectName());
@@ -112,14 +112,21 @@ public class RetiredEntityTypeNameValidator extends AspectPayloadValidator {
     return exceptions.streamAllExceptions();
   }
 
-  /** The catalog for the registry, built on first use and rebuilt if the registry changes. */
+  /**
+   * The catalog for the registry, built on first use and rebuilt when the registry, or the spec of
+   * an aspect being written, changed since: a plugin registry merged in later changes the registry
+   * in place.
+   */
   @Nonnull
-  private Catalog catalog(@Nonnull final EntityRegistry registry) {
+  private Catalog catalog(
+      @Nonnull final EntityRegistry registry, @Nonnull final Collection<ChangeMCP> changeMCPs) {
     final Catalog current = catalog;
-    if (current != null && current.registry() == registry) {
+    if (current != null && current.covers(registry, changeMCPs)) {
       return current;
     }
-    final Catalog built = new Catalog(registry, ReferenceCatalog.load(registry));
+    final Catalog built =
+        new Catalog(
+            registry, new HashMap<>(registry.getAspectSpecs()), ReferenceCatalog.load(registry));
     catalog = built;
     return built;
   }
@@ -170,14 +177,33 @@ public class RetiredEntityTypeNameValidator extends AspectPayloadValidator {
   /** A catalog field to check, and whether its schema types it as a urn. */
   private record Check(@Nonnull ReferenceField field, boolean urnTyped) {}
 
-  /** The catalog of one registry, with each aspect's checks worked out on first use. */
+  /**
+   * The catalog of one registry, with each aspect's checks worked out on first use. {@code specs}
+   * are the registry's aspect specs when the catalog was built.
+   */
   private record Catalog(
       @Nonnull EntityRegistry registry,
+      @Nonnull Map<String, AspectSpec> specs,
       @Nonnull ReferenceCatalog references,
       @Nonnull Map<String, List<Check>> byAspect) {
 
-    private Catalog(@Nonnull EntityRegistry registry, @Nonnull ReferenceCatalog references) {
-      this(registry, references, new ConcurrentHashMap<>());
+    private Catalog(
+        @Nonnull EntityRegistry registry,
+        @Nonnull Map<String, AspectSpec> specs,
+        @Nonnull ReferenceCatalog references) {
+      this(registry, specs, references, new ConcurrentHashMap<>());
+    }
+
+    /** Whether the catalog is of the registry, with the specs it now has for these aspects. */
+    private boolean covers(
+        @Nonnull final EntityRegistry current, @Nonnull final Collection<ChangeMCP> changeMCPs) {
+      if (current != registry) {
+        return false;
+      }
+      final Map<String, AspectSpec> currentSpecs = current.getAspectSpecs();
+      return changeMCPs.stream()
+          .map(ChangeMCP::getAspectName)
+          .allMatch(name -> currentSpecs.get(name) == specs.get(name));
     }
 
     @Nonnull

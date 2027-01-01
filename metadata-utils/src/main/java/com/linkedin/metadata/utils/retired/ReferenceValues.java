@@ -12,6 +12,7 @@ import com.linkedin.metadata.utils.UnknownEntityUrnStripper;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -19,6 +20,9 @@ import javax.annotation.Nullable;
 public final class ReferenceValues {
 
   private static final String ANY = "*";
+
+  /** A Pegasus record field name. */
+  private static final Pattern FIELD_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
 
   private ReferenceValues() {}
 
@@ -94,7 +98,14 @@ public final class ReferenceValues {
     } else if (node instanceof DataList list) {
       list.forEach(element -> strings(element, at, holder, values));
     } else if (node instanceof DataMap map) {
-      map.values().forEach(element -> strings(element, at, holder, values));
+      for (Map.Entry<String, Object> entry : map.entrySet()) {
+        // Below a recursion cut there is no schema to tell a map from a record. A key that can't
+        // be a field name, such as a urn, is a map key and is read as a value too.
+        if (!FIELD_NAME.matcher(entry.getKey()).matches()) {
+          values.add(new Value(at, entry.getKey(), holder));
+        }
+        strings(entry.getValue(), at, holder, values);
+      }
     }
   }
 

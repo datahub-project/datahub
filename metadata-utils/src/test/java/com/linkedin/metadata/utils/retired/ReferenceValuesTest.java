@@ -12,6 +12,8 @@ import com.linkedin.metadata.models.registry.EntityRegistry;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.testng.annotations.Test;
 
 public class ReferenceValuesTest {
@@ -55,6 +57,19 @@ public class ReferenceValuesTest {
     assertEquals(values.size(), 1);
     assertEquals(values.get(0).value(), "urn:li:corpuser:b");
     assertEquals(values.get(0).path(), "/children/*/**");
+  }
+
+  /** Below a cut, a map key that can't be a field name, such as a urn, is read as a value. */
+  @Test
+  public void testRecursionReadsMapKeysThatCannotBeFieldNames() {
+    DataMap byOwner = new DataMap(Map.of("urn:li:corpuser:key", "value"));
+    DataMap data = new DataMap(Map.of("children", list(new DataMap(Map.of("byOwner", byOwner)))));
+
+    assertEquals(
+        ReferenceValues.read(data, "/children/*/**").stream()
+            .map(ReferenceValues.Value::value)
+            .collect(Collectors.toSet()),
+        Set.of("urn:li:corpuser:key", "value"));
   }
 
   @Test

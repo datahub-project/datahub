@@ -15,6 +15,10 @@ import com.datahub.util.RecordUtils;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.DataList;
+import com.linkedin.data.DataMap;
+import com.linkedin.data.schema.RecordDataSchema;
+import com.linkedin.data.template.DataTemplateUtil;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.data.template.StringArrayMap;
@@ -25,6 +29,7 @@ import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
+import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.models.registry.RetiredNames;
@@ -43,7 +48,9 @@ import com.linkedin.structured.PropertyValueArray;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.test.metadata.aspect.batch.TestMCP;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
@@ -320,6 +327,48 @@ public class RetiredEntityTypeNameValidatorTest {
 
     assertEquals(preCommit(null, everyPolicyField(RETIRED_TYPE)).size(), 0);
     assertEquals(preCommit(null, definition(RETIRED_TYPE_URN)).size(), 0);
+  }
+
+  /** A plugin registry merged in later adds its aspects to the same registry object. */
+  @Test
+  public void testAspectAddedToTheRegistryInPlaceIsChecked() {
+    Map<String, AspectSpec> specs = new HashMap<>(registry.getAspectSpecs());
+    doReturn(specs).when(registry).getAspectSpecs();
+    assertEquals(preCommit(null, definition(DATASET_TYPE_URN)).size(), 0);
+
+    RecordDataSchema schema =
+        (RecordDataSchema)
+            DataTemplateUtil.parseSchema(
+                "{\"type\":\"record\",\"name\":\"LatePluginAspect\",\"namespace\":\"test\","
+                    + "\"fields\":[{\"name\":\"entityTypes\",\"type\":{\"type\":\"array\","
+                    + "\"items\":\"string\"}}]}");
+    AspectSpec late = mock(AspectSpec.class);
+    when(late.getName()).thenReturn("latePluginAspect");
+    when(late.getPegasusSchema()).thenReturn(schema);
+    when(late.getRelationshipFieldSpecMap()).thenReturn(Map.of());
+    when(late.getSearchableFieldSpecMap()).thenReturn(Map.of());
+    specs.put("latePluginAspect", late);
+
+    Urn urn = UrnUtils.getUrn(RetiredNamesForTests.DATASET_URN);
+    RecordTemplate written =
+        new RecordTemplate(
+            new DataMap(Map.of("entityTypes", new DataList(List.of(RETIRED_TYPE)))), schema) {};
+    TestMCP item =
+        TestMCP.builder()
+            .changeType(ChangeType.UPSERT)
+            .urn(urn)
+            .entitySpec(registry.getEntitySpec(urn.getEntityType()))
+            .aspectSpec(late)
+            .recordTemplate(written)
+            .metadataChangeProposal(new MetadataChangeProposal().setChangeType(ChangeType.UPSERT))
+            .build();
+
+    assertEquals(
+        validator
+            .validatePreCommit(
+                OperationFingerprint.EMPTY, List.<ChangeMCP>of(item), retrieverContext)
+            .count(),
+        1);
   }
 
   private void setupRegistry() {
