@@ -40,6 +40,7 @@ from datahub.metadata.schema_classes import (
     DataJobInputOutputClass,
     DataPlatformInstanceClass,
     DataTransformLogicClass,
+    DomainsClass,
     SchemaFieldClass,
     SchemaFieldDataTypeClass,
     StringTypeClass,
@@ -431,6 +432,29 @@ def test_loop_stored_procedures_emits_jobs_with_dependencies_code_and_parameters
     assert list(source.report.filtered) == ["TestDB.dbo.Skipped"]
     assert [p.name for p in source.stored_procedures] == ["LoadOrders"]
     assert source.stored_procedures[0].code == props["code"]
+
+
+def test_domain_matches_the_qualified_procedure_name() -> None:
+    domain = "urn:li:domain:sales"
+    source = _source(
+        platform_instance="prod",
+        domain={domain: {"allow": [r"^TestDB\.dbo\.LoadOrders$"]}},
+    )
+
+    workunits = list(
+        source.loop_stored_procedures(_inspector_with_catalog(), "dbo", source.config)
+    )
+
+    assert {job.name for job in aspects_of_type(workunits, DataJobInfoClass)} == {
+        "TestDB.dbo.LoadOrders",
+        "TestDB.dbo.Skipped",
+    }
+    domains = single_aspect(workunits, DomainsClass)
+    assert domains.domains == [domain]
+    aspects = next(
+        items for items in aspects_by_urn(workunits).values() if domains in items
+    )
+    assert single_aspect(aspects, DataJobInfoClass).name == "TestDB.dbo.LoadOrders"
 
 
 def test_loop_stored_procedures_emits_no_flow_when_every_procedure_is_denied() -> None:
