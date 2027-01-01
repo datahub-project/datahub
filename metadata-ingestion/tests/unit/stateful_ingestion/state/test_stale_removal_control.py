@@ -110,9 +110,13 @@ class _Runner:
         stateful: bool = True,
         profiled: Optional[List[str]] = None,
         wire_by_hand: bool = False,
+        stream: Optional[Callable[[], Iterable[Item]]] = None,
     ) -> List[str]:
-        """Runs the source over `items`; returns the soft-deleted URNs."""
-        self.monkeypatch.setattr(_Source, "items", staticmethod(lambda: items))
+        """Runs the source over `items`, or over what `stream` yields as the run
+        consumes it; returns the soft-deleted URNs."""
+        self.monkeypatch.setattr(
+            _Source, "items", staticmethod(stream or (lambda: items))
+        )
         self.monkeypatch.setattr(_Source, "profiled", profiled or [])
         self.monkeypatch.setattr(_Source, "wire_by_hand", wire_by_hand)
         pipeline = Pipeline.create(
@@ -175,7 +179,7 @@ def test_keep_previous_reads_what_the_source_learned_after_yielding_it(
         yield _emit("a")
         unchanged.add(_urn("b"))
 
-    assert runner.run(*items()) == []
+    assert runner.run(stream=items) == []
 
 
 def test_force_keep_tracks_a_urn_the_last_run_did_not_have(runner: _Runner) -> None:
@@ -238,9 +242,21 @@ def test_keeps_are_dropped_quietly_without_stale_removal(runner: _Runner) -> Non
     assert runner.report.events_produced == 1
 
 
-def test_a_control_no_stage_receives_fails_the_run(runner: _Runner) -> None:
+@pytest.mark.parametrize("wire_by_hand", [False, True])
+@pytest.mark.parametrize(
+    "item",
+    [
+        pytest.param(_emit("a"), id="emits"),
+        # No metadata follows, so no stage's output carries the control past
+        # stale removal before it decides.
+        pytest.param(StaleRemovalForceKeep(urns=[_urn("a")]), id="only-keeps"),
+    ],
+)
+def test_a_control_no_stage_receives_fails_the_run(
+    runner: _Runner, item: Item, wire_by_hand: bool
+) -> None:
     runner.run(_emit("a"), _emit("b"))
-    assert runner.run(_emit("a"), ControlWorkUnit()) == []
+    assert runner.run(item, ControlWorkUnit(), wire_by_hand=wire_by_hand) == []
     [failure] = runner.report.failures
     assert list(failure.context) == ["ControlWorkUnit"]
 
