@@ -1952,6 +1952,12 @@ class AzureDataFactorySource(StatefulIngestionSourceBase):
         if collection:
             return collection
 
+        open_hub_destination = resolve_value(
+            getattr(props, "open_hub_destination_name", None)
+        )
+        if open_hub_destination:
+            return open_hub_destination
+
         table = resolve_value(getattr(props, "table", None))
         # Structured table reference (schema.table) - computed independently
         # of `table` so schema+table can combine even when table alone is set.
