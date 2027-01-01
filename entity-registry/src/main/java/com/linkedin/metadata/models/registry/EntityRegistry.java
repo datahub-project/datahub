@@ -108,6 +108,15 @@ public interface EntityRegistry {
   AspectTemplateEngine getAspectTemplateEngine();
 
   /**
+   * Returns the entity types and aspects this registry marks as removed on purpose, from the {@code
+   * retired} sections of its {@code entity-registry.yml} files.
+   *
+   * @return the retired names, {@link RetiredNames#EMPTY} if there are none
+   */
+  @Nonnull
+  RetiredNames getRetiredNames();
+
+  /**
    * {@code referenceableFrom} declarations of this registry: URN fields of existing aspects that
    * should also accept an entity type this registry defines. Empty when there are none.
    */

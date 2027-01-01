@@ -15,6 +15,24 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Entity registry: retired entity types and aspects
+
+**Affected:** deployments with plugin entity registries, custom `EntityRegistry` implementations, and developers who remove an entity type or aspect from `entity-registry.yml`.
+
+**Before:** an entity type or aspect could be removed from the registry without a record of it, and a later change could reuse its name.
+
+**Now:**
+
+- `entity-registry.yml`, and a plugin's `entity-registry.yaml`, can have a `retired:` section with `entities` and `aspects` tombstones. The core registry and each plugin merge their lists, and GMS refuses to start when a plugin still defines a name another registry retired.
+- Custom `EntityRegistry` implementations must implement `getRetiredNames()`. Return `RetiredNames.EMPTY` if the registry retires nothing.
+- `./gradlew :entity-registry:checkRegistryRemovals` fails when an entity type or aspect is removed without a tombstone, or a tombstone is removed. On a pull request into a release or hotfix branch it also fails when the change adds a tombstone the branch doesn't have, so a tombstone first ships in a release and not in a hotfix of one.
+- `./gradlew :entity-registry:retiredAspectTombstone -Pentity=dataset -Paspect=oldAspect` prints an aspect's tombstone entry, with the search fields and relationships its annotations write. Run it before you remove the aspect and delete its PDL. Fields that code writes by aspect name, outside its annotations (`structuredProperties`, `semanticContent`), aren't listed: add them by hand if you retire one of these.
+
+**What to do:**
+
+- Don't add `retired:` to a plugin file until every GMS that reads it, including the release you might roll back to, is this release or newer. An older release doesn't know the key and fails to load the file; with `ignoreFailureWhenLoadingRegistry: false` that GMS doesn't start. The core `entity-registry.yml` is safe: each GMS reads the copy in its own jar.
+- Add `getRetiredNames()` to any custom `EntityRegistry`.
+
 ### Ingestion: execution requests without an ingestion source now require Manage Metadata Ingestion ([#22692](https://github.com/datahub-project/datahub/pull/22692))
 
 **Affected:** API clients that submit `RUN_INGEST`, `TEST_CONNECTION`, or `PROBE_SOURCE` `dataHubExecutionRequestInput` aspects without a `source.ingestionSource` URN, users who run the `createTestConnectionRequest` GraphQL mutation using `EDIT_ENTITY` + `DELETE_ENTITY` on ingestion sources without the `Manage Metadata Ingestion` (`MANAGE_INGESTION`) platform privilege, and API clients that PATCH `dataHubExecutionRequestInput` or `dataHubIngestionSourceInfo`. Standard UI ingestion runs, scheduled runs, and CLI reporting are unchanged.

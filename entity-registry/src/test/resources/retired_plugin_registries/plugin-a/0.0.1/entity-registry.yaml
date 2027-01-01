@@ -1,0 +1,11 @@
+id: plugin-a
+entities:
+  - name: dataset
+    aspects:
+      - status
+retired:
+  entities:
+    - pluginAThing
+  aspects:
+    - entity: dataset
+      name: pluginAAspect

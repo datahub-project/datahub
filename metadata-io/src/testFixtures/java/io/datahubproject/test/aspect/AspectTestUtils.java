@@ -262,6 +262,11 @@ public class AspectTestUtils {
         getAspectTemplateEngine() {
       return delegate.getAspectTemplateEngine();
     }
+
+    @Override
+    public com.linkedin.metadata.models.registry.RetiredNames getRetiredNames() {
+      return delegate.getRetiredNames();
+    }
   }
 
   /**

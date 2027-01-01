@@ -73,11 +73,18 @@ public class PluginEntityRegistryLoaderTest {
           public AspectTemplateEngine getAspectTemplateEngine() {
             return new AspectTemplateEngine();
           }
+
+          @Nonnull
+          @Override
+          public RetiredNames getRetiredNames() {
+            return RetiredNames.EMPTY;
+          }
         };
 
     MergedEntityRegistry configEntityRegistry = new MergedEntityRegistry(baseEntityRegistry);
     PluginEntityRegistryLoader pluginEntityRegistryLoader =
-        new PluginEntityRegistryLoader(TestConstants.BASE_DIRECTORY, 60, true, null)
+        new PluginEntityRegistryLoader(
+                TestConstants.BASE_DIRECTORY, 60, true, null, RetiredNameConflictListener.NONE)
             .withBaseRegistry(configEntityRegistry)
             .start(true);
     assertEquals(pluginEntityRegistryLoader.getPatchRegistries().size(), 1);
@@ -96,7 +103,12 @@ public class PluginEntityRegistryLoaderTest {
       throws InterruptedException, EntityRegistryException {
     boolean ignoreFailure = true;
     PluginEntityRegistryLoader pluginEntityRegistryLoader =
-        new PluginEntityRegistryLoader(TestConstants.BASE_DIRECTORY, 60, ignoreFailure, null)
+        new PluginEntityRegistryLoader(
+                TestConstants.BASE_DIRECTORY,
+                60,
+                ignoreFailure,
+                null,
+                RetiredNameConflictListener.NONE)
             .withBaseRegistry(getFaultyEntityRegistry());
 
     try {
@@ -112,7 +124,12 @@ public class PluginEntityRegistryLoaderTest {
       throws InterruptedException, EntityRegistryException {
     boolean ignoreFailure = false;
     PluginEntityRegistryLoader pluginEntityRegistryLoader =
-        new PluginEntityRegistryLoader(TestConstants.BASE_DIRECTORY, 60, ignoreFailure, null)
+        new PluginEntityRegistryLoader(
+                TestConstants.BASE_DIRECTORY,
+                60,
+                ignoreFailure,
+                null,
+                RetiredNameConflictListener.NONE)
             .withBaseRegistry(getFaultyEntityRegistry());
 
     try {
@@ -127,7 +144,11 @@ public class PluginEntityRegistryLoaderTest {
   public void testPluginRegistryWithMissingValidatorClassFailsToLoad() throws InterruptedException {
     PluginEntityRegistryLoader pluginEntityRegistryLoader =
         new PluginEntityRegistryLoader(
-                "src/test/resources/broken_plugin_registries/", 60, true, null)
+                "src/test/resources/broken_plugin_registries/",
+                60,
+                true,
+                null,
+                RetiredNameConflictListener.NONE)
             .withBaseRegistry(new MergedEntityRegistry(getBaseEntityRegistry(false)))
             .start(true);
 
@@ -225,6 +246,12 @@ public class PluginEntityRegistryLoaderTest {
           public AspectTemplateEngine getAspectTemplateEngine() {
             return new AspectTemplateEngine();
           }
+
+          @Nonnull
+          @Override
+          public RetiredNames getRetiredNames() {
+            return RetiredNames.EMPTY;
+          }
         };
     return baseEntityRegistry;
   }
@@ -252,7 +279,8 @@ public class PluginEntityRegistryLoaderTest {
     MergedEntityRegistry mergedEntityRegistry =
         new MergedEntityRegistry(getBaseEntityRegistry(useOptimizedEntityLoading));
     PluginEntityRegistryLoader pluginEntityRegistryLoader =
-        new PluginEntityRegistryLoader(BASE_DIRECTORY, 60, true, null)
+        new PluginEntityRegistryLoader(
+                BASE_DIRECTORY, 60, true, null, RetiredNameConflictListener.NONE)
             .withBaseRegistry(mergedEntityRegistry)
             .start(true);
     assertEquals(pluginEntityRegistryLoader.getPatchRegistries().size(), 1);
@@ -308,7 +336,8 @@ public class PluginEntityRegistryLoaderTest {
     String multiversionPluginDir = "src/test_plugins/";
 
     PluginEntityRegistryLoader pluginEntityRegistryLoader =
-        new PluginEntityRegistryLoader(multiversionPluginDir, 60, true, null)
+        new PluginEntityRegistryLoader(
+                multiversionPluginDir, 60, true, null, RetiredNameConflictListener.NONE)
             .withBaseRegistry(mergedEntityRegistry)
             .start(true);
     Map<String, Map<ComparableVersion, Pair<EntityRegistry, EntityRegistryLoadResult>>>

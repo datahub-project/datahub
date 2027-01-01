@@ -27,6 +27,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.Getter;
@@ -43,6 +44,14 @@ public class MergedEntityRegistry implements EntityRegistry {
   private final Map<String, AspectSpec> _aspectNameToSpec;
 
   @Getter @Nonnull private PluginFactory pluginFactory;
+
+  // Replaced, never changed in place: apply() runs again when the plugin loader finds a new plugin
+  // version, and readers on other threads must see a whole set.
+  @Nonnull private volatile RetiredNames retiredNames;
+
+  // The names of each source applied so far, base first, to check the next source's tombstones.
+  // Replaced, never changed in place, for the same reason as retiredNames.
+  @Nonnull private volatile List<RegistryNames> sources;
 
   @Getter @Nullable
   private BiFunction<PluginConfiguration, List<ClassLoader>, PluginFactory> pluginFactoryProvider;
@@ -82,6 +91,8 @@ public class MergedEntityRegistry implements EntityRegistry {
       this.pluginFactory = PluginFactory.empty();
     }
     this.pluginFactoryProvider = baseEntityRegistry.getPluginFactoryProvider();
+    this.retiredNames = baseEntityRegistry.getRetiredNames();
+    this.sources = List.of(RegistryNames.of(baseEntityRegistry));
     this.coreEntityNames = new HashSet<>(entityNameToSpec.keySet());
   }
 
@@ -106,6 +117,11 @@ public class MergedEntityRegistry implements EntityRegistry {
 
   public MergedEntityRegistry apply(EntityRegistry patchEntityRegistry)
       throws EntityRegistryException {
+
+    // Before the merge validation: a source that still uses a retired name must fail on that, not
+    // on a generic error such as a missing key aspect.
+    final RegistryNames source = RegistryNames.of(patchEntityRegistry);
+    RetiredNameConflicts.check(source, sources);
 
     ValidationResult validationResult = validatePatch(patchEntityRegistry);
     if (!validationResult.isValid()) {
@@ -154,6 +170,8 @@ public class MergedEntityRegistry implements EntityRegistry {
     mergedEntitySpecs.putAll(pendingEntitySpecs);
     mergedEntitySpecs.putAll(extendedEntitySpecs);
     SearchableAnnotationValidator.validateSharedLabels(mergedEntitySpecs.values());
+    final RetiredNames mergedRetiredNames =
+        retiredNames.merge(patchEntityRegistry.getRetiredNames());
 
     // Merge Aspect Specs
     // (Fixed issue where custom defined aspects are not included in the API specification.)
@@ -166,6 +184,8 @@ public class MergedEntityRegistry implements EntityRegistry {
 
     entityNameToSpec.putAll(pendingEntitySpecs);
     entityNameToSpec.putAll(extendedEntitySpecs);
+    retiredNames = mergedRetiredNames;
+    sources = Stream.concat(sources.stream(), Stream.of(source)).toList();
 
     // Merge Event Specs
     if (!patchEntityRegistry.getEventSpecs().isEmpty()) {
@@ -178,6 +198,14 @@ public class MergedEntityRegistry implements EntityRegistry {
             this.pluginFactory, patchEntityRegistry.getPluginFactory(), this.pluginFactoryProvider);
 
     return this;
+  }
+
+  /**
+   * Checks a plugin's names and tombstones, read from its file, against the registry, without
+   * applying anything. The plugin loader calls it before the plugin's schemas load.
+   */
+  void checkRetiredNames(@Nonnull final RegistryNames source) throws RetiredNameConflictException {
+    RetiredNameConflicts.check(source, sources);
   }
 
   private ValidationResult validatePatch(EntityRegistry patchEntityRegistry) {
@@ -402,6 +430,12 @@ public class MergedEntityRegistry implements EntityRegistry {
   @Override
   public AspectTemplateEngine getAspectTemplateEngine() {
     return _aspectTemplateEngine;
+  }
+
+  @Nonnull
+  @Override
+  public RetiredNames getRetiredNames() {
+    return retiredNames;
   }
 
   @Setter

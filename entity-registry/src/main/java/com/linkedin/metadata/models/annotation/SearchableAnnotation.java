@@ -386,6 +386,21 @@ public class SearchableAnnotation {
     return v3HasValuesFieldName.map(name -> indexedFieldName(name, degree));
   }
 
+  /**
+   * The search field that records when the annotated field last changed, when {@link
+   * #includeSystemModifiedAt} is set: {@link #systemModifiedAtFieldName}, else {@code
+   * <fieldName>SystemModifiedAt}. Static and built on the getters, so it reads a stubbed mock.
+   */
+  @Nonnull
+  public static Optional<String> resolveSystemModifiedAtFieldName(
+      @Nonnull SearchableAnnotation annotation) {
+    return annotation.isIncludeSystemModifiedAt()
+        ? annotation
+            .getSystemModifiedAtFieldName()
+            .or(() -> Optional.of(String.format("%sSystemModifiedAt", annotation.getFieldName())))
+        : Optional.empty();
+  }
+
   /** {@link #indexedSharedHasValuesFieldName()} that treats an unstubbed mock as absent. */
   @Nonnull
   public static Optional<String> sharedHasValuesName(@Nonnull SearchableAnnotation annotation) {

@@ -65,9 +65,10 @@ public class PatchEntityRegistry implements EntityRegistry {
   private final Map<String, EventSpec> eventNameToSpec;
   private final Map<String, AspectSpec> _aspectNameToSpec;
   private final Set<String> coreAspectNames = new HashSet<>();
+  private final RetiredNames retiredNames;
 
-  private final String registryName;
-  private final ComparableVersion registryVersion;
+  @Getter private final String registryName;
+  @Getter private final ComparableVersion registryVersion;
   private final String identifier;
   private final List<DeclaredUrnFieldReference> urnFieldReferences;
 
@@ -133,7 +134,15 @@ public class PatchEntityRegistry implements EntityRegistry {
         pluginFactoryProvider);
   }
 
-  private static Pair<Path, Path> getFileAndClassPath(String entityRegistryRoot)
+  /** Parses a plugin's {@code entity-registry.yml} without loading any schema or plugin class. */
+  @Nonnull
+  static Entities readEntities(@Nonnull final Path configFile) throws IOException {
+    try (InputStream configFileStream = Files.newInputStream(configFile)) {
+      return OBJECT_MAPPER.readValue(configFileStream, Entities.class);
+    }
+  }
+
+  static Pair<Path, Path> getFileAndClassPath(String entityRegistryRoot)
       throws IOException, EntityRegistryException {
     Path entityRegistryRootLoc = Paths.get(entityRegistryRoot);
     if (Files.isDirectory(entityRegistryRootLoc)) {
@@ -227,7 +236,10 @@ public class PatchEntityRegistry implements EntityRegistry {
 
     // Build Entity Specs
     EntitySpecBuilder entitySpecBuilder = new EntitySpecBuilder();
-    for (Entity entity : entities.getEntities()) {
+    // A plugin file that only retires names can leave out the entities key.
+    final List<Entity> configEntities =
+        Optional.ofNullable(entities.getEntities()).orElse(List.of());
+    for (Entity entity : configEntities) {
       log.info(
           "Discovered entity {} with aspects {}",
           entity.getName(),
@@ -275,6 +287,9 @@ public class PatchEntityRegistry implements EntityRegistry {
     // Core aspects keep their core spec in the merged registry.
     _aspectNameToSpec = populateAspectMap(new ArrayList<>(entityNameToSpec.values()));
     _aspectNameToSpec.keySet().removeAll(coreAspectNames);
+    retiredNames =
+        RetiredNames.of(
+            entities.getRetired(), new TombstoneOrigin.Plugin(registryName, registryVersion));
   }
 
   @Override
@@ -341,6 +356,12 @@ public class PatchEntityRegistry implements EntityRegistry {
     // TODO: support patch based templates
 
     return new AspectTemplateEngine();
+  }
+
+  @Nonnull
+  @Override
+  public RetiredNames getRetiredNames() {
+    return retiredNames;
   }
 
   private AspectSpec buildAspectSpec(String aspectName, EntitySpecBuilder entitySpecBuilder) {

@@ -1,0 +1,8 @@
+# A plugin whose file has no entities key, only tombstones
+id: plugin-c
+retired:
+  entities:
+    - pluginCThing
+  aspects:
+    - entity: chart
+      name: pluginCAspect

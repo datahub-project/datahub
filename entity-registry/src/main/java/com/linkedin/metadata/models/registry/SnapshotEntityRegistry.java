@@ -208,6 +208,12 @@ public class SnapshotEntityRegistry implements EntityRegistry {
     return _aspectTemplateEngine;
   }
 
+  @Nonnull
+  @Override
+  public RetiredNames getRetiredNames() {
+    return RetiredNames.EMPTY;
+  }
+
   @Override
   public EventSpec getEventSpec(@Nonnull final String ignored) {
     return null;

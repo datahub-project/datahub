@@ -2183,13 +2183,8 @@ public class ESUtils {
 
   public static Optional<String> getSystemModifiedAtFieldName(
       @Nonnull SearchableFieldSpec searchableFieldSpec) {
-    final String fieldName = searchableFieldSpec.getSearchableAnnotation().getFieldName();
-    return searchableFieldSpec.getSearchableAnnotation().isIncludeSystemModifiedAt()
-        ? searchableFieldSpec
-            .getSearchableAnnotation()
-            .getSystemModifiedAtFieldName()
-            .or(() -> Optional.of(String.format("%sSystemModifiedAt", fieldName)))
-        : Optional.empty();
+    return SearchableAnnotation.resolveSystemModifiedAtFieldName(
+        searchableFieldSpec.getSearchableAnnotation());
   }
 
   /**

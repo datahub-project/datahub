@@ -521,7 +521,8 @@ public class UrnFieldReferenceMergeTest {
         .thenThrow(new UrnFieldReferenceException("upstreamLineage is typed DatasetUrn"));
 
     PluginEntityRegistryLoader loader =
-        new PluginEntityRegistryLoader(TestConstants.BASE_DIRECTORY, 60, true, null)
+        new PluginEntityRegistryLoader(
+                TestConstants.BASE_DIRECTORY, 60, true, null, RetiredNameConflictListener.NONE)
             .withBaseRegistry(merged);
     loader.start(true);
 
@@ -536,7 +537,8 @@ public class UrnFieldReferenceMergeTest {
         .thenThrow(new UrnFieldReferenceException("upstreamLineage is typed DatasetUrn"));
 
     PluginEntityRegistryLoader loader =
-        new PluginEntityRegistryLoader(TestConstants.BASE_DIRECTORY, 60, false, null)
+        new PluginEntityRegistryLoader(
+                TestConstants.BASE_DIRECTORY, 60, false, null, RetiredNameConflictListener.NONE)
             .withBaseRegistry(merged);
     try {
       loader.start(true);
@@ -759,6 +761,12 @@ public class UrnFieldReferenceMergeTest {
       @Override
       public String getIdentifier() {
         return TEST_REGISTRY_ID;
+      }
+
+      @Nonnull
+      @Override
+      public RetiredNames getRetiredNames() {
+        return RetiredNames.EMPTY;
       }
 
       @Nonnull

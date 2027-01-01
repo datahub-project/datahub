@@ -1,0 +1,8 @@
+# A plugin whose file holds only tombstones
+id: plugin-b
+entities: []
+retired:
+  aspects:
+    - entity: chart
+      name: pluginBAspect
+      searchFields: [pluginBField]

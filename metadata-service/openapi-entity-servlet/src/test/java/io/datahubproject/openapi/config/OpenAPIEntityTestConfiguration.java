@@ -20,6 +20,7 @@ import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.models.registry.EntityRegistryException;
 import com.linkedin.metadata.models.registry.MergedEntityRegistry;
 import com.linkedin.metadata.models.registry.PluginEntityRegistryLoader;
+import com.linkedin.metadata.models.registry.RetiredNameConflictListener;
 import com.linkedin.metadata.models.registry.SnapshotEntityRegistry;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntityArray;
@@ -80,7 +81,11 @@ public class OpenAPIEntityTestConfiguration {
     */
     PluginEntityRegistryLoader custom =
         new PluginEntityRegistryLoader(
-            getClass().getResource("/custom-model").getFile(), 60, true, null);
+            getClass().getResource("/custom-model").getFile(),
+            60,
+            true,
+            null,
+            RetiredNameConflictListener.NONE);
 
     ConfigEntityRegistry standard =
         new ConfigEntityRegistry(
