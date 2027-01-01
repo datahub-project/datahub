@@ -3,7 +3,11 @@ from dataclasses import dataclass
 from typing import Iterable, Optional, Type, TypeVar, Union, overload
 
 from datahub.emitter.aspect import JSON_PATCH_CONTENT_TYPE, TIMESERIES_ASPECT_MAP
-from datahub.emitter.mcp import MetadataChangeProposalWrapper, mcps_from_mce
+from datahub.emitter.mcp import (
+    MetadataChangeProposalWrapper,
+    _make_generic_aspect,
+    mcps_from_mce,
+)
 from datahub.ingestion.api.common import WorkUnit
 from datahub.metadata.com.linkedin.pegasus2avro.mxe import (
     MetadataChangeEvent,
@@ -169,6 +173,42 @@ class MetadataWorkUnit(WorkUnit):
         if len(aspects) > 1:
             logger.warning(f"Found multiple aspects of type {aspect_cls} in MCE {self}")
         return aspects[-1] if aspects else None
+
+    def write_back_aspect(self, aspect: _Aspect) -> None:
+        """Persist a mutated aspect back into this workunit, if needed.
+
+        ``get_aspect_of_type`` returns the live aspect for MCE and
+        MetadataChangeProposalWrapper workunits, so in-place mutations are
+        already reflected in what gets emitted and this is a no-op for them.
+        A raw MetadataChangeProposal (e.g. workunits from the file source)
+        instead hands back a throwaway deserialized copy, so the mutation
+        would be silently dropped unless it is re-serialized into the
+        proposal's generic aspect. Callers should invoke this only when a
+        mutation actually happened, so an unchanged raw MCP is never
+        re-serialized. Note that re-serialization is lossy for fields this
+        client's schema does not know: unknown JSON fields in the original
+        aspect are dropped (and Avro defaults are filled in) when the
+        mutated aspect is written back.
+
+        For a raw MCP the aspect must be a full upsert of the proposal's
+        ``aspectName``; anything else would corrupt the proposal (e.g.
+        replacing JSON-patch content with full aspect JSON while
+        ``changeType`` stays PATCH), so it raises ``ValueError``.
+        """
+        if not isinstance(self.metadata, MetadataChangeProposal):
+            return
+        if self.metadata.changeType != ChangeTypeClass.UPSERT:
+            raise ValueError(
+                "write_back_aspect only supports raw UPSERT proposals, "
+                f"got changeType={self.metadata.changeType!r}"
+            )
+        if self.metadata.aspectName != aspect.get_aspect_name():
+            raise ValueError(
+                "write_back_aspect aspect type does not match the proposal: "
+                f"aspectName={self.metadata.aspectName!r}, "
+                f"aspect={aspect.get_aspect_name()!r}"
+            )
+        self.metadata.aspect = _make_generic_aspect(aspect)
 
     def get_json_patch_aspect(
         self, aspect_cls: Type[_Aspect]

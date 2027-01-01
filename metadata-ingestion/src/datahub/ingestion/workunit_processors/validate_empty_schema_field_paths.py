@@ -40,17 +40,20 @@ class ValidateEmptySchemaFieldPathsProcessor(
                 self.report.total_schema_aspects += 1
 
                 updated_fields: List[SchemaFieldClass] = []
+                empty_count = 0
                 for field in schema_metadata.fields:
                     if field.fieldPath:
                         updated_fields.append(field)
                     else:
-                        self.report.empty_field_paths += 1
+                        empty_count += 1
 
-                if self.report.empty_field_paths > 0:
+                if empty_count > 0:
                     logger.info(
                         f"Fixing empty field paths in schema aspect for {wu.get_urn()} by dropping empty fields"
                     )
                     schema_metadata.fields = updated_fields
+                    wu.write_back_aspect(schema_metadata)
+                    self.report.empty_field_paths += empty_count
                     self.report.schemas_with_empty_fields += 1
 
             yield wu

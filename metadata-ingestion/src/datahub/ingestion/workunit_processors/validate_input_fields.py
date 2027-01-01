@@ -55,6 +55,7 @@ class ValidateInputFieldsProcessor(
 
                     if valid_fields:
                         input_fields_aspect.fields = valid_fields
+                        wu.write_back_aspect(input_fields_aspect)
                     else:
                         logger.debug(
                             f"All input fields were invalid for {wu.get_urn()}, skipping InputFieldsClass workunit"
