@@ -16,6 +16,14 @@ def delta_type_to_hive_type(field_type: Any) -> str:
             return (
                 "array<" + delta_type_to_hive_type(field_type.get("elementType")) + ">"
             )
+        elif field_type.get("type") == "map":
+            return (
+                "map<"
+                + delta_type_to_hive_type(field_type.get("keyType"))
+                + ","
+                + delta_type_to_hive_type(field_type.get("valueType"))
+                + ">"
+            )
         elif field_type.get("type") == "struct":
             parsed_struct = ""
             for field in field_type.get("fields"):

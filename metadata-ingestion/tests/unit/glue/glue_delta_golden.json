@@ -1361,40 +1361,52 @@
                     "jsonProps": "{\"logicalType\": \"date\"}"
                 },
                 {
-                    "fieldPath": "[version=2.0].[type=null].sess_cd",
+                    "fieldPath": "[version=2.0].[type=struct].[type=map].[type=string].sess_cd",
                     "nullable": true,
                     "type": {
                         "type": {
-                            "com.linkedin.schema.NullType": {}
+                            "com.linkedin.schema.MapType": {
+                                "keyType": "string",
+                                "valueType": "string"
+                            }
                         }
                     },
-                    "nativeDataType": "",
+                    "nativeDataType": "map<integer,string>",
                     "recursive": false,
-                    "isPartOfKey": false
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"key_type\": {\"type\": \"int\", \"native_data_type\": \"integer\", \"_nullable\": true}, \"key_native_data_type\": \"integer\"}"
                 },
                 {
-                    "fieldPath": "[version=2.0].[type=null].lp_hit_cd",
+                    "fieldPath": "[version=2.0].[type=struct].[type=map].[type=string].lp_hit_cd",
                     "nullable": true,
                     "type": {
                         "type": {
-                            "com.linkedin.schema.NullType": {}
+                            "com.linkedin.schema.MapType": {
+                                "keyType": "string",
+                                "valueType": "string"
+                            }
                         }
                     },
-                    "nativeDataType": "",
+                    "nativeDataType": "map<integer,string>",
                     "recursive": false,
-                    "isPartOfKey": false
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"key_type\": {\"type\": \"int\", \"native_data_type\": \"integer\", \"_nullable\": true}, \"key_native_data_type\": \"integer\"}"
                 },
                 {
-                    "fieldPath": "[version=2.0].[type=null].ext_map",
+                    "fieldPath": "[version=2.0].[type=struct].[type=map].[type=string].ext_map",
                     "nullable": true,
                     "type": {
                         "type": {
-                            "com.linkedin.schema.NullType": {}
+                            "com.linkedin.schema.MapType": {
+                                "keyType": "string",
+                                "valueType": "string"
+                            }
                         }
                     },
-                    "nativeDataType": "",
+                    "nativeDataType": "map<integer,string>",
                     "recursive": false,
-                    "isPartOfKey": false
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"key_type\": {\"type\": \"int\", \"native_data_type\": \"integer\", \"_nullable\": true}, \"key_native_data_type\": \"integer\"}"
                 },
                 {
                     "fieldPath": "[version=2.0].[type=string].clsfd_cntry_name",
