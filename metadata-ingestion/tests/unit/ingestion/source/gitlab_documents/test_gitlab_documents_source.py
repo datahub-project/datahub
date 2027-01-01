@@ -5,6 +5,7 @@ import pytest
 import requests_mock
 
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.control_workunit import StaleRemovalForceKeep
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.gitlab_documents.gitlab_documents_config import (
     GitLabDocumentsSourceConfig,
@@ -178,7 +179,6 @@ def test_failed_file_fetch_keeps_previous_import_and_warns() -> None:
     )
     handler = source.stale_entity_removal_handler
     handler.checkpointing_enabled = True
-    handler.add_entity_to_state = MagicMock()  # type: ignore[method-assign]
     source.state_provider.get_last_checkpoint = MagicMock(  # type: ignore[method-assign]
         return_value=MagicMock(state=MagicMock(urns=[previous_urn]))
     )
@@ -190,10 +190,11 @@ def test_failed_file_fetch_keeps_previous_import_and_warns() -> None:
         )
         m.get(f"{API}/repository/files/a.md/raw", status_code=500)
         with patch("time.sleep"):
-            list(source.get_workunits_internal())
+            workunits = list(source.get_workunits_internal())
 
-    # Registered as seen, so stale removal does not delete the earlier import.
-    handler.add_entity_to_state.assert_called_once_with("document", previous_urn)
+    # Kept, so stale removal does not delete the earlier import.
+    [keep] = [wu for wu in workunits if isinstance(wu, StaleRemovalForceKeep)]
+    assert keep.urns == (previous_urn,)
     assert source.report.files_skipped == 1
     assert "Repository file not read" in {w.title for w in source.report.warnings}
 

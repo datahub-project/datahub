@@ -27,6 +27,10 @@ from datahub.emitter.mce_builder import (
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.control_workunit import (
+    SourceWorkUnit,
+    StaleRemovalForceKeep,
+)
 from datahub.ingestion.api.source import (
     CapabilityReport,
     MetadataWorkUnitProcessor,
@@ -198,6 +202,8 @@ class RepositoryDocumentsSourceBase(
         self.config = config
         self.report: RepositoryDocumentsSourceReport = RepositoryDocumentsSourceReport()
         self.client: RepositoryDocumentsClient = self._create_client()
+        # Documents this run does not emit, kept from stale removal.
+        self._kept_urns: Set[str] = set()
         self.stale_entity_removal_handler = StaleEntityRemovalHandler(
             state_provider=self.state_provider,
             report=self.report,
@@ -314,7 +320,7 @@ class RepositoryDocumentsSourceBase(
         )
 
     def get_excluded_workunit_processors(self):
-        # Manual stale-removal handler supports registering skipped unchanged files.
+        # The source owns its handler, to look up the last run's documents.
         return [AutoStaleEntityRemovalProcessor]
 
     def get_workunit_processors(self) -> List[Optional[MetadataWorkUnitProcessor]]:
@@ -323,7 +329,15 @@ class RepositoryDocumentsSourceBase(
             partial(auto_stale_entity_removal, self.stale_entity_removal_handler),
         ]
 
-    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
+    def get_workunits_internal(self) -> Iterable[SourceWorkUnit]:
+        yield from self._import_repositories()
+        if self._kept_urns:
+            yield StaleRemovalForceKeep(
+                urns=sorted(self._kept_urns),
+                reason="unchanged, or not fully read or listed",
+            )
+
+    def _import_repositories(self) -> Iterable[MetadataWorkUnit]:
         targets = self._targets()
         if not self._multi_repository:
             for target in targets:
@@ -1076,7 +1090,7 @@ class RepositoryDocumentsSourceBase(
         return chosen
 
     def _register_document_for_stale_removal(self, document_urn: str) -> None:
-        self.stale_entity_removal_handler.add_entity_to_state("document", document_urn)
+        self._kept_urns.add(document_urn)
 
     def _previous_document_urns(self) -> Set[str]:
         if self._last_checkpoint_urns is None:
@@ -1095,13 +1109,12 @@ class RepositoryDocumentsSourceBase(
         return self._last_checkpoint_urns
 
     def _keep_previous_documents(self) -> None:
-        """Carry the last run's documents into this run's state.
+        """Keep the last run's documents from stale removal.
 
         Used when the file listing is partial, so stale removal cannot tell a
         deleted file from one that was not listed.
         """
-        for urn in self._previous_document_urns():
-            self.stale_entity_removal_handler.add_entity_to_state("", urn)
+        self._kept_urns |= self._previous_document_urns()
 
     def _register_hierarchy(
         self, source_id: str, title: str, parent_source_id: Optional[str]
