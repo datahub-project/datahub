@@ -99,3 +99,23 @@ def test_start_time_json_schema_allows_relative_timespans():
     assert re.fullmatch(pattern, "-2h")
     assert not re.fullmatch(pattern, "7d")  # leading minus sign is required
     assert not re.fullmatch(pattern, "-42 hello")
+
+
+def test_reversed_time_window_is_rejected():
+    with pytest.raises(ValueError, match="start_time must be before end_time"):
+        BaseTimeWindowConfig.model_validate(
+            {
+                "start_time": "2023-08-03T00:00:00Z",
+                "end_time": "2023-08-01T00:00:00Z",
+            }
+        )
+
+
+def test_equal_time_window_is_rejected():
+    with pytest.raises(ValueError, match="start_time must be before end_time"):
+        BaseTimeWindowConfig.model_validate(
+            {
+                "start_time": "2023-08-01T00:00:00Z",
+                "end_time": "2023-08-01T00:00:00Z",
+            }
+        )

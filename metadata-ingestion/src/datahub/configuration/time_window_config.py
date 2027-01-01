@@ -114,6 +114,11 @@ class BaseTimeWindowConfig(ConfigModel):
                 self.end_time - get_bucket_duration_delta(self.bucket_duration),
                 self.bucket_duration,
             )
+        if self.start_time >= self.end_time:
+            raise ValueError(
+                f"start_time must be before end_time, got start_time={self.start_time} "
+                f"and end_time={self.end_time}"
+            )
         return self
 
     @field_validator("start_time", "end_time", mode="after")
