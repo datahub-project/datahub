@@ -2453,6 +2453,12 @@ class DBTMetricInput:
     # own `filter`. Not emitted as a field of its own - metricInfo has none -
     # but read so a filtered input does not get an unfiltered expression.
     filter: Optional[str] = None
+    # The name a derived metric's `expr` uses for this input.
+    alias: Optional[str] = None
+    # dbt reads the input at an earlier date: "1 month" before, or at the start
+    # of the month. The same metric is often an input twice, once with an offset.
+    offset_window: Optional[str] = None
+    offset_to_grain: Optional[str] = None
 
 
 @dataclass
@@ -2479,6 +2485,9 @@ class DBTMetric:
     # thing telling them apart.
     numerator: Optional[DBTMetricInput] = None
     denominator: Optional[DBTMetricInput] = None
+    # A derived metric's inputs, kept whole for the same reason: growth over
+    # last month names one metric twice, and only the offset differs.
+    derived_inputs: List[DBTMetricInput] = field(default_factory=list)
     expr: Optional[str] = None
     filter: Optional[str] = None
     # A cumulative metric accumulates over one of these. Rendered into the
@@ -2534,7 +2543,11 @@ def _metric_input(value: Any) -> Optional[DBTMetricInput]:
         name = value.get("name")
         if isinstance(name, str) and name:
             return DBTMetricInput(
-                name=name, filter=parse_dbt_metric_filter(value.get("filter"))
+                name=name,
+                filter=parse_dbt_metric_filter(value.get("filter")),
+                alias=_optional_str_value(value.get("alias")),
+                offset_window=_metric_window(value.get("offset_window")),
+                offset_to_grain=_optional_str_value(value.get("offset_to_grain")),
             )
     return None
 
@@ -2557,7 +2570,7 @@ def _dedupe_metric_inputs(inputs: List[DBTMetricInput]) -> List[DBTMetricInput]:
 
 
 def _metric_window(value: Any) -> Optional[str]:
-    """Flatten a cumulative metric's window into `"<count> <granularity>"`.
+    """Flatten a window or an input's offset into `"<count> <granularity>"`.
 
     dbt >= 1.7 emits ``{"count": 7, "granularity": "day"}``; earlier versions
     emitted a bare string.
@@ -2599,7 +2612,8 @@ def _parse_metric(key: str, metric_node: Dict[str, Any], tag_prefix: str) -> DBT
     if single_measure:
         measures.append(single_measure)
 
-    input_metrics = _metric_inputs(type_params.get("metrics"))
+    derived_inputs = _metric_inputs(type_params.get("metrics"))
+    input_metrics = list(derived_inputs)
     # A ratio's numerator/denominator name metrics in modern dbt but named
     # measures in early 1.6. Collect both; the emitter resolves against the
     # known metric names first and falls back to measures.
@@ -2663,6 +2677,7 @@ def _parse_metric(key: str, metric_node: Dict[str, Any], tag_prefix: str) -> DBT
         input_metrics=_dedupe_metric_inputs(input_metrics),
         numerator=numerator,
         denominator=denominator,
+        derived_inputs=derived_inputs,
         # Coerced: the emitter calls .strip() on it, and a manifest can hold
         # anything. Same guard as a measure's `agg`.
         expr=_optional_str_value(type_params.get("expr")),

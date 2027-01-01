@@ -1,6 +1,6 @@
 import logging
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Iterable, List, Optional, Pattern, Set, Tuple
 
 from datahub.emitter.mce_builder import (
@@ -120,6 +120,32 @@ def _accumulation_note(metric_definition: DBTMetric) -> Optional[str]:
     if metric_definition.grain_to_date:
         return f"cumulative to date by {metric_definition.grain_to_date}"
     return None
+
+
+def _input_note(
+    metric_input: DBTMetricInput, label: Optional[str] = None, with_filter: bool = True
+) -> Optional[str]:
+    """What an expression leaves out about one input, for the expression comment.
+
+    `revenue_last_month` in an `expr` is an alias that only the metric defines,
+    and an offset or a filter on an input appears nowhere in the expression.
+    None for an input that is just the metric it names.
+    """
+    label = label or metric_input.alias or metric_input.name
+    details = []
+    if metric_input.offset_window:
+        details.append(f"offset_window {metric_input.offset_window}")
+    if metric_input.offset_to_grain:
+        details.append(f"offset_to_grain {metric_input.offset_to_grain}")
+    if with_filter and metric_input.filter:
+        details.append(f"filtered: {metric_input.filter}")
+    if not details and metric_input.alias in (None, "", metric_input.name):
+        return None
+    return f"{label} = {', '.join([metric_input.name, *details])}"
+
+
+def _join_notes(notes: Iterable[Optional[str]]) -> Optional[str]:
+    return "; ".join(note for note in notes if note) or None
 
 
 def _metric_subtype(metric_type: str) -> str:
@@ -1485,7 +1511,11 @@ class DbtSemanticModelMapper:
             # An author's expression is arbitrary SQL, not necessarily an
             # aggregate call, so a FILTER clause cannot be hung off it either.
             return _MetricComputation(
-                expr, takes_filter_clause=False, annotation=annotation
+                expr,
+                takes_filter_clause=False,
+                annotation=_join_notes(
+                    [annotation, *map(_input_note, metric_definition.derived_inputs)]
+                ),
             )
         numerator = metric_definition.numerator
         denominator = metric_definition.denominator
@@ -1494,16 +1524,26 @@ class DbtSemanticModelMapper:
             and numerator is not None
             and denominator is not None
         ):
-            # A filter on either input is not carried. These are metric names,
-            # not aggregates, and SQL FILTER attaches only to an aggregate
-            # call, so there is nowhere in `a / b` to put a predicate that
-            # constrains just `a`. Folding it at the top level would be worse
-            # than omitting it: `(a / b) FILTER (WHERE p)` constrains both.
+            # A side that is a metric name can't carry its own filter: SQL
+            # FILTER attaches only to an aggregate call, and folding it at the
+            # top level, `(a / b) FILTER (WHERE p)`, would constrain both. So it
+            # is stated in the comment; without it, a win rate over one metric
+            # filtered to won deals reads `deals / deals`.
             return _MetricComputation(
                 f"{self._ratio_side(metric_definition, index, numerator)} / "
                 f"{self._ratio_side(metric_definition, index, denominator)}",
                 takes_filter_clause=False,
-                annotation=annotation,
+                annotation=_join_notes(
+                    [
+                        annotation,
+                        self._ratio_side_note(
+                            metric_definition, index, numerator, "numerator"
+                        ),
+                        self._ratio_side_note(
+                            metric_definition, index, denominator, "denominator"
+                        ),
+                    ]
+                ),
             )
         # A simple metric is just its measure's aggregation, so reuse it rather
         # than leaving the metric with no expression at all.
@@ -1555,6 +1595,21 @@ class DbtSemanticModelMapper:
         if side.filter:
             return f"{located.expression} FILTER (WHERE {side.filter})"
         return located.expression
+
+    def _ratio_side_note(
+        self,
+        metric_definition: DBTMetric,
+        index: _MeasureIndex,
+        side: DBTMetricInput,
+        label: str,
+    ) -> Optional[str]:
+        """What `_ratio_side` could not render about one side of a ratio."""
+        located = self._locate_measure(metric_definition, index, side.name)
+        in_expression = located is not None and located.expression is not None
+        # A ratio never uses an alias, so one is nothing to explain.
+        return _input_note(
+            replace(side, alias=None), label=label, with_filter=not in_expression
+        )
 
     @staticmethod
     def _expr_is_bare_measure_name(metric_definition: DBTMetric, expr: str) -> bool:

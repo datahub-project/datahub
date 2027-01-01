@@ -695,7 +695,7 @@ When `platform_instance` is set it is folded into the path segment of these urns
 
 ##### Limitations
 
-- **Metric type, filters and cumulative windows have no field of their own on `metricInfo`.** The type becomes a subtype; a filter is folded into the metric's expression as a `FILTER (WHERE ...)` clause, or stated as a trailing SQL comment where the expression cannot carry one (a ratio, or an author-written `expr`); a cumulative window becomes a trailing comment such as `/* cumulative over 7 day */`. dbt keeps filters as Jinja templates, so a folded filter is not always parseable SQL.
+- **Metric type, filters, cumulative windows and input offsets have no field of their own on `metricInfo`.** The type becomes a subtype; a filter is folded into the metric's expression as a `FILTER (WHERE ...)` clause, or stated as a trailing SQL comment where the expression cannot carry one (a ratio, or an author-written `expr`); a cumulative window becomes a trailing comment such as `/* cumulative over 7 day */`. The same comment states what an input of a derived or ratio metric adds to the metric it names, such as an alias, an offset or a filter: `/* revenue_last_month = revenue, offset_window 1 month */`. dbt keeps filters as Jinja templates, so a folded filter is not always parseable SQL.
 - **Time-dimension granularity** is recorded only as "this is a time dimension" - the annotation has no field for the grain itself.
 
 #### Exposures
