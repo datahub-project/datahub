@@ -51,7 +51,7 @@ const StructuredPropertyBadge = ({ structuredProperties, platformUrn, zIndex }: 
 
     if (!badgeStructuredProperty) return null;
 
-    const attribution = propRow?.attribution;
+    const attribution = propRow?.values[0]?.attribution;
     const propertyValue = propRow?.values[0]?.value;
     const relatedDescription = propRow?.structuredProperty?.definition?.allowedValues?.find(
         (v) => getStructuredPropertyValue(v.value) === propertyValue,

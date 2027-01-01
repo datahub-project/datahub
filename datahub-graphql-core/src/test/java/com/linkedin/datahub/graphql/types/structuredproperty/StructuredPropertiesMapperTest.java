@@ -2,16 +2,21 @@ package com.linkedin.datahub.graphql.types.structuredproperty;
 
 import static org.testng.Assert.assertEquals;
 
+import com.linkedin.common.MetadataAttribution;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.TestUtils;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.StringValue;
+import com.linkedin.metadata.models.StructuredPropertyUtils;
+import com.linkedin.structured.AttributedPropertyValue;
+import com.linkedin.structured.AttributedPropertyValueArray;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyValueAssignment;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
+import java.util.List;
 import org.testng.annotations.Test;
 
 public class StructuredPropertiesMapperTest {
@@ -179,5 +184,56 @@ public class StructuredPropertiesMapperTest {
 
     assertEquals(mapped.getProperties().get(0).getValueEntities().size(), 0);
     assertEquals(mapped.getProperties().get(0).getValues().size(), 1);
+  }
+
+  @Test
+  public void testValuesOfOneSourceKeepTheirOwnActors() {
+    StructuredProperties properties = propertiesWithValue("b");
+    StructuredPropertyValueAssignment assignment = properties.getProperties().get(0);
+    assignment.getValues().add(PrimitivePropertyValue.create("c"));
+    assignment.setAllAttributedValues(
+        new AttributedPropertyValueArray(
+            attributedValue("b", "urn:li:corpuser:x"),
+            attributedValue("c", "urn:li:corpuser:y"),
+            attributedValue("notApplied", "urn:li:corpuser:z")));
+
+    assertEquals(
+        attributedActors(properties),
+        List.of("b:urn:li:corpuser:x", "c:urn:li:corpuser:y", "notApplied:urn:li:corpuser:z"));
+  }
+
+  @Test
+  public void testEntryWithoutAttributedValuesUsesItsOwnAttribution() {
+    StructuredProperties properties = propertiesWithValue("b");
+    properties
+        .getProperties()
+        .get(0)
+        .setAttribution(attributedValue("b", "urn:li:corpuser:x").getAttribution());
+
+    assertEquals(attributedActors(properties), List.of("b:urn:li:corpuser:x"));
+  }
+
+  private static AttributedPropertyValue attributedValue(String value, String actor) {
+    return new AttributedPropertyValue()
+        .setValue(PrimitivePropertyValue.create(value))
+        .setAttribution(
+            new MetadataAttribution()
+                .setSource(StructuredPropertyUtils.UI_SOURCE_URN)
+                .setActor(UrnUtils.getUrn(actor))
+                .setTime(1L));
+  }
+
+  private static List<String> attributedActors(StructuredProperties properties) {
+    return StructuredPropertiesMapper.map(null, properties, ENTITY_URN)
+        .getProperties()
+        .get(0)
+        .getAllAttributedValues()
+        .stream()
+        .map(
+            item ->
+                ((StringValue) item.getValue()).getStringValue()
+                    + ":"
+                    + item.getAttribution().getActor().getUrn())
+        .toList();
   }
 }

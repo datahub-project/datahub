@@ -1832,6 +1832,23 @@ fragment structuredPropertiesFields on StructuredPropertiesEntry {
     attribution {
         ...attributionFields
     }
+    allAttributedValues {
+        value {
+            ... on StringValue {
+                stringValue
+            }
+            ... on NumberValue {
+                numberValue
+            }
+        }
+        attribution {
+            time
+            sourceDetail {
+                key
+                value
+            }
+        }
+    }
 }
 
 fragment autoRenderAspectFields on RawAspect {
