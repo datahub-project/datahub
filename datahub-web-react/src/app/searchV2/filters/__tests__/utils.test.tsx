@@ -2,11 +2,12 @@ import { Folder } from '@phosphor-icons/react/dist/csr/Folder';
 import React from 'react';
 
 import { IconStyleType } from '@app/entityV2/Entity';
-import { FieldType, FilterField } from '@app/searchV2/filters/types';
+import { FieldType, FilterField, FilterOperatorType } from '@app/searchV2/filters/types';
 import {
     PlatformIcon,
     canCreateViewFromFilters,
     combineAggregations,
+    convertToSelectedFilterPredictes,
     deduplicateAggregations,
     filterEmptyAggregations,
     filterOptionsWithSearch,
@@ -738,6 +739,45 @@ describe('filter utils - getNewFilters with availableFilters (TEXT condition)', 
     it('should default to no condition when availableFilters is omitted', () => {
         const result = getNewFilters('platform', [], ['snowflake']);
         expect(result[0].condition).toBeUndefined();
+    });
+});
+
+describe('filter utils - convertToSelectedFilterPredictes operator for free-form TEXT fields', () => {
+    const field = `${STRUCTURED_PROPERTIES_FILTER_NAME}.businessName`;
+    const availableFilters = [
+        {
+            field,
+            aggregations: [],
+            entity: {
+                __typename: 'StructuredPropertyEntity',
+                definition: { valueType: { urn: STRING_TYPE_URN }, allowedValues: [] },
+            } as any,
+        },
+    ];
+    const toPredicate = (condition?: FilterOperator, negated?: boolean) =>
+        convertToSelectedFilterPredictes(
+            [{ field, condition, negated, values: ['Customer Orders'] }],
+            availableFilters,
+        )[0];
+
+    it('keeps an explicit EQUAL condition instead of falling back to CONTAINS', () => {
+        const predicate = toPredicate(FilterOperator.Equal, false);
+        expect(predicate.field.type).toBe(FieldType.TEXT);
+        expect(predicate.operator).toBe(FilterOperatorType.EQUALS);
+    });
+
+    it('keeps an explicit CONTAIN condition', () => {
+        expect(toPredicate(FilterOperator.Contain, false).operator).toBe(FilterOperatorType.CONTAINS);
+    });
+
+    it('defaults to CONTAINS when no condition is set', () => {
+        expect(toPredicate(undefined).operator).toBe(FilterOperatorType.CONTAINS);
+    });
+
+    it('defaults a field that is not free-form text to EQUALS when no condition is set', () => {
+        const predicate = convertToSelectedFilterPredictes([{ field: 'platform', values: ['one'] }], [])[0];
+        expect(predicate.field.type).not.toBe(FieldType.TEXT);
+        expect(predicate.operator).toBe(FilterOperatorType.EQUALS);
     });
 });
 

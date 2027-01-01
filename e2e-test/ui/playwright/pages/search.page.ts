@@ -238,6 +238,27 @@ export class SearchPage extends BasePage {
   }
 
   /**
+   * Apply a free-text filter (one that takes a typed value instead of a list of options), from
+   * its top-level dropdown or from the "More Filters" menu, and submit it with Enter.
+   */
+  async applyTextFilter(filterName: string, text: string): Promise<void> {
+    const testIdName = filterName.replace(/\s/g, '-');
+    const filterDropdown = this.page.getByTestId(`filter-dropdown-${testIdName}`);
+    // The filter is top-level or inside "More Filters", depending on how many filters the results have.
+    await expect(filterDropdown.or(this.moreFiltersDropdown).filter({ visible: true })).not.toHaveCount(0);
+    if (await filterDropdown.isVisible()) {
+      await filterDropdown.click();
+    } else {
+      await this.openMoreFilters();
+      await this.page.getByTestId(`more-filter-${testIdName}`).click();
+    }
+    const input = this.page.getByTestId('edit-text-input').filter({ visible: true });
+    await input.fill(text);
+    await input.press('Enter');
+    await this.page.waitForLoadState('networkidle');
+  }
+
+  /**
    * Filter selections are staged while the dropdown is open and applied when it closes, so
    * clicking the trigger again is what commits them.
    */
