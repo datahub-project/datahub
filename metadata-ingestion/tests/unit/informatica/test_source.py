@@ -7,6 +7,7 @@ import pytest
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.control_workunit import StaleRemovalForceKeep
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.informatica.config import InformaticaSourceConfig
 from datahub.ingestion.source.informatica.models import (
@@ -1154,15 +1155,10 @@ class TestFilteringAndErrorHandling:
             patch.object(source.client, "list_objects", return_value=iter([tf])),
             patch.object(source.client, "prefetch_taskflow_definitions"),
             patch.object(source, "_make_taskflow", side_effect=ValueError("bad")),
-            patch.object(
-                source.stale_entity_removal_handler, "add_entity_to_state"
-            ) as add_to_state,
         ):
-            assert list(source._extract_taskflows()) == []
-        assert {c.args[1] for c in add_to_state.call_args_list} == {
-            flow_urn,
-            orchestrate_urn,
-        }
+            [keep] = source._extract_taskflows()
+        assert isinstance(keep, StaleRemovalForceKeep)
+        assert set(keep.urns) == {flow_urn, orchestrate_urn}
 
     def test_bad_folder_keeps_previous_containers(self):
         source = _make_source()
@@ -1179,12 +1175,10 @@ class TestFilteringAndErrorHandling:
             patch.object(
                 source, "_resolve_parent_project", side_effect=KeyError("bad")
             ),
-            patch.object(
-                source.stale_entity_removal_handler, "add_entity_to_state"
-            ) as add_to_state,
         ):
-            list(source._emit_folders())
-        add_to_state.assert_called_once_with("", container_urn)
+            [keep] = source._emit_folders()
+        assert isinstance(keep, StaleRemovalForceKeep)
+        assert keep.urns == (container_urn,)
         assert not source.report.failures
 
     def test_extract_taskflows_batches_prefetch_into_single_call(self):
@@ -1454,12 +1448,10 @@ class TestTaskflowStepEmission:
         source._previous_state_urns = {orchestrate_urn}
         with (
             patch.object(source.client, "get_taskflow_definition", return_value=None),
-            patch.object(
-                source.stale_entity_removal_handler, "add_entity_to_state"
-            ) as add_to_state,
         ):
-            list(source._emit_taskflow_steps(self.TF_OBJ, flow))
-        add_to_state.assert_called_once_with("", orchestrate_urn)
+            [keep] = source._emit_taskflow_steps(self.TF_OBJ, flow)
+        assert isinstance(keep, StaleRemovalForceKeep)
+        assert keep.urns == (orchestrate_urn,)
 
     def test_taskflow_without_id_does_not_keep_orchestrate_job(self):
         source = self._prepared_source()
@@ -1468,12 +1460,8 @@ class TestTaskflowStepEmission:
         source._previous_state_urns = {str(DataJob(name="orchestrate", flow=flow).urn)}
         with (
             patch.object(source.client, "get_taskflow_definition", return_value=None),
-            patch.object(
-                source.stale_entity_removal_handler, "add_entity_to_state"
-            ) as add_to_state,
         ):
-            list(source._emit_taskflow_steps(tf, flow))
-        add_to_state.assert_not_called()
+            assert list(source._emit_taskflow_steps(tf, flow)) == []
 
     def test_stepless_definition_does_not_keep_orchestrate_job(self):
         source = self._prepared_source()
@@ -1484,12 +1472,8 @@ class TestTaskflowStepEmission:
         )
         with (
             patch.object(source.client, "get_taskflow_definition", return_value=None),
-            patch.object(
-                source.stale_entity_removal_handler, "add_entity_to_state"
-            ) as add_to_state,
         ):
-            list(source._emit_taskflow_steps(self.TF_OBJ, flow))
-        add_to_state.assert_not_called()
+            assert list(source._emit_taskflow_steps(self.TF_OBJ, flow)) == []
 
     def test_chains_mts_and_orchestrate_sits_at_end(self):
         # Taskflow step order (s1 → s2) is surfaced as: MT2.inputDatajobs

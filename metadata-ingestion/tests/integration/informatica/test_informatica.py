@@ -14,7 +14,7 @@ The resulting MCE stream is compared against a checked-in golden file.
 
 import json
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional
+from typing import Dict, Iterator, List, NoReturn, Optional
 from unittest import mock
 
 import pytest
@@ -28,12 +28,15 @@ from datahub.ingestion.source.informatica.models import (
     IdmcMapping,
     IdmcMappingTask,
     IdmcObject,
+    InformaticaSourceReport,
     LineageTable,
     MappingLineageInfo,
     TaskflowDefinition,
     TaskflowStep,
 )
+from datahub.ingestion.source.informatica.source import InformaticaSource
 from datahub.testing import mce_helpers
+from datahub.utilities.urns.urn import Urn
 
 FROZEN_TIME = "2026-04-17 12:00:00"
 
@@ -432,3 +435,45 @@ def test_failed_export_emits_entities_without_lineage(tmp_path):
     assert any(
         w.title and "export" in w.title.lower() for w in source_report.warnings
     ), f"expected an export-related warning, got: {source_report.warnings}"
+
+
+def _raise_key_error(*args: object) -> NoReturn:
+    raise KeyError("malformed")
+
+
+class _OneTaskGoneClient(_StubClient):
+    """Client stub for a tenant where one mapping task has been deleted."""
+
+    def list_mapping_tasks(self):
+        return _MAPPING_TASKS[:1]
+
+
+@pytest.mark.integration
+def test_what_cannot_be_reread_survives_stale_removal(tmp_path, monkeypatch):
+    stateful = {
+        "stateful_ingestion": {
+            "enabled": True,
+            "fail_safe_threshold": 100,
+            "state_provider": {
+                "type": "file",
+                "config": {"filename": str(tmp_path / "state.json")},
+            },
+        }
+    }
+    _run_pipeline(_StubClient, tmp_path / "first.json", stateful)
+
+    monkeypatch.setattr(InformaticaSource, "_make_folder_container", _raise_key_error)
+    monkeypatch.setattr(InformaticaSource, "_make_taskflow", _raise_key_error)
+    pipeline = _run_pipeline(_OneTaskGoneClient, tmp_path / "second.json", stateful)
+
+    report = pipeline.source.get_report()
+    assert isinstance(report, InformaticaSourceReport)
+    assert {w.title for w in report.warnings} >= {
+        "Failed to process IDMC folder",
+        "Failed to process IDMC taskflow",
+    }
+    # Only the deleted mapping task's flow and job go; the folders, the taskflow
+    # and its orchestrate job are still in the tenant.
+    deleted = [Urn.from_string(urn) for urn in report.soft_deleted_stale_entities]
+    assert sorted(urn.entity_type for urn in deleted) == ["dataFlow", "dataJob"]
+    assert all("mttask-2" in str(urn) for urn in deleted)
