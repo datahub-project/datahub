@@ -3,7 +3,7 @@
 import hashlib
 import json
 import logging
-from typing import Dict, Iterator, List, Optional, Sequence, Set, Union
+from typing import Callable, Dict, Iterator, List, Optional, Sequence, Set, Union
 
 import requests
 import urllib3.exceptions
@@ -19,11 +19,14 @@ from datahub.ingestion.source.grafana.constants import (
     DASHBOARD_SEARCH_ERROR_MESSAGE,
     DASHBOARD_SEARCH_ERROR_TITLE,
     DASHBOARD_SEARCH_UNEXPECTED_RESPONSE_MESSAGE,
+    FOLDER_DUPLICATE_IN_PAGE_MESSAGE,
+    FOLDER_DUPLICATE_IN_PAGE_TITLE,
     FOLDER_FETCH_ERROR_MESSAGE,
     FOLDER_FETCH_ERROR_TITLE,
     FOLDER_PARSE_ERROR_MESSAGE,
     FOLDER_PARSE_ERROR_TITLE,
     FOLDER_UNEXPECTED_RESPONSE_MESSAGE,
+    GRAFANA_FOLDER_SEARCH_PAGE_SIZE,
     HTTP_NOT_FOUND,
     HTTP_PERMISSION_STATUS_CODES,
     HTTP_RETRY_BACKOFF_FACTOR,
@@ -69,10 +72,12 @@ class GrafanaAPIClient:
         page_size: int,
         report: GrafanaSourceReport,
         skip_text_panels: bool = False,
+        folder_page_size: int = GRAFANA_FOLDER_SEARCH_PAGE_SIZE,
     ) -> None:
         self.base_url = base_url
         self.verify_ssl = verify_ssl
         self.page_size = page_size
+        self.folder_page_size = folder_page_size
         self.report = report
         self.skip_text_panels = skip_text_panels
         self.session = self._create_session(token)
@@ -111,16 +116,45 @@ class GrafanaAPIClient:
         return session
 
     def get_folders(self) -> FolderListing:
-        """Fetch all folders from Grafana with pagination."""
+        """Fetch all folders (including subfolders) from /api/search with pagination."""
         listing = FolderListing()
+        seen_ids_prior_pages: Set[str] = set()
+
+        def _mark_listing_error() -> None:
+            listing.had_errors = True
+
         for batch in self._iter_pages(
-            path="/api/folders",
-            params={},
+            path="/api/search",
+            params={"type": "dash-folder"},
             error_title=FOLDER_FETCH_ERROR_TITLE,
             error_message=FOLDER_FETCH_ERROR_MESSAGE,
             unexpected_response_message=FOLDER_UNEXPECTED_RESPONSE_MESSAGE,
+            page_size=self.folder_page_size,
+            on_error=_mark_listing_error,
         ):
-            self._parse_folders(batch, listing)
+            parsed = FolderListing()
+            self._parse_folders(batch, parsed)
+            listing.unparseable += parsed.unparseable
+            page_ids: Set[str] = set()
+            for folder in parsed.folders:
+                if folder.id in page_ids:
+                    logger.debug(
+                        "Skipping duplicate folder id %s (%s) within /api/search page",
+                        folder.id,
+                        folder.title,
+                    )
+                    self.report.info(
+                        title=FOLDER_DUPLICATE_IN_PAGE_TITLE,
+                        message=FOLDER_DUPLICATE_IN_PAGE_MESSAGE,
+                        context=f"{folder.title} (id {folder.id})",
+                    )
+                    continue
+                page_ids.add(folder.id)
+                if folder.id in seen_ids_prior_pages:
+                    listing.duplicate_across_pages.append(folder)
+                    continue
+                listing.folders.append(folder)
+            seen_ids_prior_pages.update(page_ids)
         return listing
 
     def _parse_folders(self, batch: Sequence[object], listing: FolderListing) -> None:
@@ -250,6 +284,8 @@ class GrafanaAPIClient:
         error_title: str,
         error_message: str,
         unexpected_response_message: str,
+        page_size: Optional[int] = None,
+        on_error: Optional[Callable[[], None]] = None,
     ) -> Iterator[List[object]]:
         """Yield each page of a paginated Grafana list endpoint.
 
@@ -261,17 +297,20 @@ class GrafanaAPIClient:
         A repeated page shorter than the page size is the whole listing, so
         paging just stops.
         """
+        effective_page_size = self.page_size if page_size is None else page_size
         seen_pages: Set[str] = set()
         page = 1
         while True:
             try:
                 response = self.session.get(
                     f"{self.base_url}{path}",
-                    params={**params, "page": page, "limit": self.page_size},
+                    params={**params, "page": page, "limit": effective_page_size},
                 )
                 response.raise_for_status()
                 batch = response.json()
             except requests.exceptions.RequestException as e:
+                if on_error is not None:
+                    on_error()
                 self.report.failure(
                     title=error_title,
                     message=error_message,
@@ -285,6 +324,8 @@ class GrafanaAPIClient:
             # Check the shape before emptiness: a non-list page (e.g. a proxy
             # error body) is a failure even when it is {} or null.
             if not isinstance(batch, list):
+                if on_error is not None:
+                    on_error()
                 self.report.failure(
                     title=error_title,
                     message=unexpected_response_message,
@@ -304,7 +345,9 @@ class GrafanaAPIClient:
                 ).encode()
             ).hexdigest()
             if fingerprint in seen_pages:
-                if len(batch) >= self.page_size:
+                if len(batch) >= effective_page_size:
+                    if on_error is not None:
+                        on_error()
                     self.report.failure(
                         title=REPEATED_PAGE_TITLE,
                         message=REPEATED_PAGE_MESSAGE,

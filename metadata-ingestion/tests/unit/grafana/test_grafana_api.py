@@ -9,8 +9,10 @@ from datahub.ingestion.source.grafana.constants import (
     DASHBOARD_FETCH_ERROR_TITLE,
     DASHBOARD_PARSE_ERROR_TITLE,
     DASHBOARD_SEARCH_ERROR_TITLE,
+    FOLDER_DUPLICATE_IN_PAGE_TITLE,
     FOLDER_FETCH_ERROR_TITLE,
     FOLDER_PARSE_ERROR_TITLE,
+    GRAFANA_FOLDER_SEARCH_PAGE_SIZE,
     REPEATED_PAGE_TITLE,
 )
 from datahub.ingestion.source.grafana.grafana_api import GrafanaAPIClient
@@ -89,12 +91,107 @@ def test_get_folders_success(api_client, mock_session):
     assert all(isinstance(f, Folder) for f in folders)
     assert folders[0].id == "1"
     assert folders[0].title == "Folder 1"
+    assert mock_session.get.call_args_list[0].args == (
+        "http://grafana.test/api/search",
+    )
+    assert mock_session.get.call_args_list[0].kwargs == {
+        "params": {
+            "type": "dash-folder",
+            "page": 1,
+            "limit": GRAFANA_FOLDER_SEARCH_PAGE_SIZE,
+        }
+    }
+    assert mock_session.get.call_args_list[1].args == (
+        "http://grafana.test/api/search",
+    )
+    assert mock_session.get.call_args_list[1].kwargs == {
+        "params": {
+            "type": "dash-folder",
+            "page": 2,
+            "limit": GRAFANA_FOLDER_SEARCH_PAGE_SIZE,
+        }
+    }
+
+
+def test_get_folders_deduplicates_within_page_and_preserves_parent_fields(
+    api_client, mock_session
+):
+    mock_session.get.side_effect = [
+        _json_response(
+            [
+                {"title": "Missing id"},
+                {"id": 1, "uid": "parent-uid", "title": "Parent"},
+                {"id": 1, "uid": "parent-uid", "title": "Parent duplicate"},
+                {
+                    "id": 2,
+                    "uid": "child-uid",
+                    "title": "Child",
+                    "folderUid": "parent-uid",
+                    "folderId": 1,
+                    "folderTitle": "Parent",
+                },
+            ]
+        ),
+        _json_response([]),
+    ]
+
+    listing = api_client.get_folders()
+
+    assert [
+        (f.id, f.uid, f.folder_uid, f.folder_id, f.folder_title)
+        for f in listing.folders
+    ] == [
+        ("1", "parent-uid", None, None, None),
+        ("2", "child-uid", "parent-uid", "1", "Parent"),
+    ]
+    assert listing.folders[0].title == "Parent"
+    assert listing.unparseable == 1
+    assert listing.had_errors is False
+    assert listing.has_errors is True
+    assert api_client.report.folders_unparseable == 1
+    assert log_titles(api_client.report.warnings) == {FOLDER_PARSE_ERROR_TITLE}
+    assert log_titles(api_client.report.infos) == {FOLDER_DUPLICATE_IN_PAGE_TITLE}
+    assert any("id 1" in c for c in log_contexts(api_client.report.infos))
+    assert not api_client.report.failures
+
+
+def test_get_folders_records_duplicate_folder_id_across_pages(api_client, mock_session):
+    # Title-sorted paging with duplicate subfolder titles can repeat a folder
+    # across a page boundary while skipping another. The API client records the
+    # duplicates on FolderListing so the source decides failure vs warning.
+    api_client.folder_page_size = 2
+    mock_session.get.side_effect = [
+        _json_response(
+            [
+                {"id": 1, "uid": "u1", "title": "Production"},
+                {"id": 2, "uid": "u2", "title": "Production"},
+            ]
+        ),
+        _json_response(
+            [
+                {"id": "2", "uid": "u2", "title": "Production"},
+                {"id": 3, "uid": "u3", "title": "Staging"},
+            ]
+        ),
+        _json_response([]),
+    ]
+
+    listing = api_client.get_folders()
+
+    assert [f.id for f in listing.folders] == ["1", "2", "3"]
+    assert [(f.id, f.title) for f in listing.duplicate_across_pages] == [
+        ("2", "Production")
+    ]
+    assert listing.has_errors is True
+    assert not api_client.report.failures
 
 
 def test_get_folders_error(api_client, mock_session):
     mock_session.get.side_effect = requests.exceptions.RequestException("API Error")
 
-    assert api_client.get_folders().folders == []
+    listing = api_client.get_folders()
+    assert listing.folders == []
+    assert listing.had_errors is True
     assert len(api_client.report.failures) == 1
     # A network error is not a permission problem.
     assert api_client.report.permission_warnings == 0
@@ -211,9 +308,9 @@ def _dashboard_body(uid: str) -> Dict[str, object]:
 
 
 def test_get_folders_reads_past_short_page(api_client, mock_session):
-    # A server may cap the page below page_size, so a short page does not
+    # A server may cap the page below folder_page_size, so a short page does not
     # mean the listing is complete; only an empty page does.
-    api_client.page_size = 3
+    api_client.folder_page_size = 3
     mock_session.get.side_effect = [
         _json_response([{"id": 1, "title": "a"}, {"id": 2, "title": "b"}]),
         _json_response([{"id": 3, "title": "c"}]),
@@ -234,7 +331,7 @@ def test_get_folders_reads_past_short_page(api_client, mock_session):
 def test_get_folders_fails_when_full_page_repeats(api_client, mock_session, repeat):
     # An API that ignores the page parameter returns the same full page
     # forever, and later folders may be missing.
-    api_client.page_size = 2
+    api_client.folder_page_size = 2
     page = [{"id": 1, "title": "a"}, {"id": 2, "title": "b"}]
     mock_session.get.side_effect = [
         _json_response(page),
@@ -242,14 +339,16 @@ def test_get_folders_fails_when_full_page_repeats(api_client, mock_session, repe
         AssertionError("get_folders kept paging"),
     ]
 
-    assert [f.id for f in api_client.get_folders().folders] == ["1", "2"]
+    listing = api_client.get_folders()
+    assert [f.id for f in listing.folders] == ["1", "2"]
+    assert listing.had_errors is True
     # A failure, so stale-entity removal does not delete what was not listed.
     assert log_titles(api_client.report.failures) == {REPEATED_PAGE_TITLE}
 
 
 def test_get_folders_stops_quietly_when_short_page_repeats(api_client, mock_session):
-    # A repeated page shorter than page_size already held the whole listing.
-    api_client.page_size = 5
+    # A repeated page shorter than folder_page_size already held the whole listing.
+    api_client.folder_page_size = 5
     page = [{"id": 1, "title": "a"}]
     mock_session.get.side_effect = [
         _json_response(page),
@@ -417,7 +516,7 @@ def _http_error_response(status_code: int) -> MagicMock:
 def test_get_folders_skips_malformed_folder(api_client, mock_session):
     # A bad folder first on the page must not cost the folders after it,
     # or the pages after it.
-    api_client.page_size = 2
+    api_client.folder_page_size = 2
     mock_session.get.side_effect = [
         _json_response([{"title": "No id"}, {"id": "1", "title": "Folder 1"}]),
         _json_response([{"id": 3, "title": "Folder 3"}]),
@@ -451,7 +550,9 @@ def test_get_folders_stops_on_non_list_page(api_client, mock_session, body):
         AssertionError("get_folders requested another page"),
     ]
 
-    assert api_client.get_folders().folders == []
+    listing = api_client.get_folders()
+    assert listing.folders == []
+    assert listing.had_errors is True
     assert log_titles(api_client.report.failures) == {FOLDER_FETCH_ERROR_TITLE}
 
 
@@ -476,7 +577,7 @@ def _json_decode_error_response() -> MagicMock:
 def test_get_folders_keeps_earlier_pages_when_later_page_fails(
     api_client, mock_session, second_page
 ):
-    api_client.page_size = 1
+    api_client.folder_page_size = 1
     mock_session.get.side_effect = [
         _json_response([{"id": 1, "title": "Folder 1"}]),
         second_page,
@@ -485,6 +586,8 @@ def test_get_folders_keeps_earlier_pages_when_later_page_fails(
     listing = api_client.get_folders()
 
     assert [f.id for f in listing.folders] == ["1"]
+    assert listing.had_errors is True
+    assert listing.has_errors is True
     assert log_titles(api_client.report.failures) == {FOLDER_FETCH_ERROR_TITLE}
     assert any(c.startswith("page 2") for c in log_contexts(api_client.report.failures))
 

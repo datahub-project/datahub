@@ -416,3 +416,152 @@ def test_grafana_dashboard_placed_in_folder(loaded_grafana, tmp_path, test_api_k
     assert report.dashboards_without_folder_container == 0
     # Guards against Grafana no longer sending meta.folderId.
     assert report.dashboards_without_folder_id == 0
+
+
+def test_grafana_nested_folders_hierarchy(loaded_grafana, tmp_path, test_api_key):
+    """Nested Grafana folders are ingested with parent-child container chains and browsePathsV2."""
+    parent_title = "ZZ Nested Parent"
+    child_title = "AA Nested Child"
+    grandchild_title = "MM Nested Grandchild"
+    dashboard_title = "Nested Hierarchy Dashboard"
+
+    session = build_retry_session(total=3, backoff_factor=1)
+    headers = {
+        "Authorization": f"Bearer {test_api_key}",
+        "Content-Type": "application/json",
+    }
+    created_folder_uids: List[str] = []
+    created_dashboard_uid: Optional[str] = None
+
+    try:
+        # Name child alphabetically before parent so /api/search returns child first.
+        parent_resp = session.post(
+            f"{BASE_URL}/api/folders",
+            headers=headers,
+            json={"title": parent_title},
+            timeout=15,
+        )
+        parent_resp.raise_for_status()
+        parent_uid = parent_resp.json()["uid"]
+        created_folder_uids.append(parent_uid)
+
+        child_resp = session.post(
+            f"{BASE_URL}/api/folders",
+            headers=headers,
+            json={"title": child_title, "parentUid": parent_uid},
+            timeout=15,
+        )
+        child_resp.raise_for_status()
+        child_uid = child_resp.json()["uid"]
+        created_folder_uids.append(child_uid)
+
+        grandchild_resp = session.post(
+            f"{BASE_URL}/api/folders",
+            headers=headers,
+            json={"title": grandchild_title, "parentUid": child_uid},
+            timeout=15,
+        )
+        grandchild_resp.raise_for_status()
+        grandchild_uid = grandchild_resp.json()["uid"]
+        created_folder_uids.append(grandchild_uid)
+
+        dash_resp = session.post(
+            f"{BASE_URL}/api/dashboards/db",
+            headers=headers,
+            json={
+                "dashboard": {
+                    "title": dashboard_title,
+                    "panels": [],
+                    "schemaVersion": 30,
+                },
+                "folderUid": grandchild_uid,
+                "overwrite": True,
+            },
+            timeout=15,
+        )
+        dash_resp.raise_for_status()
+        created_dashboard_uid = dash_resp.json()["uid"]
+
+        output_file = tmp_path / "grafana_nested_folders_mcps.json"
+        pipeline = Pipeline.create(
+            {
+                "run_id": "grafana-nested-folders-test",
+                "source": {
+                    "type": "grafana",
+                    "config": _grafana_config(
+                        test_api_key,
+                        dashboard_pattern={"allow": [f"^{dashboard_title}$"]},
+                    ),
+                },
+                "sink": {"type": "file", "config": {"filename": str(output_file)}},
+            }
+        )
+        pipeline.run()
+        pipeline.raise_from_status()
+
+        mcps = json.loads(output_file.read_text())
+        urn_to_name = {
+            mcp["entityUrn"]: mcp["aspect"]["json"]["name"]
+            for mcp in mcps
+            if mcp.get("aspectName") == "containerProperties"
+        }
+        name_to_urn = {name: urn for urn, name in urn_to_name.items()}
+        expected_names = {parent_title, child_title, grandchild_title, dashboard_title}
+        assert expected_names <= set(name_to_urn)
+
+        container_links = {
+            urn_to_name[mcp["entityUrn"]]: urn_to_name[
+                mcp["aspect"]["json"]["container"]
+            ]
+            for mcp in mcps
+            if mcp.get("entityType") == "container"
+            and mcp.get("aspectName") == "container"
+            and urn_to_name.get(mcp["entityUrn"]) in expected_names
+        }
+        assert container_links == {
+            child_title: parent_title,
+            grandchild_title: child_title,
+            dashboard_title: grandchild_title,
+        }
+
+        browse_paths = {
+            urn_to_name[mcp["entityUrn"]]: [
+                entry["urn"] for entry in mcp["aspect"]["json"]["path"]
+            ]
+            for mcp in mcps
+            if mcp.get("entityType") == "container"
+            and mcp.get("aspectName") == "browsePathsV2"
+            and urn_to_name.get(mcp["entityUrn"]) in expected_names
+        }
+        assert browse_paths[parent_title] == []
+        assert browse_paths[child_title] == [name_to_urn[parent_title]]
+        assert browse_paths[grandchild_title] == [
+            name_to_urn[parent_title],
+            name_to_urn[child_title],
+        ]
+        assert browse_paths[dashboard_title] == [
+            name_to_urn[parent_title],
+            name_to_urn[child_title],
+            name_to_urn[grandchild_title],
+        ]
+
+        report = pipeline.source.get_report()
+        assert isinstance(report, GrafanaSourceReport)
+        assert not report.warnings
+        assert not report.failures
+        assert report.dashboards_without_folder_container == 0
+        assert report.dashboards_without_folder_id == 0
+    finally:
+        if created_dashboard_uid is not None:
+            session.delete(
+                f"{BASE_URL}/api/dashboards/uid/{created_dashboard_uid}",
+                headers=headers,
+                timeout=15,
+            )
+        for folder_uid in reversed(created_folder_uids):
+            session.delete(
+                f"{BASE_URL}/api/folders/{folder_uid}",
+                headers=headers,
+                params={"forceDeleteRules": "true"},
+                timeout=15,
+            )

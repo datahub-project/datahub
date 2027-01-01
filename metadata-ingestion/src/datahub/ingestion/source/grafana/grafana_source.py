@@ -1,9 +1,12 @@
 import logging
-from typing import Dict, Iterable, List, Literal
+from typing import Dict, Iterable, List, Optional
 
 import requests
 from typing_extensions import assert_never
 
+from datahub.cli import config_utils
+from datahub.configuration.env_vars import DEFAULT_SINK_REST
+from datahub.configuration.gms_url import fixup_gms_url
 from datahub.emitter.mce_builder import (
     make_chart_urn,
     make_dashboard_urn,
@@ -21,6 +24,7 @@ from datahub.ingestion.api.decorators import (
     support_status,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.common.subtypes import BIContainerSubTypes
 from datahub.ingestion.source.grafana.constants import (
     DASHBOARD_FOLDER_NOT_INGESTED_MESSAGE,
@@ -31,8 +35,26 @@ from datahub.ingestion.source.grafana.constants import (
     DASHBOARD_WITHOUT_FOLDER_ID_TITLE,
     DASHBOARDS_SKIPPED_MESSAGE,
     DASHBOARDS_SKIPPED_TITLE,
+    FOLDER_DUPLICATE_ACROSS_PAGES_MESSAGE,
+    FOLDER_DUPLICATE_ACROSS_PAGES_TITLE,
+    FOLDER_DUPLICATE_ACROSS_PAGES_WARNING_MESSAGE,
+    FOLDER_PARENT_CONTEXT_TEMPLATE,
+    FOLDER_PARENT_CYCLE_MESSAGE,
+    FOLDER_PARENT_CYCLE_TITLE,
+    FOLDER_PARENT_NOT_INGESTED_MESSAGE,
+    FOLDER_PARENT_NOT_INGESTED_TITLE,
+    FOLDER_PARENT_NOT_INGESTED_WITH_ERRORS_MESSAGE,
+    FOLDER_PARENT_UID_MISMATCH_MESSAGE,
+    FOLDER_PARENT_UID_MISMATCH_TITLE,
+    FOLDER_STALE_PARENT_CLEANUP_SKIPPED_MESSAGE,
+    FOLDER_STALE_PARENT_CLEANUP_SKIPPED_TITLE,
+    FOLDER_STALE_PARENT_CLEANUP_UNAVAILABLE_MESSAGE,
+    FOLDER_STALE_PARENT_CLEANUP_UNAVAILABLE_TITLE,
+    FOLDER_STALE_PARENT_CLEAR_ERROR_MESSAGE,
+    FOLDER_STALE_PARENT_CLEAR_ERROR_TITLE,
     FOLDERS_UNPARSEABLE_MESSAGE,
     FOLDERS_UNPARSEABLE_TITLE,
+    GMS_SERVER_FROM_ENV_SENTINEL,
     GRAFANA_BASIC_EXTRACTION,
     GRAFANA_DASHBOARD_EXTRACTION,
     GRAFANA_FOLDER_EXTRACTION,
@@ -40,7 +62,10 @@ from datahub.ingestion.source.grafana.constants import (
     GRAFANA_PANEL_EXTRACTION,
     PANEL_SKIPPED_MESSAGE,
     PANEL_SKIPPED_TITLE,
+    STALE_CONTAINER_BATCH_SIZE,
+    STALE_CONTAINER_DELETE_PATH_TEMPLATE,
     FolderPlacement,
+    RecordedFolderPlacement,
 )
 from datahub.ingestion.source.grafana.entity_mcp_builder import (
     build_chart_mcps,
@@ -48,6 +73,10 @@ from datahub.ingestion.source.grafana.entity_mcp_builder import (
     build_datasource_mcps,
 )
 from datahub.ingestion.source.grafana.field_utils import extract_fields_from_panel
+from datahub.ingestion.source.grafana.folder_hierarchy import (
+    FolderParentOutcome,
+    order_folders,
+)
 from datahub.ingestion.source.grafana.grafana_api import GrafanaAPIClient
 from datahub.ingestion.source.grafana.grafana_config import (
     GrafanaSourceConfig,
@@ -67,12 +96,15 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
 )
 from datahub.metadata.com.linkedin.pegasus2avro.common import ChangeAuditStamps
 from datahub.metadata.schema_classes import (
+    ContainerClass,
     DashboardInfoClass,
     InputFieldClass,
     InputFieldsClass,
     SchemaFieldClass,
     StatusClass,
 )
+from datahub.metadata.urns import ContainerUrn
+from datahub.utilities import config_clean
 
 logger = logging.getLogger(__name__)
 
@@ -109,9 +141,7 @@ class GrafanaSource(StatefulIngestionSourceBase):
         self.env = self.config.env
         self.report = GrafanaSourceReport()
         # Filled by the folder stage, read by the dashboard stage that follows it.
-        self._folder_placements: Dict[
-            str, Literal[FolderPlacement.PLACED, FolderPlacement.FILTERED]
-        ] = {}
+        self._folder_placements: Dict[str, RecordedFolderPlacement] = {}
 
         self.api_client = GrafanaAPIClient(
             base_url=self.config.url,
@@ -120,6 +150,7 @@ class GrafanaSource(StatefulIngestionSourceBase):
             page_size=self.config.page_size,
             report=self.report,
             skip_text_panels=self.config.skip_text_panels,
+            folder_page_size=self.config.folder_page_size,
         )
 
         # Initialize lineage extractor with graph
@@ -255,13 +286,40 @@ class GrafanaSource(StatefulIngestionSourceBase):
                     message=FOLDERS_UNPARSEABLE_MESSAGE,
                     context=f"{listing.unparseable} folder(s)",
                 )
-            for folder in listing.folders:
-                if self.config.folder_pattern.allowed(folder.title):
-                    self.report.report_folder_scanned()
-                    yield from self._process_folder(folder)
-                    self._folder_placements[folder.id] = FolderPlacement.PLACED
+            for duplicate in listing.duplicate_across_pages:
+                context = f"{duplicate.title} (id {duplicate.id})"
+                if self._removes_stale_metadata():
+                    self.report.failure(
+                        title=FOLDER_DUPLICATE_ACROSS_PAGES_TITLE,
+                        message=FOLDER_DUPLICATE_ACROSS_PAGES_MESSAGE,
+                        context=context,
+                    )
                 else:
-                    self._folder_placements[folder.id] = FolderPlacement.FILTERED
+                    self.report.warning(
+                        title=FOLDER_DUPLICATE_ACROSS_PAGES_TITLE,
+                        message=FOLDER_DUPLICATE_ACROSS_PAGES_WARNING_MESSAGE,
+                        context=context,
+                    )
+            has_folder_listing_errors = listing.has_errors
+            hierarchy = order_folders(listing.folders, self.config.folder_pattern)
+            self._folder_placements = hierarchy.placements()
+            root_folder_urns: List[str] = []
+            for item in hierarchy.ordered_folders:
+                self._report_folder_parent_outcome(
+                    item.folder,
+                    item.outcome,
+                    has_folder_listing_errors=has_folder_listing_errors,
+                )
+                self.report.report_folder_scanned()
+                yield from self._process_folder(
+                    item.folder, parent_folder_id=item.parent_folder_id
+                )
+                if item.outcome == FolderParentOutcome.ROOT:
+                    root_folder_urns.append(self._folder_key(item.folder.id).as_urn())
+            self._clear_stale_parent_containers(
+                root_folder_urns,
+                has_folder_listing_errors=has_folder_listing_errors,
+            )
 
         # Process dashboards
         with self.report.new_stage(GRAFANA_DASHBOARD_EXTRACTION):
@@ -272,12 +330,183 @@ class GrafanaSource(StatefulIngestionSourceBase):
                     self.report.report_dashboard_scanned()
                     yield from self._process_dashboard(dashboard)
 
-    def _process_folder(self, folder: Folder) -> Iterable[MetadataWorkUnit]:
+    def _report_folder_parent_outcome(
+        self,
+        folder: Folder,
+        outcome: FolderParentOutcome,
+        *,
+        has_folder_listing_errors: bool,
+    ) -> None:
+        if outcome == FolderParentOutcome.ROOT or outcome == FolderParentOutcome.NESTED:
+            return
+        context = FOLDER_PARENT_CONTEXT_TEMPLATE.format(
+            title=folder.title,
+            id=folder.id,
+            parent_title=folder.folder_title or "none",
+            parent_uid=folder.folder_uid or "none",
+            parent_id=folder.folder_id or "none",
+        )
+        if outcome == FolderParentOutcome.PARENT_MISSING:
+            message = (
+                FOLDER_PARENT_NOT_INGESTED_WITH_ERRORS_MESSAGE
+                if has_folder_listing_errors
+                else FOLDER_PARENT_NOT_INGESTED_MESSAGE
+            )
+            self.report.warning(
+                title=FOLDER_PARENT_NOT_INGESTED_TITLE,
+                message=message,
+                context=context,
+            )
+        elif outcome == FolderParentOutcome.PARENT_UID_MISMATCH:
+            self.report.warning(
+                title=FOLDER_PARENT_UID_MISMATCH_TITLE,
+                message=FOLDER_PARENT_UID_MISMATCH_MESSAGE,
+                context=context,
+            )
+        elif outcome == FolderParentOutcome.CYCLE_BROKEN:
+            self.report.warning(
+                title=FOLDER_PARENT_CYCLE_TITLE,
+                message=FOLDER_PARENT_CYCLE_MESSAGE,
+                context=context,
+            )
+        else:
+            assert_never(outcome)
+
+    def _warn_stale_parent_clear(self, context: str, exc: Exception) -> None:
+        self.report.warning(
+            title=FOLDER_STALE_PARENT_CLEAR_ERROR_TITLE,
+            message=FOLDER_STALE_PARENT_CLEAR_ERROR_MESSAGE,
+            context=context,
+            exc=exc,
+        )
+
+    def _graph_matches_sink(self, graph: DataHubGraph) -> bool:
+        """Return True when ctx.graph targets the same DataHub the pipeline sink writes to.
+
+        Mirrors Pipeline.__init__'s sink/graph selection in pipeline.py:
+        - When datahub_api is unset, pipeline.py derives ctx.graph from sink.to_graph(),
+          which only returns a graph for datahub-rest and datahub-kafka (via its REST
+          fallback pointing at the same DataHub), so graph and sink match automatically.
+        - When datahub_api is set explicitly, allow cleanup only when the recipe also
+          configures an explicit datahub-rest sink pointing at the same resolved server.
+        """
+        pipeline_config = self.ctx.pipeline_config
+        if pipeline_config is None:
+            return False
+        if pipeline_config.datahub_api is None:
+            return True
+
+        sink = pipeline_config.sink
+        if sink is None or sink.type != DEFAULT_SINK_REST:
+            return False
+        sink_config = sink.model_dump().get("config") or {}
+        sink_server = sink_config.get("server")
+        if not isinstance(sink_server, str) or not sink_server:
+            return False
+        if sink_server == GMS_SERVER_FROM_ENV_SENTINEL:
+            env_url = config_utils.get_url_from_env()
+            if not env_url:
+                return False
+            sink_server = env_url
+        return fixup_gms_url(sink_server) == fixup_gms_url(graph._gms_server)
+
+    def _clear_stale_parent_containers(
+        self,
+        root_folder_urns: List[str],
+        *,
+        has_folder_listing_errors: bool,
+    ) -> None:
+        """Delete stale GMS container aspects from top-level (ROOT) folders in this run.
+
+        gen_containers omits the container aspect when parent_container_key is None,
+        so a folder that previously had a parent container in GMS would keep pointing
+        at it. Because MCP ingestion does not support non-key aspect deletes, clear
+        them through GMS's OpenAPI v3 deleteAspect endpoint when stateful stale removal
+        is enabled, the folder listing was complete, and ctx.graph matches the sink.
+        Note: this runs during the folder extraction stage, before the run's final
+        outcome is known and outside pipeline transformers.
+        """
+        if (
+            not root_folder_urns
+            or not self._removes_stale_metadata()
+            or self.ctx.dry_run_mode
+            or self.ctx.preview_mode
+        ):
+            return
+
+        if has_folder_listing_errors:
+            self.report.warning(
+                title=FOLDER_STALE_PARENT_CLEANUP_SKIPPED_TITLE,
+                message=FOLDER_STALE_PARENT_CLEANUP_SKIPPED_MESSAGE,
+                context=f"{len(root_folder_urns)} root folder(s)",
+            )
+            return
+
+        graph = self.ctx.graph
+        if graph is None or not self._graph_matches_sink(graph):
+            self.report.info(
+                title=FOLDER_STALE_PARENT_CLEANUP_UNAVAILABLE_TITLE,
+                message=FOLDER_STALE_PARENT_CLEANUP_UNAVAILABLE_MESSAGE,
+                context=f"{len(root_folder_urns)} root folder(s)",
+            )
+            return
+
+        gms_server = config_clean.remove_trailing_slashes(
+            fixup_gms_url(graph._gms_server)
+        )
+        container_aspect = ContainerClass.ASPECT_NAME
+        container_entity_type = ContainerUrn.ENTITY_TYPE
+        for start in range(0, len(root_folder_urns), STALE_CONTAINER_BATCH_SIZE):
+            chunk = root_folder_urns[start : start + STALE_CONTAINER_BATCH_SIZE]
+            try:
+                existing = graph.get_entities(
+                    entity_name=container_entity_type,
+                    urns=chunk,
+                    aspects=[container_aspect],
+                )
+            except Exception as e:
+                # Best-effort optional cleanup: get_entities delegates to
+                # _deserialize_entities (graph/openapi.py), which can re-raise
+                # AvroTypeException, AttributeError, or other deserialization errors
+                # that must not fail the run before dashboards are read.
+                self._warn_stale_parent_clear(
+                    f"batch check for {len(chunk)} root folder(s)", e
+                )
+                continue
+
+            for urn in chunk:
+                if container_aspect not in existing.get(urn, {}):
+                    continue
+                path = STALE_CONTAINER_DELETE_PATH_TEMPLATE.format(
+                    entity_type=container_entity_type,
+                    urn=urn,
+                    aspect=container_aspect,
+                )
+                try:
+                    response = graph.session.delete(
+                        f"{gms_server}{path}",
+                        headers={"Accept": "application/json"},
+                    )
+                    response.raise_for_status()
+                except requests.exceptions.RequestException as e:
+                    self._warn_stale_parent_clear(urn, e)
+                else:
+                    self.report.report_stale_parent_container_cleared()
+                    logger.info("Cleared stale parent container aspect for %s", urn)
+
+    def _process_folder(
+        self, folder: Folder, parent_folder_id: Optional[str] = None
+    ) -> Iterable[MetadataWorkUnit]:
         """Process Grafana folder metadata"""
         yield from gen_containers(
             container_key=self._folder_key(folder.id),
             name=folder.title,
             sub_types=[BIContainerSubTypes.LOOKER_FOLDER],
+            parent_container_key=(
+                self._folder_key(parent_folder_id)
+                if parent_folder_id is not None
+                else None
+            ),
             description=folder.description,
         )
 

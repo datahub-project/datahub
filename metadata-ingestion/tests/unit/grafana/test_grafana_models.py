@@ -1,10 +1,12 @@
 from typing import Any, Dict
 
 import pytest
+from pydantic import ValidationError
 
 from datahub.ingestion.source.grafana.models import (
     Dashboard,
     Folder,
+    FolderListing,
     Panel,
 )
 
@@ -214,6 +216,83 @@ def test_folder():
     assert folder.id == "1"
     assert folder.title == "Test Folder"
     assert folder.description == "Test Description"
+    assert folder.folder_id is None
+    assert folder.folder_uid is None
+    assert folder.folder_title is None
+
+
+@pytest.mark.parametrize(
+    "folder_data, expected_folder_uid, expected_folder_id, expected_folder_title",
+    [
+        pytest.param(
+            {
+                "id": "2",
+                "uid": "child-uid",
+                "title": "Child",
+                "folderUid": "p-uid",
+                "folderTitle": "Parent Folder",
+            },
+            "p-uid",
+            None,
+            "Parent Folder",
+            id="grafana-11-folder-uid-and-title",
+        ),
+        pytest.param(
+            {
+                "id": 2,
+                "uid": "child-uid",
+                "title": "Child",
+                "folderUid": "p-uid",
+                "folderId": 1,
+                "folderTitle": "Parent Folder",
+            },
+            "p-uid",
+            "1",
+            "Parent Folder",
+            id="grafana-12-plus-int-folder-id",
+        ),
+        pytest.param(
+            {
+                "id": "2",
+                "title": "Child",
+                "folder_uid": "p-uid",
+                "folder_id": "1",
+                "folder_title": "Parent Folder",
+            },
+            "p-uid",
+            "1",
+            "Parent Folder",
+            id="snake-case",
+        ),
+        pytest.param(
+            {"id": "2", "title": "Root", "folderId": 0},
+            None,
+            "0",
+            None,
+            id="zero-folder-id-coerced-to-str",
+        ),
+        pytest.param(
+            {
+                "id": "2",
+                "title": "Root",
+                "folderId": None,
+                "folderUid": None,
+                "folderTitle": None,
+            },
+            None,
+            None,
+            None,
+            id="explicit-none-parent-fields",
+        ),
+    ],
+)
+def test_folder_parent_fields(
+    folder_data, expected_folder_uid, expected_folder_id, expected_folder_title
+):
+    folder = Folder.model_validate(folder_data)
+    assert folder.folder_uid == expected_folder_uid
+    assert folder.folder_id == expected_folder_id
+    assert folder.folder_title == expected_folder_title
 
 
 # Tests for validation fixes - handling missing fields gracefully
@@ -292,6 +371,24 @@ def test_dashboard_missing_created_by():
 def test_folder_without_title_is_named_after_uid_or_id(folder_data, expected_title):
     # Only a folder with no id is skipped; one without a title is still ingested.
     assert Folder.model_validate(folder_data).title == expected_title
+
+
+def test_folder_is_frozen():
+    folder = Folder.model_validate(
+        {"id": 1, "uid": "f1", "title": "Frozen", "folderId": 0}
+    )
+    assert folder.id == "1"
+    assert folder.folder_id == "0"
+    with pytest.raises(ValidationError):
+        folder.id = "2"  # type: ignore[misc]
+
+
+def test_folder_listing_has_errors():
+    dup = Folder.model_validate({"id": "1", "title": "Dup"})
+    assert FolderListing().has_errors is False
+    assert FolderListing(unparseable=1).has_errors is True
+    assert FolderListing(had_errors=True).has_errors is True
+    assert FolderListing(duplicate_across_pages=[dup]).has_errors is True
 
 
 @pytest.mark.parametrize(

@@ -15,7 +15,7 @@ For optimal SQL lineage extraction:
 
 The connector extracts metadata from Grafana APIs with support for:
 
-- Folder and dashboard container hierarchy
+- Folder and dashboard container hierarchy, including nested subfolders (Grafana 11+) ingested as nested `Folder` containers
 - Panel and visualization entities (chart modeling)
 - Data source references for dataset linking
 - Dashboard ownership and tags
@@ -31,11 +31,12 @@ For full metadata extraction including lineage, containers, and detailed panel i
 
 1. A running Grafana instance
 2. A service account token with **Admin permissions** to:
-   - Read dashboards and folders
+   - Read dashboards and folders (including parent folders of nested subfolders; if the service account can see a subfolder such as under "Shared with me" but lacks at least View permission on its parent folder, the subfolder is emitted at the root level with a warning)
    - Access data source configurations
    - View user information
    - Access detailed dashboard metadata
    - Read panel configurations and transformations
+3. When using stateful stale-metadata removal (`stateful_ingestion.remove_stale_metadata: true`), automatically clearing a stale parent link after a previously nested folder moves to the top level requires a DataHub graph connection matching the configured sink (`datahub-rest`, or default `datahub-kafka` with REST fallback) and a DataHub token permitted to delete aspects. Without those, the folder's `browsePathsV2` still updates to root, while the prior `container` aspect remains until cleared and the run reports an info or warning entry.
 
 #### Basic Mode (Limited Permissions)
 
