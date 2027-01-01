@@ -3253,8 +3253,8 @@ def test_files_that_cannot_be_downloaded_survive_stale_removal(tmp_path: Path) -
                 GitHubApiClient, "get_latest_commit_sha", return_value="abc123"
             ),
             patch.object(GitHubApiClient, "fetch_file_content", return_value=content),
-            # Without an API error the file counts as unreadable, not as a failed
-            # download, and is not kept.
+            # Makes this a failed download. With no API error, no content means a
+            # file that is too large or isn't text, which is not kept.
             patch.object(
                 GitHubApiClient, "last_api_error", None if content else "HTTP 502"
             ),
