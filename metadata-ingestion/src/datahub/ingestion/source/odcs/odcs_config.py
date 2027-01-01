@@ -458,6 +458,7 @@ class ODCSSourceConfig(
     )
     max_input_file_bytes: int = Field(
         default=5 * 1024 * 1024,
+        gt=0,
         description="Maximum size of an ODCS YAML file to load. Files exceeding this are skipped "
         "with a warning. Defaults to 5 MB. This guards the YAML parser from unbounded inputs.",
     )

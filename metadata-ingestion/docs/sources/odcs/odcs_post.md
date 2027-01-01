@@ -140,12 +140,12 @@ The rest of this mapping:
   doesn't pause cleanup.
 - Another tool's YAML file in a scanned directory or glob doesn't pause cleanup. What counts as a
   data contract is a file with `kind: DataContract` or an ODCS `apiVersion` such as `v3.1.0` at its
-  top level, or a file with neither key that has a `schema` list. A file also counts when nothing
-  shows what it was: an empty one, a Git LFS pointer, or one that git-crypt has locked. A file
-  named in `path` always counts.
-- A URL that returns 404 or 410, or an S3 or GCS object that doesn't exist, is treated like a path
-  that doesn't exist, which pauses cleanup
-  only with `bind_to_physical_dataset`. With that option, cleanup also pauses for anything else
+  top level. A file without a top-level `kind` also counts if it has a `schema` list, or
+  `kind: DataContract` further in, as a contract with broken indentation does. So does a file that
+  doesn't show what it was: an empty one, a Git LFS pointer, or one that git-crypt has locked. A
+  file named in `path` always counts.
+- A URL that returns 404 or 410, or an S3 or GCS object or bucket that doesn't exist, is treated
+  like a path that doesn't exist, which pauses cleanup only with `bind_to_physical_dataset`. With that option, cleanup also pauses for anything else
   the run couldn't read (see above).
 
 #### Data contracts

@@ -23,7 +23,7 @@ the one you are on and the one you are moving to, not just the target.
 
 **Now:** nothing is soft-deleted in that run, and a warning names the file. This also holds back the cleanup of contracts you did remove, until the broken file is fixed.
 
-**What to do:** if stale entities stay, look for the warning "Stale removal paused", then fix the file it names, remove it, or leave it out of `path`. Other tools' YAML files in the same directory don't pause cleanup, unless they are empty or have a top-level `schema` list and neither `kind` nor `apiVersion`.
+**What to do:** if stale entities stay, look for the warning "Stale removal paused", then fix the file it names, remove it, or leave it out of `path`. Other tools' YAML files in the same directory don't pause cleanup, unless they are empty, a Git LFS pointer or locked by git-crypt, or have a top-level `schema` list and no `kind`.
 
 ### Docker images: the JVM serial filter rejects relocated library copies ([#22699](https://github.com/datahub-project/datahub/pull/22699))
 

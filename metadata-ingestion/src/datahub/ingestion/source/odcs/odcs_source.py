@@ -536,6 +536,8 @@ _ODCS_KIND = re.compile(
 _SCHEMA_LIST = re.compile(
     rb"""^["']?schema["']?[ \t]*:(?:\s|#[^\n]*\n)*(?:\[|-\s)""", re.MULTILINE
 )
+# The indentation of the first line that isn't blank, a comment or `---`.
+_FIRST_INDENT = re.compile(rb"(?:[ \t]*(?:#[^\n]*)?\n|---[^\n]*\n)*( +)[^\s#]")
 # A Git LFS pointer, and a file git-crypt has locked.
 _STAND_INS = (b"version https://git-lfs.", b"\0GITCRYPT\0")
 
@@ -546,22 +548,28 @@ def _may_be_contract(content: bytes) -> bool:
     Directories are scanned for every .yaml, so another tool's file must not
     count as an unreadable contract: it would stop cleanup in every run. Decided
     on the text, since a broken contract may not parse."""
+    if content.startswith(_STAND_INS):
+        return True
     if content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         content = content.decode("utf-16", "ignore").encode()
     elif content[:1] != b"\0" and content[1:2] == b"\0":
         content = content.decode("utf-16-le", "ignore").encode()
+    elif content[:1] == b"\0" and content[1:2] != b"\0":
+        content = content.decode("utf-16-be", "ignore").encode()
     text = content.removeprefix(codecs.BOM_UTF8)
     text = text.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
     if not text.strip() or text.startswith(_STAND_INS):
         # Emptied, or something in its place: nothing says what it was.
         return True
+    indent = _FIRST_INDENT.match(text)
+    if indent:
+        text = re.sub(rb"^" + indent[1], b"", text, flags=re.MULTILINE)
+    if any(_ODCS_VERSION.match(v) for v in _TOP_LEVEL_API_VERSION.findall(text)):
+        return True
     kinds = _TOP_LEVEL_KIND.findall(text)
-    versions = _TOP_LEVEL_API_VERSION.findall(text)
-    if kinds or versions:
+    if kinds:
         # It says what it is, so a contract it embeds doesn't count.
-        return any(kind.lower() == b"datacontract" for kind in kinds) or any(
-            _ODCS_VERSION.match(version) for version in versions
-        )
+        return any(kind.lower() == b"datacontract" for kind in kinds)
     return bool(_ODCS_KIND.search(text) or _SCHEMA_LIST.search(text))
 
 
