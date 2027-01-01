@@ -132,6 +132,9 @@ public final class ReferenceFieldScanner {
     private final Set<RecordDataSchema> onPath = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<String, ReferenceField> found = new LinkedHashMap<>();
 
+    /** Set on the walk {@link #recursionKind} runs, which only reads the kinds below a cut. */
+    private boolean belowCut;
+
     private Walk(
         @Nonnull final EntityRegistry entityRegistry,
         @Nonnull final AspectSpec aspectSpec,
@@ -149,7 +152,7 @@ public final class ReferenceFieldScanner {
       // than left out.
       if (!onPath.add(record)) {
         path.add(RECURSION);
-        add(ReferenceKind.URN, Set.of(ReferenceField.ANY_TYPE), shape);
+        add(recursionKind(record), Set.of(ReferenceField.ANY_TYPE), shape);
         path.remove(path.size() - 1);
         return;
       }
@@ -171,6 +174,26 @@ public final class ReferenceFieldScanner {
         path.remove(path.size() - 1);
       }
       onPath.remove(record);
+    }
+
+    /**
+     * The kind of the row left where the walk stops at a record that contains itself. It is {@link
+     * ReferenceKind#TYPE_NAME} when a field of that record holds type names, so a bare type name at
+     * any depth below the cut is still read as a type, and {@link ReferenceKind#URN} otherwise.
+     * Urns are matched by their prefix whatever the kind, so either keeps them.
+     */
+    @Nonnull
+    private ReferenceKind recursionKind(@Nonnull final RecordDataSchema record) {
+      if (belowCut) {
+        return ReferenceKind.URN;
+      }
+      final Walk fields = new Walk(entityRegistry, aspectSpec, isKey, allStrings);
+      fields.belowCut = true;
+      fields.record(record, FieldShape.OPTIONAL);
+      return fields.found.values().stream()
+              .anyMatch(field -> field.kind() == ReferenceKind.TYPE_NAME)
+          ? ReferenceKind.TYPE_NAME
+          : ReferenceKind.URN;
     }
 
     private void value(
