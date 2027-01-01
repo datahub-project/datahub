@@ -6,6 +6,7 @@ import { AdvancedSearchFilterOverallUnionTypeSelect } from '@app/searchV2/Advanc
 import AddFilterDropdown from '@app/searchV2/filters/AddFilterDropdown';
 // eslint-disable-next-line import/no-cycle
 import SelectedFilter from '@app/searchV2/filters/SelectedFilter';
+import { isComparisonOperator } from '@app/searchV2/filters/operator/operator';
 import { FilterField, FilterPredicate } from '@app/searchV2/filters/types';
 import { useHydrateFilters } from '@app/searchV2/filters/useHydrateFilters';
 import { UnionType } from '@app/searchV2/utils/constants';
@@ -77,9 +78,13 @@ export default function SearchFiltersBuilder({
     const onChangeFilterOperator = (index, newOperator) => {
         const newFilters = filters.map((filter, i) => {
             if (i === index) {
+                // A comparison needs a value; the operator menu doesn't offer one without, this guards it.
+                if (isComparisonOperator(newOperator) && !filter.values.length) return filter;
                 return {
                     ...filter,
                     operator: newOperator,
+                    // A comparison (>, >=, <, <=) applies to a single value.
+                    values: isComparisonOperator(newOperator) ? filter.values.slice(0, 1) : filter.values,
                 };
             }
             return filter;

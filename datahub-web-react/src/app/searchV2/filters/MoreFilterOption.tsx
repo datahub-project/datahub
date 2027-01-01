@@ -60,6 +60,7 @@ export default function MoreFilterOption({ filter, filterPredicates, activeFilte
             defaultOptions={finalAggregations}
             onChangeValues={(newValues) => onChangeFilterValues(currentFilterPredicate, newValues)}
             manuallyUpdateFilters={manuallyUpdateFilters}
+            activeFilters={activeFilters}
             menuStyle={menuStyle}
             isRenderedInSubMenu
         >

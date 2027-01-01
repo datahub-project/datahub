@@ -6,7 +6,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { FieldType, FilterField, FilterValue } from '@app/searchV2/filters/types';
 import { FilterMenuProvider, useFilterMenuCommits } from '@app/searchV2/filters/value/FilterMenuContext';
 import ValueMenu from '@app/searchV2/filters/value/ValueMenu';
+import { NUMBER_TYPE_URN } from '@app/sharedV2/constants';
 import themeV2 from '@conf/theme/themeV2';
+
+import { EntityType, FacetFilterInput, StructuredPropertyEntity } from '@types';
 
 const { renderState } = vi.hoisted(() => ({ renderState: { isRendered: true } }));
 
@@ -14,7 +17,45 @@ vi.mock('@app/searchV2/filters/value/useIsRendered', () => ({
     useIsRendered: () => renderState.isRendered,
 }));
 
+vi.mock('@app/searchV2/useGetSearchQueryInputs', () => ({ default: () => ({ filters: [] }) }));
+// The real list searches aggregations over GraphQL; the stub stages one more value when clicked.
+vi.mock('@app/searchV2/filters/value/EnumValueMenu', () => ({
+    default: ({ values, onChangeValues }: { values: FilterValue[]; onChangeValues: (v: FilterValue[]) => void }) => (
+        <button type="button" onClick={() => onChangeValues([...values, { value: '90', entity: null }])}>
+            pick 90
+        </button>
+    ),
+}));
+
 const field: FilterField = { field: 'description', displayName: 'Description', type: FieldType.TEXT };
+
+const numberField: FilterField = {
+    field: 'structuredProperties.retentionDays',
+    displayName: 'Retention Days',
+    type: FieldType.ENUM,
+    entity: {
+        urn: 'urn:li:structuredProperty:retentionDays',
+        type: EntityType.StructuredProperty,
+        definition: { valueType: { urn: NUMBER_TYPE_URN } },
+    } as unknown as StructuredPropertyEntity,
+};
+
+function renderNumberMenu(
+    onChangeValues: (v: FilterValue[]) => void,
+    manuallyUpdateFilters?: (f: FacetFilterInput[]) => void,
+) {
+    return (
+        <ThemeProvider theme={themeV2}>
+            <ValueMenu
+                field={numberField}
+                values={[{ value: '30', entity: null }]}
+                defaultOptions={[]}
+                onChangeValues={onChangeValues}
+                manuallyUpdateFilters={manuallyUpdateFilters}
+            />
+        </ThemeProvider>
+    );
+}
 
 function renderPopoverMenu(values: FilterValue[], onChangeValues: (v: FilterValue[]) => void) {
     return (
@@ -73,6 +114,28 @@ describe('ValueMenu', () => {
             rerender(renderPopoverMenu([{ value: 'orders', entity: null }], onChangeValues));
 
             expect(onChangeValues).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('on a number structured property', () => {
+        it('shows the range menu when the caller can replace the filters', () => {
+            render(renderNumberMenu(vi.fn(), vi.fn()));
+            expect(screen.getByTestId('number-range-min')).toBeTruthy();
+        });
+
+        it('keeps the value list without that callback, and applies picked values when the menu hides', () => {
+            const onChangeValues = vi.fn();
+            const { rerender } = render(renderNumberMenu(onChangeValues));
+            expect(screen.queryByTestId('number-range-min')).toBeNull();
+
+            fireEvent.click(screen.getByRole('button', { name: 'pick 90' }));
+            renderState.isRendered = false;
+            rerender(renderNumberMenu(onChangeValues));
+
+            expect(onChangeValues).toHaveBeenCalledWith([
+                { value: '30', entity: null },
+                { value: '90', entity: null },
+            ]);
         });
     });
 

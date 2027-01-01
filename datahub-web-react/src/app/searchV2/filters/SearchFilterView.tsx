@@ -24,6 +24,7 @@ interface Props {
     labelStyle?: CSSProperties;
     filterOptions: AggregationMetadata[];
     manuallyUpdateFilters: (newValues: FacetFilterInput[]) => void;
+    activeFilters?: FacetFilterInput[];
 }
 
 export default function SearchFilterView({
@@ -34,6 +35,7 @@ export default function SearchFilterView({
     labelStyle,
     filterOptions,
     manuallyUpdateFilters,
+    activeFilters,
 }: Props) {
     const [isMenuOpen, setIsMenuOpen] = useState(false);
 
@@ -46,6 +48,7 @@ export default function SearchFilterView({
             defaultOptions={filterOptions}
             onChangeValues={onChangeValues}
             manuallyUpdateFilters={manuallyUpdateFilters}
+            activeFilters={activeFilters}
             isOpen={isMenuOpen}
             setIsOpen={setIsMenuOpen}
         >

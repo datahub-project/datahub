@@ -3,13 +3,14 @@ import isEqual from 'lodash/isEqual';
 import React, { useEffect, useRef, useState } from 'react';
 
 import { FieldType, FilterField, FilterValue, FilterValueOption } from '@app/searchV2/filters/types';
-import { getIsDateRangeFilter } from '@app/searchV2/filters/utils';
+import { getIsDateRangeFilter, getIsNumberFilter } from '@app/searchV2/filters/utils';
 import BooleanValueMenu from '@app/searchV2/filters/value/BooleanValueMenu';
 import DateRangeMenu from '@app/searchV2/filters/value/DateRangeMenu';
 import EntityTypeMenu from '@app/searchV2/filters/value/EntityTypeMenu';
 import EntityValueMenu from '@app/searchV2/filters/value/EntityValueMenu';
 import EnumValueMenu from '@app/searchV2/filters/value/EnumValueMenu';
 import { useFilterMenu } from '@app/searchV2/filters/value/FilterMenuContext';
+import NumberRangeMenu from '@app/searchV2/filters/value/NumberRangeMenu';
 import TextValueMenu from '@app/searchV2/filters/value/TextValueMenu';
 import TimeBucketMenu from '@app/searchV2/filters/value/TimeBucketMenu';
 import { useIsRendered } from '@app/searchV2/filters/value/useIsRendered';
@@ -24,6 +25,7 @@ interface Props {
     includeCount?: boolean;
     className?: string;
     manuallyUpdateFilters?: (newValues: FacetFilterInput[]) => void;
+    activeFilters?: FacetFilterInput[];
     aggregationsEntityTypes?: Array<EntityType>;
     isRenderedInSubMenu?: boolean;
     showDefaultOptions?: boolean;
@@ -37,6 +39,7 @@ export default function ValueMenu({
     includeCount,
     className,
     manuallyUpdateFilters,
+    activeFilters,
     aggregationsEntityTypes,
     isRenderedInSubMenu = false,
     showDefaultOptions,
@@ -47,6 +50,9 @@ export default function ValueMenu({
     // behind, so this lives in a ref: the second call must see that there is nothing left to apply.
     const hasUncommittedChangesRef = useRef(false);
     const isDateRangeFilter = getIsDateRangeFilter(field);
+    // Number filters get the range menu only where the caller can replace the property's filters; the
+    // active filter pill passes no such callback and keeps the value list, which applies on close.
+    const showsNumberRangeMenu = getIsNumberFilter(field) && !!manuallyUpdateFilters;
     // Set when rendered in a submenu of Add filter or More, which commit staged values on close.
     const filterMenu = useFilterMenu();
 
@@ -95,7 +101,7 @@ export default function ValueMenu({
         const wasRendered = wasRenderedRef.current;
         wasRenderedRef.current = isRendered;
 
-        if (wasRendered && !isRendered && !isDateRangeFilter && !filterMenu) {
+        if (wasRendered && !isRendered && !isDateRangeFilter && !showsNumberRangeMenu && !filterMenu) {
             applyStagedValues();
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps -- only the open-to-closed transition should apply
@@ -105,6 +111,16 @@ export default function ValueMenu({
         return (
             <DateRangeMenu
                 field={field}
+                manuallyUpdateFilters={(newValues) => applyNow(() => manuallyUpdateFilters(newValues))}
+            />
+        );
+    }
+
+    if (showsNumberRangeMenu && manuallyUpdateFilters) {
+        return (
+            <NumberRangeMenu
+                field={field}
+                activeFilters={activeFilters}
                 manuallyUpdateFilters={(newValues) => applyNow(() => manuallyUpdateFilters(newValues))}
             />
         );

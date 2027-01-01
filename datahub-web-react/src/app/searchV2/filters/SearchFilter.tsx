@@ -47,6 +47,7 @@ export default function SearchFilter({
             onChangeValues={updateFilters}
             labelStyle={labelStyle}
             manuallyUpdateFilters={manuallyUpdateFilters}
+            activeFilters={activeFilters}
         />
     );
 }

@@ -6,9 +6,14 @@ import { useTranslation } from 'react-i18next';
 import styled from 'styled-components/macro';
 
 import OperatorSelector from '@app/searchV2/filters/OperatorSelector';
-import { operatorRequiresValues } from '@app/searchV2/filters/operator/operator';
+import {
+    isComparisonOperator,
+    isNumberPredicate,
+    operatorRequiresValues,
+} from '@app/searchV2/filters/operator/operator';
 import { FilterOperatorType, FilterPredicate, FilterValue } from '@app/searchV2/filters/types';
 import { getIsDateRangeFilter, useFilterDisplayName } from '@app/searchV2/filters/utils';
+import NumberValueInput from '@app/searchV2/filters/value/NumberValueInput';
 import ValueName from '@app/searchV2/filters/value/ValueName';
 import ValueSelector from '@app/searchV2/filters/value/ValueSelector';
 import { useLoadAggregationOptions } from '@app/searchV2/filters/value/utils';
@@ -93,6 +98,8 @@ export default function SelectedFilter({
     const isDateRangeFilter = getIsDateRangeFilter(predicate.field);
 
     const useDatePicker = field.useDatePicker || isDateRangeFilter;
+    // A comparison (>, >=, <, <=) on a numeric property takes one typed number instead of picking values.
+    const useNumberInput = !useDatePicker && isComparisonOperator(operator) && isNumberPredicate(predicate);
 
     const { options: aggregatedOptions } = useLoadAggregationOptions({
         field,
@@ -122,7 +129,14 @@ export default function SelectedFilter({
                     }}
                 />
             )}
-            {showValueSelector && !useDatePicker && (
+            {showValueSelector && useNumberInput && (
+                <NumberValueInput
+                    value={values[0]?.value}
+                    onCommit={(newValue) => onChangeValues([{ value: newValue, entity: null }])}
+                    testId={`active-filter-number-${field.field}`}
+                />
+            )}
+            {showValueSelector && !useDatePicker && !useNumberInput && (
                 <ValueSelector
                     field={field}
                     values={values}
