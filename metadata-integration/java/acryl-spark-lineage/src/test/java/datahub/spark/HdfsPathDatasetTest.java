@@ -77,6 +77,65 @@ public class HdfsPathDatasetTest {
         dataset.urn().toString());
   }
 
+  private static DatahubOpenlineageConfig openLineageConfFrom(HashMap<String, Object> settings) {
+    Config rawDatahubConfig = ConfigFactory.parseMap(settings);
+    SparkLineageConf.SparkLineageConfBuilder sparkLineageConfBuilder = SparkLineageConf.builder();
+    sparkLineageConfBuilder.openLineageConf(
+        SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
+            rawDatahubConfig, new SparkAppContext()));
+    return sparkLineageConfBuilder.build().getOpenLineageConf();
+  }
+
+  // Regression test for https://github.com/datahub-project/datahub/issues/11942: the documented
+  // spark.datahub.metadata.remove_partition_pattern setting was parsed but never applied.
+  @Test
+  public void testUrisWithRemovePartitionPattern()
+      throws InstantiationException, IllegalArgumentException, URISyntaxException {
+    DatahubOpenlineageConfig datahubConfig =
+        openLineageConfFrom(
+            new HashMap<String, Object>() {
+              {
+                put(SparkConfigParser.DATASET_ENV_KEY, "PROD");
+                put(SparkConfigParser.REMOVE_PARTITION_PATTERN, "/partition=\\d+");
+              }
+            });
+
+    SparkDataset dataset =
+        HdfsPathDataset.create(
+            new URI("s3://my-bucket/database/table/partition=123"), datahubConfig);
+    assertEquals(
+        "urn:li:dataset:(urn:li:dataPlatform:s3,my-bucket/database/table,PROD)",
+        dataset.urn().toString());
+
+    // Paths that do not end with the pattern are left unchanged.
+    dataset = HdfsPathDataset.create(new URI("s3://my-bucket/database/table"), datahubConfig);
+    assertEquals(
+        "urn:li:dataset:(urn:li:dataPlatform:s3,my-bucket/database/table,PROD)",
+        dataset.urn().toString());
+  }
+
+  @Test
+  public void testFilePartitionRegexpTakesPrecedenceOverRemovePartitionPattern()
+      throws InstantiationException, IllegalArgumentException, URISyntaxException {
+    DatahubOpenlineageConfig datahubConfig =
+        openLineageConfFrom(
+            new HashMap<String, Object>() {
+              {
+                put(SparkConfigParser.DATASET_ENV_KEY, "PROD");
+                put(SparkConfigParser.FILE_PARTITION_REGEXP_PATTERN, "/dt=[^/]*");
+                put(SparkConfigParser.REMOVE_PARTITION_PATTERN, "/partition=\\d+");
+              }
+            });
+
+    assertEquals("/dt=[^/]*", datahubConfig.getFilePartitionRegexpPattern());
+    SparkDataset dataset =
+        HdfsPathDataset.create(
+            new URI("s3://my-bucket/database/table/dt=2024-01-01"), datahubConfig);
+    assertEquals(
+        "urn:li:dataset:(urn:li:dataPlatform:s3,my-bucket/database/table,PROD)",
+        dataset.urn().toString());
+  }
+
   @Test
   public void testUrisWithPartitionRegexp()
       throws InstantiationException, IllegalArgumentException, URISyntaxException {
