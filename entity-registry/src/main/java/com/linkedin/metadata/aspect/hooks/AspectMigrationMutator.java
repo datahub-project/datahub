@@ -64,6 +64,15 @@ public abstract class AspectMigrationMutator {
   protected abstract RecordTemplate transform(
       @Nonnull RecordTemplate sourceAspect, @Nonnull RetrieverContext context);
 
+  /**
+   * Whether the migration job rewrites stored rows of this aspect with an empty patch, applied to
+   * the row as stored, instead of writing back the value as read. Override to return true when read
+   * hooks hide stored data, or validators re-check stored values that a full write would send back.
+   */
+  public boolean migratesWithEmptyPatch() {
+    return false;
+  }
+
   // ── Read path ──────────────────────────────────────────────────────────────
 
   protected Stream<Pair<ReadItem, Boolean>> readMutation(
