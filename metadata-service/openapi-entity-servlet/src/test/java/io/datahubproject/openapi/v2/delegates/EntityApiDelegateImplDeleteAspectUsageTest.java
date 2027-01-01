@@ -177,7 +177,7 @@ public class EntityApiDelegateImplDeleteAspectUsageTest {
   }
 
   @Test
-  public void deleteAspectOfRetiredUrnDeletesNothing() {
+  public void deleteOfARetiredNameIsRejectedBeforeAuthorizationAndDeletesNothing() {
     EntityRegistry registry = spy(TestOperationContexts.defaultEntityRegistry());
     doReturn(RetiredNamesForTests.TOMBSTONE).when(registry).getRetiredNames();
     OperationContext systemOperationContext =
@@ -207,9 +207,11 @@ public class EntityApiDelegateImplDeleteAspectUsageTest {
             Mockito.mockStatic(AuthenticationContext.class);
         MockedStatic<AuthUtil> authUtil = Mockito.mockStatic(AuthUtil.class)) {
       authContext.when(AuthenticationContext::getAuthentication).thenReturn(authentication);
+      // A caller who may not delete still gets the 400 naming the cleanup, as from the other
+      // delete APIs.
       authUtil
           .when(() -> AuthUtil.isAPIAuthorizedEntityUrns(any(), any(), anyCollection()))
-          .thenReturn(true);
+          .thenReturn(false);
 
       for (String urn :
           List.of(
@@ -217,6 +219,12 @@ public class EntityApiDelegateImplDeleteAspectUsageTest {
               "urn:li:schemaField:(" + RetiredNamesForTests.RETIRED_ENTITY_URN + ",col)")) {
         expectThrows(ValidationException.class, () -> delegate.deleteAspect(urn, "status"));
       }
+      // An aspect retired from a type the registry still holds.
+      expectThrows(
+          ValidationException.class,
+          () ->
+              delegate.deleteAspect(
+                  RetiredNamesForTests.DATASET_URN, RetiredNamesForTests.RETIRED_ASPECT));
     }
 
     verifyNoInteractions(entityService);

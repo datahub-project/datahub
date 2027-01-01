@@ -52,7 +52,6 @@ import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -518,10 +517,20 @@ public class CassandraAspectDao implements AspectDao, AspectMigrationsDao {
     if (handling().toleratesUnknown(opContext.getEntityRegistry(), entityType, null)) {
       return deleteUrnKeeping(urn, keyAspectName, keptAspectNames);
     }
+    // Rows of an aspect retired from the type stay until the system-update cleanup removes them,
+    // and the registry no longer lists it. Its tombstone matches without regard to case, so its
+    // spelling may not be the stored one: delete by urn too.
+    if (hasAspectsRetiredFrom(opContext, entityType)) {
+      return deleteUrnKeeping(urn, keyAspectName, keptAspectNames);
+    }
+
+    // Get all aspect names for this entity type
+    Set<String> allAspectNames =
+        opContext.getEntityRegistryContext().getEntityAspectNames(entityType);
 
     // Create list of non-key aspect names
     List<String> nonKeyAspectNames =
-        storedAspectNames(opContext, entityType).stream()
+        allAspectNames.stream()
             .filter(aspectName -> !aspectName.equals(keyAspectName))
             .filter(aspectName -> !keptAspectNames.contains(aspectName))
             .collect(Collectors.toList());
@@ -568,28 +577,19 @@ public class CassandraAspectDao implements AspectDao, AspectMigrationsDao {
     return -1;
   }
 
+  /** Whether the registry retired an aspect from the entity type. */
+  private static boolean hasAspectsRetiredFrom(
+      @Nonnull final OperationContext opContext, @Nonnull final String entityType) {
+    final String typeKey = RetiredNames.key(entityType);
+    return opContext.getEntityRegistry().getRetiredNames().getAspects().stream()
+        .anyMatch(retired -> RetiredNames.key(retired.getEntity()).equals(typeKey));
+  }
+
   /**
    * Deletes every row of {@code urn} except those of {@code keptAspectNames}, whatever their aspect
    * names. With none kept, the urn's partition is deleted at once; otherwise the ranges of aspect
    * names around the kept ones and the key aspect, then the key aspect last, as by name.
    */
-  /**
-   * The aspect names an entity of the type may have rows for: the registry's, and those it retired
-   * from the type. A retired aspect's rows stay until the entity is deleted or the system-update
-   * cleanup removes them, so deleting only the registry's names would leave them behind.
-   */
-  @Nonnull
-  private static Set<String> storedAspectNames(
-      @Nonnull final OperationContext opContext, @Nonnull final String entityType) {
-    final Set<String> names =
-        new HashSet<>(opContext.getEntityRegistryContext().getEntityAspectNames(entityType));
-    final String typeKey = RetiredNames.key(entityType);
-    opContext.getEntityRegistry().getRetiredNames().getAspects().stream()
-        .filter(retired -> RetiredNames.key(retired.getEntity()).equals(typeKey))
-        .forEach(retired -> names.add(retired.getName()));
-    return names;
-  }
-
   private int deleteUrnKeeping(
       @Nonnull final String urn,
       @Nonnull final String keyAspectName,

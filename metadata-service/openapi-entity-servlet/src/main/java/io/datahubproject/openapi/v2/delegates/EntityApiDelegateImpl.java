@@ -304,14 +304,14 @@ public class EntityApiDelegateImpl<I, O, S> {
             _authorizationChain,
             auth,
             true);
+    // Before authorization, like the other delete APIs, and before anything is deleted:
+    // deleteEntities rejects a retired urn too, but only after the aspect is gone.
+    MappingUtil.rejectRetiredDelete(opContext.getEntityRegistry(), entityUrn, aspect);
     if (!EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
         opContext, DELETE, List.of(entityUrn))) {
       throw new UnauthorizedException(
           auth.getActor().toUrnStr() + " is unauthorized to delete entity " + entityUrn);
     }
-    // Checked before anything is deleted: deleteEntities rejects a retired urn too, but only after
-    // the aspect is gone.
-    MappingUtil.rejectRetiredDeletes(opContext.getEntityRegistry(), Set.of(entityUrn));
     _entityService.deleteAspect(opContext, urn, aspect, Map.of(), false);
     _v1Controller.deleteEntities(
         opContext, auth.getActor().toUrnStr(), Set.of(entityUrn), false, false);
