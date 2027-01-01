@@ -315,7 +315,7 @@ def _run(
         upstreams=upstreams,
         upstream_graph_error=upstream_graph_error,
     )
-    written, added = _lineage(source.get_workunits_internal())
+    written, added = _lineage(source._gen_metadata_workunits())
     return source, written, added
 
 
@@ -457,7 +457,7 @@ def test_app_table_gets_column_lineage_from_another_app_it_loads(
 
     [lineage] = [
         aspect
-        for wu in source.get_workunits_internal()
+        for wu in source._gen_metadata_workunits()
         if wu.get_urn() == _urn("report-app.prices")
         and (aspect := wu.get_aspect_of_type(UpstreamLineageClass))
     ]
@@ -685,7 +685,7 @@ def test_app_table_links_data_model_tables_of_another_app_it_loads(
         items=[report, data_model] if loader_first else [data_model, report],
     )
 
-    workunits = list(source.get_workunits_internal())
+    workunits = list(source._gen_metadata_workunits())
     written, added = _lineage(workunits)
 
     prices = _urn("report-app.prices")
@@ -755,7 +755,7 @@ def test_dataset_store_lineage_of_an_app_with_unmatched_graph_tables(
         ],
     )
 
-    workunits = list(source.get_workunits_internal())
+    workunits = list(source._gen_metadata_workunits())
     ops = _patch_ops(wu for wu in workunits if wu.get_urn() == stored)
 
     assert _lineage(workunits)[1].get(stored, []) == (
@@ -803,7 +803,7 @@ def test_dataset_store_lineage_of_a_table_kept_after_its_store(
         "_build_script_tables",
         lambda self, app, parsed=None: script_tables,
     ):
-        workunits = list(source.get_workunits_internal())
+        workunits = list(source._gen_metadata_workunits())
 
     unmatched = _warning_contexts(
         source, "Qlik app tables not matched to their lineage graph"
@@ -871,7 +871,6 @@ def test_app_table_links_tables_of_a_kept_app_it_loads(
         if app_id == "etl-app"
         else None
     )
-    source.stale_entity_removal_handler = MagicMock()
     source._fingerprint_salt = "salt"
 
     def keep() -> None:
@@ -926,7 +925,6 @@ def test_app_table_gets_renamed_column_lineage_from_a_kept_app_it_loads(
         if app_id == "etl-app"
         else None
     )
-    source.stale_entity_removal_handler = MagicMock()
     source._fingerprint_salt = "salt"
     report = _app(
         "report-app",
@@ -1084,7 +1082,7 @@ def test_unlisted_dataset_is_named_from_the_upstream_graph(
     source = _source(
         mock_api_cls, DATASETS, items=_reader_and_writer(), upstreams=upstreams
     )
-    workunits = list(source.get_workunits_internal())
+    workunits = list(source._gen_metadata_workunits())
     written, added = _lineage(workunits)
 
     # A QVD in a space the API key can't see joins the app storing it to the
@@ -1297,7 +1295,7 @@ def test_source_only_at_field_level_is_not_named_from_the_graph(
                 resource_labels={UNLISTED_QVD: "prices.qvd"},
                 stored_from={f"{UNLISTED_QVD}#Prices": [WRITER_TABLE]},
             ),
-        ).get_workunits_internal()
+        )._gen_metadata_workunits()
     )
 
     # It would get its writers' edges but none to the table that reads it.
@@ -1417,7 +1415,7 @@ def test_file_the_script_may_load_is_named_from_the_graph_only_when_listed(
         items=[reader],
         upstreams=_file_upstreams(file_qri),
     )
-    written, added = _lineage(source.get_workunits_internal())
+    written, added = _lineage(source._gen_metadata_workunits())
 
     table = _urn("report-app.prices")
     assert table not in written
@@ -1471,7 +1469,7 @@ def test_unresolved_file_is_named_from_the_graph_only_off_known_storage(
         config={"file_connection_to_storage": file_connection_to_storage},
         upstreams=_file_upstreams(file_qri),
     )
-    workunits = list(source.get_workunits_internal())
+    workunits = list(source._gen_metadata_workunits())
     written, added = _lineage(workunits)
 
     # A file on known storage has its storage URN, so it is left out rather
@@ -1709,7 +1707,6 @@ def test_kept_app_tables_resolve_from_its_checkpoint(mock_api_cls: MagicMock) ->
     )
     mock_api_cls.return_value.unread_items = []
     source.app_state = MagicMock()
-    source.stale_entity_removal_handler = MagicMock()
     source._fingerprint_salt = "salt"
     curve = _urn("etl-app.curve")
     source.app_state.previous.return_value = AppCheckpoint(
@@ -1734,7 +1731,6 @@ def test_app_kept_from_older_state_leaves_dataset_lineage(
     )
     mock_api_cls.return_value.unread_items = []
     source.app_state = MagicMock()
-    source.stale_entity_removal_handler = MagicMock()
     source._fingerprint_salt = "salt"
     # Recorded before table URNs were kept, so the app's tables are unknown.
     source.app_state.previous.return_value = AppCheckpoint(urns=[_urn("etl-app.curve")])
@@ -1829,7 +1825,6 @@ def test_kept_app_carries_whether_its_tables_are_unknown(
     )
     mock_api_cls.return_value.unread_items = []
     source.app_state = MagicMock()
-    source.stale_entity_removal_handler = MagicMock()
     source._fingerprint_salt = "salt"
     curve = _urn("etl-app.curve")
     source.app_state.previous.return_value = AppCheckpoint(
@@ -1851,7 +1846,6 @@ def test_kept_app_carries_whether_its_graph_tables_are_unresolved(
 ) -> None:
     source = _source(mock_api_cls, DATASETS)
     source.app_state = MagicMock()
-    source.stale_entity_removal_handler = MagicMock()
     source._fingerprint_salt = "salt"
     orders = _urn("dm-app.orders")
     source.app_state.previous.return_value = AppCheckpoint(
@@ -2904,7 +2898,9 @@ def test_graph_database_table_resolves_through_reload_sql(
     )
     mock_api_cls.return_value.get_data_connections.return_value = {}
 
-    lineage = _upstream_lineage(source.get_workunits_internal(), _urn("etl-app.orders"))
+    lineage = _upstream_lineage(
+        source._gen_metadata_workunits(), _urn("etl-app.orders")
+    )
 
     assert lineage is not None
     assert [u.dataset for u in lineage.upstreams] == [SHOP_ORDERS]
@@ -2938,7 +2934,9 @@ def test_reload_sql_join_maps_only_columns_of_the_graph_source(
     )
     source = _reload_source(mock_api_cls, app)
 
-    lineage = _upstream_lineage(source.get_workunits_internal(), _urn("etl-app.orders"))
+    lineage = _upstream_lineage(
+        source._gen_metadata_workunits(), _urn("etl-app.orders")
+    )
 
     # The graph names only the orders table, so the customers column, which
     # the table has no edge to, is left out.
@@ -2974,7 +2972,7 @@ def test_reload_sql_join_with_a_table_missing_from_datahub_is_not_reported(
     )
     mock_api_cls.return_value.get_data_connections.return_value = {}
 
-    written, _ = _lineage(source.get_workunits_internal())
+    written, _ = _lineage(source._gen_metadata_workunits())
 
     assert written[_urn("etl-app.orders")] == [SHOP_ORDERS]
     # Only the customers table, which the graph doesn't name, lacks a schema.
@@ -3066,7 +3064,7 @@ def test_unread_reload_sql_only_counts_names_in_table_lists(
     app.lineage_tables[0].database_source_labels = {ORDERS_DB_TABLE: "dbo.[ORDER]"}
     source = _reload_source(mock_api_cls, app)
 
-    written, _ = _lineage(source.get_workunits_internal())
+    written, _ = _lineage(source._gen_metadata_workunits())
 
     shop_order = make_dataset_urn("mssql", "shop.dbo.order")
     assert written[_urn("etl-app.orders")] == ([shop_order] if linked else [])
@@ -3210,7 +3208,7 @@ def test_graph_database_table_links_only_one_matching_reload_table(
 ) -> None:
     source = _reload_source(mock_api_cls, _reload_app(statements, source_qri))
 
-    written, added = _lineage(source.get_workunits_internal())
+    written, added = _lineage(source._gen_metadata_workunits())
 
     assert written == {_urn("etl-app.orders"): []}
     assert not added
@@ -3224,7 +3222,7 @@ def test_unread_reload_sql_only_adds_to_table_lineage(
 ) -> None:
     source = _reload_source(mock_api_cls, _reload_app(None, read_failed=True))
 
-    written, _ = _lineage(source.get_workunits_internal())
+    written, _ = _lineage(source._gen_metadata_workunits())
 
     # The edges an earlier run read from the reload SQL must stay.
     assert _urn("etl-app.orders") not in written
@@ -3239,7 +3237,7 @@ def test_reload_sql_keeps_the_graph_fields_it_does_not_select(
 
     [schema] = [
         aspect
-        for wu in source.get_workunits_internal()
+        for wu in source._gen_metadata_workunits()
         if wu.get_urn() == _urn("etl-app.orders")
         for aspect in [wu.get_aspect_of_type(SchemaMetadataClass)]
         if aspect
@@ -3258,7 +3256,7 @@ def test_unlabelled_database_source_only_adds_to_table_lineage(
     app.lineage_tables[0].database_source_labels = {}
     source = _reload_source(mock_api_cls, app)
 
-    written, _ = _lineage(source.get_workunits_internal())
+    written, _ = _lineage(source._gen_metadata_workunits())
 
     assert _urn("etl-app.orders") not in written
 
@@ -3273,7 +3271,7 @@ def test_unread_database_labels_are_not_reported_as_unread_reload_sql(
     api = mock_api_cls.return_value
     api.get_database_labels.side_effect = RuntimeError("lineage graph unavailable")
 
-    written, _ = _lineage(source.get_workunits_internal())
+    written, _ = _lineage(source._gen_metadata_workunits())
 
     assert _urn("etl-app.orders") not in written
     assert [f.split(":")[0] for f in source.reporter.database_label_read_failures] == [
@@ -3378,7 +3376,7 @@ def test_reload_sql_label_matches_whole_table_names(
 ) -> None:
     source = _reload_source(mock_api_cls, _reload_app(statements))
 
-    written, _ = _lineage(source.get_workunits_internal())
+    written, _ = _lineage(source._gen_metadata_workunits())
 
     assert written[_urn("etl-app.orders")] == [SHOP_ORDERS]
     assert not source.reporter.ambiguous_reload_sql_sources
@@ -3414,7 +3412,7 @@ def test_graph_database_table_matching_no_reload_table_is_reported(
 ) -> None:
     source = _reload_source(mock_api_cls, _reload_app(statements, source_qri))
 
-    written, _ = _lineage(source.get_workunits_internal())
+    written, _ = _lineage(source._gen_metadata_workunits())
 
     assert written == {_urn("etl-app.orders"): []}
     assert list(source.reporter.unmatched_reload_sql_sources) == unmatched
@@ -3443,7 +3441,7 @@ def test_unmapped_database_scheme_matching_its_platform_is_linked(
     )
     mock_api_cls.return_value.get_data_connections.return_value = {}
 
-    written, _ = _lineage(source.get_workunits_internal())
+    written, _ = _lineage(source._gen_metadata_workunits())
 
     assert written[_urn("etl-app.orders")] == [
         make_dataset_urn("oracle", "orcl.sales.orders")
@@ -3463,7 +3461,7 @@ def test_unread_data_connections_only_add_to_reload_sql_lineage(
         UnreadItem(name=UNREAD_DATA_CONNECTIONS, cause="timed out")
     ]
 
-    written, _ = _lineage(source.get_workunits_internal())
+    written, _ = _lineage(source._gen_metadata_workunits())
 
     assert _urn("etl-app.orders") not in written
 
@@ -3483,7 +3481,7 @@ def test_reload_sql_table_missing_from_datahub_is_reported(
     )
     mock_api_cls.return_value.get_data_connections.return_value = {}
 
-    written, _ = _lineage(source.get_workunits_internal())
+    written, _ = _lineage(source._gen_metadata_workunits())
 
     assert written[_urn("etl-app.orders")] == [SHOP_ORDERS]
     assert list(source.reporter.reload_sql_tables_not_in_datahub) == [
@@ -3635,7 +3633,7 @@ def test_reload_sql_tables_written_are_not_load_sources(
         mock_api_cls, _reload_app([_sql("Finance:Sales", statement)])
     )
 
-    written, added = _lineage(source.get_workunits_internal())
+    written, added = _lineage(source._gen_metadata_workunits())
 
     assert written == {_urn("etl-app.orders"): []}
     assert not added
@@ -3650,7 +3648,7 @@ def test_reload_sql_insert_reads_its_select_tables(mock_api_cls: MagicMock) -> N
     )
     source = _reload_source(mock_api_cls, app)
 
-    written, _ = _lineage(source.get_workunits_internal())
+    written, _ = _lineage(source._gen_metadata_workunits())
 
     assert written[_urn("etl-app.orders")] == [SHOP_ORDERS]
 
@@ -3730,7 +3728,9 @@ def test_reload_sql_columns_need_one_statement_reading_the_table(
     )
     source = _reload_source(mock_api_cls, app)
 
-    lineage = _upstream_lineage(source.get_workunits_internal(), _urn("etl-app.orders"))
+    lineage = _upstream_lineage(
+        source._gen_metadata_workunits(), _urn("etl-app.orders")
+    )
 
     assert lineage is not None
     assert [u.dataset for u in lineage.upstreams] == [SHOP_ORDERS]
@@ -3772,7 +3772,9 @@ def test_reload_sql_columns_follow_the_graph_field_sources(
     }
     source = _reload_source(mock_api_cls, app)
 
-    lineage = _upstream_lineage(source.get_workunits_internal(), _urn("etl-app.orders"))
+    lineage = _upstream_lineage(
+        source._gen_metadata_workunits(), _urn("etl-app.orders")
+    )
 
     assert _reload_columns(lineage) == columns
 
@@ -3888,7 +3890,7 @@ def test_graph_named_dataset_path_takes_the_spelling_of_the_scripts(
         else []
     )
 
-    workunits = list(source.get_workunits_internal())
+    workunits = list(source._gen_metadata_workunits())
 
     prices = _urn(UNLISTED_QVD)
     [properties] = [
@@ -4058,7 +4060,7 @@ def test_graph_named_dataset_takes_its_path_from_reload_files(
 
     api.get_reload_statements.side_effect = get_reload_statements
 
-    workunits = list(source.get_workunits_internal())
+    workunits = list(source._gen_metadata_workunits())
     written, added = _lineage(workunits)
 
     prices = _urn(UNLISTED_QVD)
@@ -4134,7 +4136,7 @@ def test_graph_named_dataset_without_a_file_at_the_label_has_no_path(
         [ReloadStatement(discriminator=discriminator)] if app_id == "report-app" else []
     )
 
-    workunits = list(source.get_workunits_internal())
+    workunits = list(source._gen_metadata_workunits())
 
     assert not [
         wu
@@ -4161,7 +4163,7 @@ def test_no_unseen_spaces_when_the_spaces_could_not_be_listed(
     api.unread_items = [UnreadItem(name=UNREAD_SPACES, cause="timed out")]
     api.include_read_failures = ["lib://[Shared Scripts]:DataFiles/setup.qvs: denied"]
 
-    list(source.get_workunits_internal())
+    list(source._gen_metadata_workunits())
 
     # Every space would look unseen without the listing.
     assert _unseen_spaces(source) == []
@@ -4185,7 +4187,7 @@ def test_reloads_are_read_before_files_are_placed(mock_api_cls: MagicMock) -> No
         return []
 
     with patch.object(QlikSenseSource, "_gen_unmapped_file_entities", unmapped_files):
-        list(source.get_workunits_internal())
+        list(source._gen_metadata_workunits())
 
     assert read_before_placing == ["report-app", "writer-app"]
 
@@ -4215,7 +4217,7 @@ def test_spaces_the_key_cant_see_are_named(mock_api_cls: MagicMock) -> None:
         "Access denied",
     ]
 
-    list(source.get_workunits_internal())
+    list(source._gen_metadata_workunits())
 
     assert _unseen_spaces(source) == [
         "Hidden Space: data connections, Shared Scripts: included scripts, "
@@ -4339,7 +4341,6 @@ def test_unread_graph_keeps_the_reads_of_a_left_out_dataset(
     prices = _urn(UNLISTED_QVD)
     source._graph_named_resources = {prices: "prices.qvd"}
     source._graph_resource_readers = {prices: {"report-app"}}
-    source.stale_entity_removal_handler = MagicMock()
     source.app_state = MagicMock()
     # The last run left the dataset out, so only the recorded read holds it.
     source.app_state.previous.return_value = AppCheckpoint(

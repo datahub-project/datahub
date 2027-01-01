@@ -43,9 +43,11 @@ class QlikSourceBase:
     ui_host: str
     qlik_api: QlikBaseAPI
     app_state: QlikAppStateHandler
-    # Owned here rather than by the automatic processor so that entities of
-    # apps skipped as unchanged or only partly read can be kept in the state.
+    # Owned here because the app state is tied to its job id.
     stale_entity_removal_handler: StaleEntityRemovalHandler
+    # Entities this run does not emit, such as those of unchanged or partly read
+    # apps, kept from stale removal.
+    _kept_urns: Set[str]
 
     _data_connections: Optional[Dict[str, DataConnectionInfo]]
     # The files each app's load script reads, to resolve the files in its
