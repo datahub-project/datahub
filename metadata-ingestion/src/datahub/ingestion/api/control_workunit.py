@@ -17,6 +17,8 @@ from typing import (
 
 from datahub.ingestion.api.common import WorkUnit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.utilities.urns.error import InvalidUrnError
+from datahub.utilities.urns.urn import Urn
 
 
 @dataclass(kw_only=True)
@@ -75,8 +77,10 @@ class StaleRemovalForceKeep(StaleRemovalControl):
             raise ValueError("urns must be a list of URNs, not a single string")
         self.urns = tuple(self.urns)
         for urn in self.urns:
-            if not urn.startswith("urn:li:"):
-                raise ValueError(f"Not a URN: {urn!r}")
+            try:
+                Urn.from_string(urn)
+            except InvalidUrnError as e:
+                raise ValueError(f"Not a URN: {urn!r}") from e
 
 
 SourceWorkUnit = Union[MetadataWorkUnit, ControlWorkUnit]
