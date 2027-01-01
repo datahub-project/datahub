@@ -23,6 +23,10 @@ from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_patch_builder import MetadataPatchProposal
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.control_workunit import (
+    ControlWorkUnit,
+    StaleRemovalForceKeep,
+)
 from datahub.ingestion.api.decorators import (
     SupportStatus,
     capability,
@@ -870,6 +874,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._contract_entities: Dict[str, str] = {}
         # Contracts kept in the stale-removal state without being written.
         self._kept_contract_urns: Set[str] = set()
+        # Everything left in place without being written: also archived contracts,
+        # and the whole previous run when input is unread. Yielded as one keep.
+        self._force_kept_urns: Set[str] = set()
         # Id-keyed contract urns of this run's schema entries, and those of
         # them with assertions that weren't written.
         self._entry_contract_urns: Set[str] = set()
@@ -3988,7 +3995,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             if archive:
                 # Tracked while its file says retired, so stale removal
                 # soft-deletes it, like the rest of the file, once the file goes.
-                self.stale_entity_removal_handler.add_entity_to_state("", urn)
+                self._force_kept_urns.add(urn)
                 if (
                     not removed
                     and stored[urn].lifecycleStage == LIFECYCLE_STAGE_ARCHIVED
@@ -4074,8 +4081,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 # run tracked: a shared contract may be hand-written.
                 previous = self._previous_run_contract_urns()
                 kept = [urn for urn in batch if urn in previous]
-                for urn in kept:
-                    self.stale_entity_removal_handler.add_entity_to_state("", urn)
+                self._force_kept_urns.update(kept)
                 self.report.warning(
                     title="Could not read the data contracts of retired ODCS contracts",
                     message="None of these was archived or soft-deleted; a later "
@@ -4429,7 +4435,7 @@ class ODCSSource(StatefulIngestionSourceBase):
 
     def _keep_contract(self, urn: str) -> None:
         self._kept_contract_urns.add(urn)
-        self.stale_entity_removal_handler.add_entity_to_state("", urn)
+        self._force_kept_urns.add(urn)
 
     def _finish_held_contracts(self) -> Iterable[MetadataWorkUnit]:
         """Writes the held contracts whose tables this run freed, soft-deleting
@@ -4544,8 +4550,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         if not previous:
             return
         # Anything the previous run wrote may come from what couldn't be read.
-        for urn in previous:
-            self.stale_entity_removal_handler.add_entity_to_state("", urn)
+        self._force_kept_urns.update(previous)
         context = f"unread={', '.join(unread[:5])}"
         if len(unread) > 5:
             context += f" (+{len(unread) - 5} more)"
@@ -5403,7 +5408,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         )
         return _EntityResolution(urn=by_id)
 
-    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
+    def get_workunits_internal(
+        self,
+    ) -> Iterable[Union[MetadataWorkUnit, ControlWorkUnit]]:
         with contextlib.ExitStack() as stack:
             checkout_dir: Optional[pathlib.Path] = None
             if self.config.git_info is not None:
@@ -5452,6 +5459,12 @@ class ODCSSource(StatefulIngestionSourceBase):
         yield from self._finish_retired_contracts()
         yield from self._clear_odcs_deprecations()
         yield from self._remove_dropped_terms()
+        if self._force_kept_urns:
+            # In the stream, so a source that runs this one inside its own gets it too.
+            yield StaleRemovalForceKeep(
+                urns=sorted(self._force_kept_urns),
+                reason="ODCS entities left as an earlier run wrote them",
+            )
 
         # Surface the silent-by-default case: logical datasets were emitted but
         # nothing bound to a physical dataset. Assertions are unaffected (they

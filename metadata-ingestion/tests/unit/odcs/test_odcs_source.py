@@ -15,6 +15,7 @@ from datahub.configuration.common import GraphError
 from datahub.configuration.git import GitInfo
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.control_workunit import StaleRemovalForceKeep
 from datahub.ingestion.api.source import StructuredLogEntry
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.openapi import RelatedEntity
@@ -119,6 +120,19 @@ schema:
 def _mcp(wu: Any) -> MetadataChangeProposalWrapper:
     assert isinstance(wu.metadata, MetadataChangeProposalWrapper)
     return wu.metadata
+
+
+def _run_with_keeps(src: ODCSSource) -> Tuple[List[MetadataWorkUnit], Set[str]]:
+    """The metadata the source yields, and the urns it asks stale removal to keep."""
+    workunits: List[MetadataWorkUnit] = []
+    kept: Set[str] = set()
+    for wu in src.get_workunits_internal():
+        if isinstance(wu, StaleRemovalForceKeep):
+            kept.update(wu.urns)
+        else:
+            assert isinstance(wu, MetadataWorkUnit)
+            workunits.append(wu)
+    return workunits, kept
 
 
 def _aspects_of(workunits: List, aspect_cls: type) -> List:
@@ -490,7 +504,7 @@ def test_binding_derived_from_server_type(tmp_path: pathlib.Path) -> None:
     contract_file = tmp_path / "c.odcs.yaml"
     contract_file.write_text(_VALID_CONTRACT_BODY, encoding="utf-8")
     src = _make_source(tmp_path, path=str(contract_file))
-    workunits = list(src.get_workunits_internal())
+    workunits = _run_with_keeps(src)[0]
 
     parent_wus = [
         wu
@@ -593,7 +607,7 @@ def test_data_contract_emitted_on_both_when_physical_opted_in(
     src = _make_source(
         tmp_path, path=str(contract_file), emit_physical_data_contract=True
     )
-    workunits = list(src.get_workunits_internal())
+    workunits = _run_with_keeps(src)[0]
 
     physical_urn = _physical_urn_of(workunits)
     contract_wus = [
@@ -854,7 +868,7 @@ def test_retired_contract_soft_deletes_only_a_live_contract(
         data_contract_urn="id",
         verify_physical_urns_exist=False,
     )
-    workunits = list(src.get_workunits_internal())
+    workunits = _run_with_keeps(src)[0]
 
     urn = "urn:li:dataContract:test-contract-1/t"
     assert _soft_deleted_urns(workunits) == ([urn] if deleted else [])
@@ -1081,16 +1095,13 @@ def test_retired_contract_is_kept_when_lifecycle_stages_are_unreadable(
         data_contract_urn="id",
         verify_physical_urns_exist=False,
     )
-    with patch.object(
-        src.stale_entity_removal_handler, "add_entity_to_state"
-    ) as add_to_state:
-        workunits = list(src.get_workunits_internal())
+    workunits, kept_urns = _run_with_keeps(src)
 
     urn = "urn:li:dataContract:test-contract-1/t"
     assert not _soft_deleted_urns(workunits)
     assert _contract_stages(workunits) == []
     assert src.report.data_contracts_archived == 0
-    assert urn in [c.args[1] for c in add_to_state.call_args_list]
+    assert urn in kept_urns
     assert any(i.title == _STAGES_LEFT for i in src.report.infos)
 
 
@@ -1155,18 +1166,14 @@ def test_retired_contract_is_archived_where_the_server_accepts_it(
         data_contract_urn="id",
         verify_physical_urns_exist=False,
     )
-    with patch.object(
-        src.stale_entity_removal_handler, "add_entity_to_state"
-    ) as add_to_state:
-        workunits = list(src.get_workunits_internal())
+    workunits, kept_urns = _run_with_keeps(src)
 
     urn = "urn:li:dataContract:test-contract-1/t"
     assert not _soft_deleted_urns(workunits)
     assert _contract_stages(workunits) == ([_ARCHIVED] if archived else [])
     assert src.report.data_contracts_archived == (1 if archived else 0)
     # Tracked while retired, so it goes with its file.
-    kept = [c.args[1] for c in add_to_state.call_args_list]
-    assert (urn in kept) is (removed is not None)
+    assert (urn in kept_urns) is (removed is not None)
     infos = [
         i
         for i in src.report.infos
@@ -2030,14 +2037,10 @@ def test_skipped_contract_from_an_earlier_run_is_not_stale_removed(
     tmp_path: pathlib.Path, contracts: Dict[str, Dict[str, Any]], kept: bool
 ) -> None:
     src = _bound_with_graph(tmp_path, _graph_with_table_contracts(contracts))
-    with patch.object(
-        src.stale_entity_removal_handler, "add_entity_to_state"
-    ) as add_to_state:
-        workunits = list(src.get_workunits_internal())
+    workunits, kept_urns = _run_with_keeps(src)
 
     assert not _aspects_of(workunits, DataContractPropertiesClass)
     assert src.report.data_contracts_skipped_existing_contract == 1
-    kept_urns = [c.args[1] for c in add_to_state.call_args_list]
     assert (_OWN_CONTRACT_URN in kept_urns) is kept
 
 
@@ -2660,7 +2663,7 @@ def test_terms_under_an_entrys_old_key_stay_while_its_table_cannot_be_checked(
     with patch.object(
         src.state_provider, "get_last_checkpoint", side_effect=last_checkpoint
     ):
-        workunits = list(src.get_workunits_internal())
+        workunits = _run_with_keeps(src)[0]
 
     removals = [
         op["path"]
@@ -2751,7 +2754,7 @@ def test_a_cleared_description_isnt_kept_when_its_table_cannot_be_checked(
     with patch.object(
         src.state_provider, "get_last_checkpoint", side_effect=last_checkpoint
     ):
-        workunits = list(src.get_workunits_internal())
+        workunits = _run_with_keeps(src)[0]
 
     removals = [
         op
@@ -3850,7 +3853,7 @@ def test_created_data_product_workunits_are_non_primary(
         emit_data_product_association=True,
         verify_data_product_exists=False,
     )
-    workunits = list(src.get_workunits_internal())
+    workunits = _run_with_keeps(src)[0]
 
     product = "urn:li:dataProduct:orders_product"
     status_wus = [
@@ -4029,7 +4032,7 @@ def test_dataset_pattern_filters_logical_datasets(tmp_path: pathlib.Path) -> Non
         path=str(contract_file),
         dataset_pattern={"deny": [r".*\.u$"]},
     )
-    workunits = list(src.get_workunits_internal())
+    workunits = _run_with_keeps(src)[0]
 
     assert src.report.logical_datasets_emitted == 1
     assert "test-contract-1.u" in src.report.filtered
@@ -4644,7 +4647,7 @@ def test_owned_workunits_are_primary_but_links_are_not(
     contract_file = tmp_path / "c.odcs.yaml"
     contract_file.write_text(_VALID_CONTRACT_BODY, encoding="utf-8")
     src = _make_source(tmp_path, path=str(contract_file))
-    for wu in src.get_workunits_internal():
+    for wu in _run_with_keeps(src)[0]:
         aspect = getattr(wu.metadata, "aspect", None)
         if isinstance(aspect, LogicalParentClass):
             assert not wu.is_primary_source
@@ -4880,7 +4883,7 @@ def test_field_aspects_are_not_stale_removal_candidates(
         encoding="utf-8",
     )
     src = _make_source(tmp_path, path=str(contract_file))
-    workunits = list(src.get_workunits_internal())
+    workunits = _run_with_keeps(src)[0]
     field_wus = [
         wu
         for wu in workunits
@@ -5607,7 +5610,7 @@ def test_unquoted_leading_zero_and_sexagesimal_values_keep_their_text(
     src = _synonym_source(tmp_path, _YAML_11_BODY)
     linked = [
         wu.metadata.entityUrn
-        for wu in src.get_workunits_internal()
+        for wu in _run_with_keeps(src)[0]
         if isinstance(wu.metadata, MetadataChangeProposalWrapper)
         and isinstance(wu.metadata.aspect, LogicalParentClass)
     ]
@@ -5664,7 +5667,7 @@ def _object_rule_source(
     )
     _write(tmp_path / "c.odcs.yaml", body)
     src = _make_source(tmp_path, **config)
-    return src, list(src.get_workunits_internal())
+    return src, _run_with_keeps(src)[0]
 
 
 def _sql_statements(workunits: List[MetadataWorkUnit]) -> List[str]:
@@ -6242,7 +6245,7 @@ def _bound_assertion_urns(
     src = _physical_first_source(tmp_path, body, **overrides)
     return {
         wu.metadata.entityUrn or ""
-        for wu in src.get_workunits_internal()
+        for wu in _run_with_keeps(src)[0]
         if isinstance(wu.metadata, MetadataChangeProposalWrapper)
         and isinstance(info := wu.metadata.aspect, AssertionInfoClass)
         and (
@@ -6313,7 +6316,7 @@ def test_bound_rules_without_id_that_repeat_a_check_keep_separate_urns(
     src = _physical_first_source(tmp_path / "b", body)
     urns = {
         wu.metadata.entityUrn or ""
-        for wu in src.get_workunits_internal()
+        for wu in _run_with_keeps(src)[0]
         if isinstance(wu.metadata, MetadataChangeProposalWrapper)
         and isinstance(info := wu.metadata.aspect, AssertionInfoClass)
         and (info.fieldAssertion is not None or info.customAssertion is not None)
@@ -8049,3 +8052,25 @@ def test_a_second_contract_on_a_table_keeps_its_context_in_its_description(
     assert list(warning.context) == [
         f"entity={_PHYSICAL_URN} attribution=urn:li:dataContract:test-contract-2/t"
     ]
+
+
+def test_a_source_that_runs_this_one_inside_its_own_gets_its_keeps(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Such a source turns this one's state off, as only one may hold the
+    checkpoint, so a keep that isn't in the stream would be lost."""
+    body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
+    graph = _graph_with_contracts(False, stage=_ARCHIVED)
+    graph.execute_graphql.side_effect = RuntimeError("gms hiccup")
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(_write(tmp_path / "c.odcs.yaml", body)),
+        data_contract_urn="id",
+        verify_physical_urns_exist=False,
+        stateful_ingestion={"enabled": False},
+    )
+
+    _, kept_urns = _run_with_keeps(src)
+
+    assert "urn:li:dataContract:test-contract-1/t" in kept_urns
