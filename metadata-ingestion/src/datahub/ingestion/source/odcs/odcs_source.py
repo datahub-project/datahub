@@ -610,10 +610,16 @@ _LOGICAL_DATASET_URN_PREFIX = f"urn:li:dataset:(urn:li:dataPlatform:{ODCS_PLATFO
 
 
 def _may_be_written_by_odcs(urn: str) -> bool:
-    """Whether this is a kind of entity ODCS tracks for stale removal. Assertion
-    and data contract urns don't say who wrote them, so all of them count."""
+    """Whether this is a kind of entity ODCS tracks for stale removal, including
+    the tags the framework adds for it. Only a dataset's urn says ODCS wrote it,
+    so all assertions, data contracts and tags count."""
     return urn.startswith(
-        (_LOGICAL_DATASET_URN_PREFIX, "urn:li:assertion:", "urn:li:dataContract:")
+        (
+            _LOGICAL_DATASET_URN_PREFIX,
+            "urn:li:assertion:",
+            "urn:li:dataContract:",
+            "urn:li:tag:",
+        )
     )
 
 

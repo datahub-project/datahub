@@ -8104,6 +8104,7 @@ def test_a_source_that_runs_this_one_keeps_what_an_unreadable_contract_wrote(
     [keep] = keeps
     assert keep.where("urn:li:dataContract:from-bad-file/t")
     assert keep.where("urn:li:assertion:from-bad-file")
+    assert keep.where("urn:li:tag:from-bad-file")
     assert keep.where("urn:li:dataset:(urn:li:dataPlatform:odcs,from-bad-file.t,PROD)")
     assert not keep.where(_PHYSICAL_URN)
     assert not keep.where("urn:li:glossaryTerm:from-outer-source")
@@ -8128,13 +8129,14 @@ def test_everything_it_tracks_is_kept_when_a_contract_is_unreadable(
         stateful_ingestion={"enabled": False},
     )
 
-    workunits, _ = _run_with_keeps(src)
-    tracked = {wu.get_urn() for wu in workunits if wu.is_primary_source}
+    # Not get_workunits_internal(): the framework adds the referenced tags later.
+    tracked = {wu.get_urn() for wu in src.get_workunits() if wu.is_primary_source}
 
     assert {guess_entity_type(urn) for urn in tracked} == {
         "dataset",
         "assertion",
         "dataContract",
+        "tag",
     }
     assert [u for u in tracked if not odcs_source._may_be_written_by_odcs(u)] == []
 
