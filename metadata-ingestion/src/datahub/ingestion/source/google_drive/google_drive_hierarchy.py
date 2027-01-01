@@ -1,13 +1,15 @@
 from typing import Dict, List, Optional
 
-from datahub.ingestion.source.google_drive.constants import DOCUMENT_ID_PREFIX
+from datahub.ingestion.source.documents.kit.builder import make_source_document_id
+from datahub.ingestion.source.google_drive.constants import PLATFORM
 from datahub.ingestion.source.google_drive.models import FolderNode
 from datahub.metadata.schema_classes import BrowsePathEntryClass, BrowsePathsV2Class
 from datahub.metadata.urns import DocumentUrn
 
 
 def make_document_id(file_id: str) -> str:
-    return DOCUMENT_ID_PREFIX + file_id
+    # Drive file IDs are globally unique, so the platform instance is left out.
+    return make_source_document_id(PLATFORM, file_id)
 
 
 def make_document_urn(file_id: str) -> str:

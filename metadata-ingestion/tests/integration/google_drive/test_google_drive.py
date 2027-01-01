@@ -1,19 +1,25 @@
 import json
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Set
+from typing import Any, Callable, Dict, Iterator, List, Set
 from unittest import mock
 
 import pytest
 import time_machine
 
 from datahub.ingestion.run.pipeline import Pipeline
+from datahub.ingestion.source.documents.kit.change_detection import StoredDocument
 from datahub.ingestion.source.google_drive.google_drive_hierarchy import (
     make_document_urn,
+)
+from datahub.ingestion.source.google_drive.google_drive_report import (
+    GoogleDriveSourceReport,
 )
 from datahub.ingestion.source.google_drive.google_drive_source import (
     GoogleDriveSource,
 )
-from datahub.ingestion.source.google_drive.models import StoredDocument
+from datahub.ingestion.source.unstructured.chunking_source import (
+    DocumentChunkingSource,
+)
 from datahub.metadata.schema_classes import DocumentInfoClass
 from datahub.testing import mce_helpers
 from tests.test_helpers.google_drive_fakes import (
@@ -262,3 +268,38 @@ def test_run_where_nothing_changed_still_removes_deleted_documents(
     assert soft_deleted_urns(tmp_path / "2.json") == {make_document_urn(DOC_B1)}
     # Nothing that was unchanged was written again.
     assert written_infos(tmp_path / "2.json") == {}
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+@pytest.mark.integration
+def test_run_stopped_by_max_documents_removes_nothing(
+    tmp_path: Path, mock_datahub_graph: Any
+) -> None:
+    def embed_until_limit(source: DocumentChunkingSource, **_: Any) -> Iterator[Any]:
+        source.report.num_documents_limit_reached = True
+        raise RuntimeError("max_documents reached")
+        yield
+
+    with mock.patch(CHECKPOINT_GRAPH, mock_datahub_graph) as graph:
+        graph.return_value = mock_datahub_graph
+        with mock.patch(BUILD_DRIVE_SERVICE, return_value=build_fixture_service()):
+            first = run_and_get_pipeline(stateful_pipeline_config(tmp_path / "1.json"))
+        validate_all_providers_have_committed_successfully(first, 1)
+
+        with (
+            mock.patch(BUILD_DRIVE_SERVICE, return_value=build_fixture_service()),
+            mock.patch.object(
+                DocumentChunkingSource,
+                "process_elements_inline",
+                autospec=True,
+                side_effect=embed_until_limit,
+            ),
+        ):
+            second = Pipeline.create(stateful_pipeline_config(tmp_path / "2.json"))
+            second.run()
+
+    report = second.source.get_report()
+    assert isinstance(report, GoogleDriveSourceReport)
+    assert report.documents_emitted == 1
+    assert "Document limit reached" in [f.title for f in report.failures]
+    assert soft_deleted_urns(tmp_path / "2.json") == set()

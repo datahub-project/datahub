@@ -503,6 +503,32 @@ def test_soft_deleted_unchanged_document_is_resurrected() -> None:
     assert DOC_RUNBOOK not in exported_ids(svc)
 
 
+def test_changed_document_with_embeddings_still_gets_a_status() -> None:
+    """The status is what makes a restored document visible again."""
+
+    def embed(document_urn: str, **_: Any) -> Iterable[MetadataWorkUnit]:
+        # Marked the way DocumentChunkingSource marks semanticContent.
+        yield MetadataWorkUnit(
+            id=f"{document_urn}-embedded",
+            mcp=MetadataChangeProposalWrapper(
+                entityUrn=document_urn, aspect=SubTypesClass(typeNames=["embedded"])
+            ),
+            is_primary_source=False,
+        )
+
+    source = make_source(build_fixture_service())
+    with mock.patch.object(
+        source.chunking_source, "process_elements_inline", side_effect=embed
+    ):
+        # get_workunits, unlike run(), includes the framework's status step.
+        statuses = {
+            wu.get_urn(): aspect
+            for wu in source.get_workunits()
+            if (aspect := wu.get_aspect_of_type(StatusClass))
+        }
+    assert statuses[make_document_urn(DOC_RUNBOOK)].removed is False
+
+
 def test_unchanged_folders_are_skipped_but_kept_in_state() -> None:
     first = run(make_source(build_fixture_service()))
     source = make_source(
@@ -604,13 +630,11 @@ def test_document_limit_stops_the_run_after_emitting_the_document() -> None:
         source.chunking_source.report.num_documents_limit_reached = True
         raise RuntimeError("max_documents reached")
 
-    aspects: Aspects = {}
-    with pytest.raises(RuntimeError):
-        run(source, embed=hit_limit, aspects=aspects)
+    aspects = run(source, embed=hit_limit)
 
     assert source.report.num_documents_limit_reached
     assert source.report.documents_emitted == 1
-    assert source.report.failures
+    assert "Document limit reached" in [f.title for f in source.report.failures]
     emitted_docs = [
         fid
         for fid in (DOC_A1, DOC_RUNBOOK, DOC_IMAGES, DOC_HTML, DOC_B1, DOC_B2)
