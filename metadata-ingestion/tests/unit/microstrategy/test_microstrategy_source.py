@@ -4358,7 +4358,11 @@ def test_chapter_page_structured_properties_off_by_default_emit_nothing() -> Non
     assert source.report.charts_with_chapter_page_structured_properties == 0
     # The charts themselves are still there, with their custom properties.
     chart_urn = source.mapper.chart_urn("project-1", "dash-1", "viz-a")
-    assert chart_urn in {workunit.get_urn() for workunit in workunits}
+    assert chart_urn in {
+        workunit.get_urn()
+        for workunit in workunits
+        if isinstance(workunit, MetadataWorkUnit)
+    }
 
 
 def test_chapter_page_structured_property_definitions_precede_the_charts() -> None:
@@ -4368,7 +4372,11 @@ def test_chapter_page_structured_property_definitions_precede_the_charts() -> No
 
     # Three definitions, once each, in display order, all ahead of any chart.
     assert _definition_urns(workunits) == _DEFINITION_URNS
-    urns = [workunit.get_urn() for workunit in workunits]
+    urns = [
+        workunit.get_urn()
+        for workunit in workunits
+        if isinstance(workunit, MetadataWorkUnit)
+    ]
     last_definition = max(urns.index(urn) for urn in _DEFINITION_URNS)
     first_chart = min(
         index for index, urn in enumerate(urns) if urn.startswith("urn:li:chart:")

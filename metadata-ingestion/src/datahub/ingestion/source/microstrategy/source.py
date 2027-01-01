@@ -31,6 +31,10 @@ from datahub.emitter.emit_mode import EmitMode
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.closeable import Closeable
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.control_workunit import (
+    SourceWorkUnit,
+    StaleRemovalForceKeep,
+)
 from datahub.ingestion.api.decorators import (
     SourceCapability,
     SupportStatus,
@@ -503,7 +507,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._idle_worker_graphs: List[DataHubGraph] = []
         self._worker_graphs_closed = False
         self._dashboards_processed = 0
-        # Owned here so entities of objects skipped as unchanged stay in state.
+        # Entities of objects skipped as unchanged or not fully read, kept from
+        # stale removal.
+        self._kept_urns: Set[str] = set()
+        # Owned here because the object state is tied to its job id.
         self.stale_entity_removal_handler = StaleEntityRemovalHandler(
             state_provider=self.state_provider,
             report=self.report,
@@ -582,7 +589,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 client.close()
         return test_report
 
-    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
+    def get_workunits_internal(self) -> Iterable[SourceWorkUnit]:
         self._owner_thread = threading.current_thread()
         with self._worker_graphs_lock:
             self._worker_graphs_closed = False
@@ -590,6 +597,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         try:
             with suppress_sqlglot_warnings(self.report):
                 yield from self._process_projects()
+            if self._kept_urns:
+                yield StaleRemovalForceKeep(
+                    urns=sorted(self._kept_urns),
+                    reason="unchanged, or not fully read",
+                )
         finally:
             self._cleanup()
 
@@ -980,7 +992,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
         for urn in previous.urns:
             entity_type = guess_entity_type(urn)
-            self.stale_entity_removal_handler.add_entity_to_state(entity_type, urn)
+            self._kept_urns.add(urn)
             if clears_links and entity_type in ("chart", "dataset"):
                 self.mapper.record_metric_consumer(urn, [])
         for target in previous.usage_targets:
@@ -1026,7 +1038,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 continue
             if normalize_object_id(MetricUrn.from_string(urn).path) != project:
                 continue
-            handler.add_entity_to_state(MetricUrn.ENTITY_TYPE, urn)
+            self._kept_urns.add(urn)
             kept += 1
         self.report.report_metrics_kept_for_unknown_references(kept)
 
