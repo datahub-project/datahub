@@ -109,6 +109,47 @@ def get_stale_entity_state_type(self):
     return MyCustomCheckpointState
 ```
 
+#### Advanced: Keeping entities the run did not emit
+
+Stale removal soft-deletes every entity the last run had and this run did not emit. If your source
+knows that some of those still exist, for example because an incremental run skipped what had not
+changed, yield a control work unit in the same stream as the metadata:
+
+| Yield                             | When you know                                      | What is kept                                            |
+| --------------------------------- | -------------------------------------------------- | ------------------------------------------------------- |
+| `StaleRemovalKeepPrevious(where)` | which parts you skipped, but not the URNs in them  | the last run's URNs for which `where(urn)` returns true |
+| `StaleRemovalForceKeep(urns)`     | the exact URNs, even ones the last run did not have | those URNs                                              |
+
+```python
+from datahub.ingestion.api.control_workunit import StaleRemovalKeepPrevious
+from datahub.ingestion.api.source_protocols import SourceWorkUnitIterable
+
+def get_workunits_internal(self) -> SourceWorkUnitIterable:
+    self.unchanged_projects: Set[str] = set()
+    # Yield it first, so that no early return can skip it. It is called once the
+    # stream has ended, when `unchanged_projects` is complete.
+    yield StaleRemovalKeepPrevious(where=self._is_unchanged, reason="project unchanged")
+
+    for project in self.projects():
+        if self.changed_since_last_run(project):
+            yield from self.emit_project(project)
+        else:
+            self.unchanged_projects.add(project.id)
+
+def _is_unchanged(self, urn: str) -> bool:
+    return project_of(urn) in self.unchanged_projects
+```
+
+- Kept entities count as present for `fail_safe_threshold`, and the report counts them in
+  `stale_removal_kept_entities` and `stale_removal_force_kept`.
+- If `where` raises, the run fails and nothing is soft-deleted.
+- `where` runs after the loop that created it. To make one keep per item, bind the item with
+  `functools.partial`, not a lambda.
+- You don't need to check whether stateful ingestion is on: without it, keeps are dropped.
+- If you run another source inside yours through its `get_workunits_internal()`, pass everything it
+  yields on. Its control work units have no URN, so check for `MetadataWorkUnit` before you call
+  `get_urn()`.
+
 ## Adding Redundant Run Elimination to a Source
 
 This use-case applies to the sources that drive ingestion by querying logs over a specified duration via the config(such

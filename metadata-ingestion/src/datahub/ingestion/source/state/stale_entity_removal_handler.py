@@ -1,12 +1,19 @@
 import logging
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, Optional, Set, Type, cast
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Type, cast
 
 import pydantic
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import entity_supports_aspect
+from datahub.ingestion.api.control_workunit import (
+    SourceWorkUnit,
+    StaleRemovalControl,
+    StaleRemovalForceKeep,
+    StaleRemovalKeepPrevious,
+    consumes_control,
+)
 from datahub.ingestion.api.ingestion_job_checkpointing_provider_base import JobId
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.state.checkpoint import Checkpoint
@@ -66,6 +73,9 @@ class StaleEntityRemovalSourceReport(StatefulIngestionReport):
     entity_type_deletion_summary: Dict[str, EntityTypeDeletionSummary] = field(
         default_factory=dict
     )
+    # Entities the run did not emit but declared present, by kind of keep.
+    stale_removal_kept_entities: int = 0
+    stale_removal_force_kept: int = 0
 
     def report_stale_entity_soft_deleted(self, urn: str) -> None:
         self.soft_deleted_stale_entities.append(urn)
@@ -74,15 +84,31 @@ class StaleEntityRemovalSourceReport(StatefulIngestionReport):
         self.last_state_non_deletable_entities.append(urn)
 
 
+@consumes_control(StaleRemovalControl)
 def auto_stale_entity_removal(
     stale_entity_removal_handler: "StaleEntityRemovalHandler",
-    stream: Iterable[MetadataWorkUnit],
+    stream: Iterable[SourceWorkUnit],
 ) -> Iterable[MetadataWorkUnit]:
     """
     Record all entities that are found, and emit removals for any that disappeared in this run.
+
+    Keeps yielded in the stream apply to this stream only, so a source that runs one
+    stage per workspace never keeps another workspace's entities.
     """
+    keep_previous: List[StaleRemovalKeepPrevious] = []
+    kept_any = False
 
     for wu in stream:
+        if isinstance(wu, StaleRemovalKeepPrevious):
+            keep_previous.append(wu)
+            continue
+        if isinstance(wu, StaleRemovalForceKeep):
+            stale_entity_removal_handler.force_keep(wu)
+            kept_any = kept_any or bool(wu.urns)
+            continue
+        if not isinstance(wu, MetadataWorkUnit):
+            raise TypeError(f"Unknown stale-removal control: {type(wu).__name__}")
+
         urn = wu.get_urn()
 
         if wu.is_primary_source:
@@ -98,7 +124,9 @@ def auto_stale_entity_removal(
         yield wu
 
     # Clean up stale entities.
-    yield from stale_entity_removal_handler.gen_removed_entity_workunits()
+    yield from stale_entity_removal_handler.gen_removed_entity_workunits(
+        keep_previous=keep_previous, kept_any=kept_any
+    )
 
 
 class StaleEntityRemovalHandler(
@@ -259,7 +287,54 @@ class StaleEntityRemovalHandler(
             )
         }
 
-    def gen_removed_entity_workunits(self) -> Iterable[MetadataWorkUnit]:
+    def force_keep(self, keep: StaleRemovalForceKeep) -> None:
+        if not self.is_checkpointing_enabled():
+            return
+        for urn in keep.urns:
+            self.add_entity_to_state("", urn)
+        self.report.stale_removal_force_kept += len(keep.urns)
+        logger.info(
+            f"Kept {len(keep.urns)} entities: {keep.reason or 'known to exist'}"
+        )
+
+    def _keep_previous(
+        self,
+        keeps: Sequence[StaleRemovalKeepPrevious],
+        last_state: GenericCheckpointState,
+        cur_state: GenericCheckpointState,
+    ) -> int:
+        """Records the last run's URNs that any keep selects, and counts them."""
+        kept_by_reason: Dict[str, int] = Counter()
+        selected: List[str] = []
+        present = set(cur_state.urns)
+        try:
+            for urn in last_state.urns:
+                if urn in present:
+                    continue
+                keep = next((k for k in keeps if k.where(urn)), None)
+                if keep is not None:
+                    selected.append(urn)
+                    kept_by_reason[keep.reason or "unchanged"] += 1
+        except Exception as e:
+            self.report.failure(
+                title="Could not decide what to keep from stale entity removal",
+                message="The source's keep function raised, so no entity is soft-deleted.",
+                context=f"job_id={self.job_id}",
+                exc=e,
+            )
+            return 0
+        for urn in selected:
+            self.add_entity_to_state("", urn)
+        self.report.stale_removal_kept_entities += len(selected)
+        for reason, count in kept_by_reason.items():
+            logger.info(f"Kept {count} entities of the last run: {reason}")
+        return len(selected)
+
+    def gen_removed_entity_workunits(
+        self,
+        keep_previous: Sequence[StaleRemovalKeepPrevious] = (),
+        kept_any: bool = False,
+    ) -> Iterable[MetadataWorkUnit]:
         if not self.is_checkpointing_enabled() or self._ignore_old_state():
             return
         logger.debug("Checking for stale entity removal.")
@@ -275,6 +350,13 @@ class StaleEntityRemovalHandler(
         cur_checkpoint_state = cast(GenericCheckpointState, cur_checkpoint.state)
 
         assert self.stateful_ingestion_config
+
+        # A failed run copies the whole previous state below, so keeps add nothing.
+        if keep_previous and not self.report.failures:
+            kept = self._keep_previous(
+                keep_previous, last_checkpoint_state, cur_checkpoint_state
+            )
+            kept_any = kept_any or kept > 0
 
         # Compute per-entity-type summary before any early-exit checks
         # so the summary is always available in the report.
@@ -293,7 +375,12 @@ class StaleEntityRemovalHandler(
             )
             copy_previous_state_and_exit = True
 
-        if not copy_previous_state_and_exit and self.report.events_produced == 0:
+        # A run that kept entities looked at the source and found them unchanged.
+        if (
+            not copy_previous_state_and_exit
+            and self.report.events_produced == 0
+            and not kept_any
+        ):
             self.report.failure(
                 title="Skipping stateful ingestion / stale entity removal",
                 message="The source did not produce any metadata. Despite stateful ingestion being enabled, we will not delete any metadata. "

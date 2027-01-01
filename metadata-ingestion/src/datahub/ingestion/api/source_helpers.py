@@ -5,6 +5,7 @@ from typing import (
     Optional,
     Set,
     Union,
+    overload,
 )
 
 from datahub.configuration.time_window_config import BaseTimeWindowConfig
@@ -14,6 +15,7 @@ from datahub.emitter.mce_builder import (
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.control_workunit import ControlWorkUnit, SourceWorkUnit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.metadata.schema_classes import (
     ChangeTypeClass,
@@ -32,17 +34,31 @@ from datahub.utilities.urns.urn import guess_entity_type
 logger = logging.getLogger(__name__)
 
 
+_WorkUnitLike = Union[
+    MetadataChangeEventClass,
+    MetadataChangeProposalWrapper,
+    MetadataWorkUnit,
+    Entity,
+]
+
+
+@overload
+def auto_workunit(stream: Iterable[_WorkUnitLike]) -> Iterable[MetadataWorkUnit]: ...
+
+
+@overload
 def auto_workunit(
-    stream: Iterable[
-        Union[
-            MetadataChangeEventClass,
-            MetadataChangeProposalWrapper,
-            MetadataWorkUnit,
-            Entity,
-        ]
-    ],
-) -> Iterable[MetadataWorkUnit]:
-    """Convert a stream of MCEs and MCPs to a stream of :class:`MetadataWorkUnit`s."""
+    stream: Iterable[Union[_WorkUnitLike, ControlWorkUnit]],
+) -> Iterable[SourceWorkUnit]: ...
+
+
+def auto_workunit(
+    stream: Iterable[Union[_WorkUnitLike, ControlWorkUnit]],
+) -> Iterable[SourceWorkUnit]:
+    """Convert a stream of MCEs and MCPs to a stream of :class:`MetadataWorkUnit`s.
+
+    Control work units pass through unchanged.
+    """
 
     for item in stream:
         if isinstance(item, MetadataChangeEventClass):
