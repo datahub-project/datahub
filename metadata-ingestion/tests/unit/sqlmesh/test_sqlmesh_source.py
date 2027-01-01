@@ -3327,6 +3327,40 @@ def test_catalog_mapping_in_prod(
     )
 
 
+@pytest.mark.parametrize(
+    ("environment", "catalog_mapping", "expected_name"),
+    [
+        ("dev-1", None, "analytics.star__dev_1.dim_developer"),
+        # Only characters that aren't letters, digits or "_" in Unicode change.
+        ("feature/é", None, "analytics.star__feature_é.dim_developer"),
+        # SQLMesh matches the patterns against the cleaned name.
+        (
+            "dev-1",
+            {"^dev_1$": "dev_catalog"},
+            "dev_catalog.star__dev_1.dim_developer",
+        ),
+    ],
+)
+def test_special_characters_in_environment_name(
+    environment: str, catalog_mapping: dict | None, expected_name: str
+) -> None:
+    workunits = _run_in_environment(
+        {"star.dim_developer": _make_mock_model()},
+        environment=environment,
+        catalog_mapping=catalog_mapping,
+        extra_config={"default_catalog": "analytics"},
+    )
+
+    assert (
+        _warehouse_sibling(
+            workunits,
+            "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,"
+            "analytics.star.dim_developer,PROD)",
+        )
+        == f"urn:li:dataset:(urn:li:dataPlatform:snowflake,{expected_name},PROD)"
+    )
+
+
 class TestEnvironmentNamingReadFailure:
     def test_read_failure_is_reported(self):
         model = _make_mock_model()

@@ -736,7 +736,9 @@ class SqlmeshSourceBase:
         catalog in every environment; outside prod the suffix is added as well.
         Auto-detected from context.config — no user configuration needed.
         """
-        env = effective.environment.lower()
+        # SQLMesh cleans the environment name like this before it matches the
+        # catalog patterns and names the views, so "dev-1" is "dev_1" in the warehouse.
+        env = re.sub(r"\W", "_", effective.environment).lower()
         parts = fqn.split(".")
 
         # environment_catalog_mapping maps env name regex → catalog name for that
