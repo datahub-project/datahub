@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -27,6 +28,10 @@ import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.entity.EntityAspectIdentifier;
 import com.linkedin.metadata.entity.storage.PrimaryStorageTestUtils;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.models.registry.RetiredNames;
+import com.linkedin.metadata.models.registry.TombstoneOrigin;
+import com.linkedin.metadata.models.registry.config.Retired;
+import com.linkedin.metadata.models.registry.config.RetiredAspect;
 import com.linkedin.metadata.utils.RetiredNamesForTests;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.TolerantHandling;
@@ -222,19 +227,35 @@ public class CassandraAspectDaoTest {
   @Test
   public void testStrictDeleteAlsoRemovesAspectsRetiredFromTheType() {
     // Rows of an aspect retired from the type stay until the cleanup runs; deleting the entity must
-    // remove them too, though the registry no longer lists the aspect.
+    // remove them too, though the registry no longer lists the aspect. Its tombstone matches
+    // without regard to case, so a differently spelled one must reach the stored rows as well.
     UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
-    final EntityRegistry registry = spy(TestOperationContexts.defaultEntityRegistry());
-    doReturn(RetiredNamesForTests.TOMBSTONE).when(registry).getRetiredNames();
-    final OperationContext retiring =
-        TestOperationContexts.systemContextNoSearchAuthorization(registry);
+    for (RetiredNames retiredNames :
+        List.of(
+            RetiredNamesForTests.TOMBSTONE,
+            RetiredNames.of(
+                new Retired(
+                    List.of(),
+                    List.of(
+                        new RetiredAspect(
+                            RetiredNamesForTests.RETIRED_ASPECT_ENTITY_TYPE,
+                            "ChartInfo",
+                            null,
+                            null))),
+                TombstoneOrigin.CORE))) {
+      reset(mockSession);
+      final EntityRegistry registry = spy(TestOperationContexts.defaultEntityRegistry());
+      doReturn(retiredNames).when(registry).getRetiredNames();
+      final OperationContext retiring =
+          TestOperationContexts.systemContextNoSearchAuthorization(registry);
 
-    final List<String> queries =
-        deletes(() -> testDao.deleteUrn(retiring, null, RetiredNamesForTests.DATASET_URN));
+      final List<String> queries =
+          deletes(() -> testDao.deleteUrn(retiring, null, RetiredNamesForTests.DATASET_URN));
 
-    assertEquals(queries.size(), 2);
-    assertTrue(queries.get(0).contains("'" + RetiredNamesForTests.RETIRED_ASPECT + "'"));
-    assertTrue(queries.get(0).contains("'status'"));
+      // The urn's whole partition, whatever the stored aspect names.
+      assertEquals(queries.size(), 1);
+      assertFalse(queries.get(0).contains(" AND "), queries.get(0));
+    }
   }
 
   private static final String URN = "urn:li:corpuser:testDeleteUnknownAspect";
