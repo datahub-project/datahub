@@ -171,11 +171,18 @@ class DatahubKafkaSink(Sink[KafkaSinkConfig, KafkaSinkReport]):
         self._rest_fallback_emitter: Optional[DataHubRestEmitter] = None
         self._rest_fallback_lock = threading.Lock()
         self._delivery_failed = threading.Event()
-        # Whether flush() has run (pipeline calls it pre-commit). close() skips a
-        # second flush when so, to avoid double-reporting the same undelivered
-        # messages. close() still flushes on paths that skip the pre-commit flush
-        # (e.g. an exception before process_commits).
+        # Whether every Kafka write so far has been flushed. The pipeline
+        # flushes pre-commit, but writes can still arrive afterwards (the
+        # completion reporter writes from a pre-shutdown callback in close()),
+        # so each queued write clears this and close() flushes again only
+        # when something was written since the last flush. That avoids both
+        # dropping post-flush writes and double-reporting the same
+        # undelivered messages when nothing new was written.
         self._flushed = False
+        # Undelivered count already reported by an earlier flush(). A later
+        # flush (close(), after post-flush writes) reports only the increase,
+        # so messages still queued from before are not counted twice.
+        self._reported_undelivered = 0
 
     def _get_rest_fallback_emitter(self) -> DataHubRestEmitter:
         if self._rest_fallback_emitter is None:
@@ -186,6 +193,15 @@ class DatahubKafkaSink(Sink[KafkaSinkConfig, KafkaSinkReport]):
                         self.config.rest_fallback
                     )
         return self._rest_fallback_emitter
+
+    def _emit_to_kafka(
+        self,
+        record: Union[MetadataChangeProposal, MetadataChangeProposalWrapper],
+        callback: KafkaOnDelivery,
+    ) -> None:
+        self.emitter.emit(record, callback=callback)
+        # Queued but not flushed yet, even if an earlier flush() already ran.
+        self._flushed = False
 
     def _emit_mcp_via_rest_fallback(
         self,
@@ -300,7 +316,15 @@ class DatahubKafkaSink(Sink[KafkaSinkConfig, KafkaSinkReport]):
                 # reach GMS before an earlier Kafka UPSERT is replayed.
                 # DELETE-heavy recipes should be aware of this.
                 try:
-                    undelivered = self.emitter.flush_with_undelivered_count()
+                    undelivered = int(self.emitter.flush_with_undelivered_count())
+                    # This drain bypasses flush() reporting; keep the
+                    # already-reported baseline from going stale above the
+                    # current queue, or a later lost write could be hidden
+                    # by the delta. Never raise it here: unreported
+                    # undelivered messages are still flush()'s to report.
+                    self._reported_undelivered = min(
+                        self._reported_undelivered, undelivered
+                    )
                 except Exception as flush_err:
                     kafka_callback.report_emit_failure(
                         Exception(
@@ -373,9 +397,9 @@ class DatahubKafkaSink(Sink[KafkaSinkConfig, KafkaSinkReport]):
                 try:
                     for mcp in mcps:
                         try:
-                            self.emitter.emit(
+                            self._emit_to_kafka(
                                 mcp,
-                                callback=agg_callback.kafka_callback,
+                                agg_callback.kafka_callback,
                             )
                         except MessageTooLargeError:
                             # Oversize aspect: degrade to REST fallback for parity with
@@ -413,9 +437,9 @@ class DatahubKafkaSink(Sink[KafkaSinkConfig, KafkaSinkReport]):
                     raise
             else:
                 try:
-                    self.emitter.emit(
+                    self._emit_to_kafka(
                         record,
-                        callback=kafka_callback.kafka_callback,
+                        kafka_callback.kafka_callback,
                     )
                 except MessageTooLargeError:
                     # Oversize aspect: degrade to REST fallback for parity with the
@@ -436,7 +460,7 @@ class DatahubKafkaSink(Sink[KafkaSinkConfig, KafkaSinkReport]):
         # committed for writes that never landed) and again from close(). Any
         # messages still undelivered are lost on process exit, so reporting them
         # is what prevents a silent success-with-data-loss.
-        undelivered = self.emitter.flush_with_undelivered_count()
+        undelivered = int(self.emitter.flush_with_undelivered_count())
         # Surface backpressure + drops in the run report, not just logs.
         self.report.kafka_backpressure_engagements = (
             self.emitter.backpressure_engagements
@@ -444,10 +468,12 @@ class DatahubKafkaSink(Sink[KafkaSinkConfig, KafkaSinkReport]):
         self.report.kafka_backpressure_blocked_seconds = (
             self.emitter.backpressure_blocked_seconds
         )
-        if undelivered:
-            self.report.kafka_undelivered += undelivered
+        newly_undelivered = max(0, undelivered - self._reported_undelivered)
+        self._reported_undelivered = undelivered
+        if newly_undelivered:
+            self.report.kafka_undelivered += newly_undelivered
             self.report.report_failure(
-                f"{undelivered} message(s) not delivered to Kafka "
+                f"{newly_undelivered} message(s) not delivered to Kafka "
                 "(broker unreachable?); this metadata was dropped."
             )
         # Mark flushed only after the drain completes, so a raising flush does
@@ -455,9 +481,11 @@ class DatahubKafkaSink(Sink[KafkaSinkConfig, KafkaSinkReport]):
         self._flushed = True
 
     def close(self) -> None:
-        super().close()
-        # Skip if the pipeline already flushed pre-commit, to avoid
+        # Pre-shutdown callbacks run first and may write (the completion
+        # reporter does); those writes clear _flushed, so flush after them.
+        # Skip only when nothing was written since the last flush, to avoid
         # double-reporting the same undelivered messages.
+        super().close()
         if not self._flushed:
             self.flush()
         if self._rest_fallback_emitter is not None:
