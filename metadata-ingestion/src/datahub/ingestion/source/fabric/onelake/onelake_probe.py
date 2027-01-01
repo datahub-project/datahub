@@ -122,6 +122,10 @@ class FabricOneLakeMetadataProbe(ProbeProviderBase):
                 FabricAuthHelper(config.credential),
                 timeout=config.api_timeout,
                 report=FabricOneLakeClientReport(),
+                # The probe shows names and ids only, so the per-item owner and
+                # label calls would cost requests it never uses.
+                include_owners=False,
+                include_sensitivity_labels=False,
             ),
             config,
         )

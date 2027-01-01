@@ -17,6 +17,10 @@ from datahub.ingestion.source.common.subtypes import (
     DatasetSubTypes,
     GenericContainerSubTypes,
 )
+from datahub.ingestion.source.fabric.common.ownership import FabricOwnershipConfigMixin
+from datahub.ingestion.source.fabric.common.sensitivity import (
+    FabricSensitivityLabelConfigMixin,
+)
 from datahub.ingestion.source.fabric.onelake.filter_names import (
     qualified_filter_name,
 )
@@ -160,6 +164,8 @@ class FabricOneLakeSourceConfig(
     StatefulIngestionConfigBase,
     DatasetSourceConfigMixin,
     LowerCaseDatasetUrnConfigMixin,
+    FabricOwnershipConfigMixin,
+    FabricSensitivityLabelConfigMixin,
 ):
     """Configuration for Fabric OneLake source.
 
