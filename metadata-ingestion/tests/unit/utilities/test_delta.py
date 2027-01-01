@@ -57,3 +57,33 @@ def test_delta_map_type_nested() -> None:
         )
         == "array<map<integer,array<string>>>"
     )
+
+
+def test_delta_map_type_struct_key() -> None:
+    assert (
+        delta_type_to_hive_type(
+            {
+                "type": "map",
+                "keyType": {
+                    "type": "struct",
+                    "fields": [
+                        {
+                            "name": "id",
+                            "type": "long",
+                            "nullable": True,
+                            "metadata": {},
+                        },
+                        {
+                            "name": "region",
+                            "type": "string",
+                            "nullable": True,
+                            "metadata": {},
+                        },
+                    ],
+                },
+                "valueType": "string",
+                "valueContainsNull": True,
+            }
+        )
+        == "map<struct<id:long,region:string>,string>"
+    )
