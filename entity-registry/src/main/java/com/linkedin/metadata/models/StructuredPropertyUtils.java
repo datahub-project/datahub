@@ -618,14 +618,8 @@ public class StructuredPropertyUtils {
       @Nullable OperationFingerprint opContext,
       Map<Urn, StructuredProperties> properties,
       AspectRetriever aspectRetriever) {
-    final Set<Urn> structuredPropertiesUrns =
-        properties.values().stream()
-            .flatMap(structuredProperties -> structuredProperties.getProperties().stream())
-            .map(StructuredPropertyValueAssignment::getPropertyUrn)
-            .collect(Collectors.toSet());
-
     final Set<Urn> removedUrns =
-        getRemovedUrns(opContext, structuredPropertiesUrns, aspectRetriever);
+        getRemovedPropertyUrns(opContext, properties.values(), aspectRetriever);
 
     return properties.entrySet().stream()
         .map(
@@ -633,6 +627,37 @@ public class StructuredPropertyUtils {
                 Pair.of(
                     entry.getKey(), filterSoftDelete(entry.getValue(), removedUrns).getSecond()))
         .collect(Collectors.toMap(Pair::getKey, Pair::getValue));
+  }
+
+  /**
+   * Filter each structured properties value separately, in input order. Unlike the map variant,
+   * this keeps multiple versions of the same entity distinct. Inputs are mutated in place.
+   *
+   * @return whether assignments were filtered, aligned with {@code properties}
+   */
+  public static List<Boolean> filterSoftDelete(
+      @Nullable OperationFingerprint opContext,
+      List<StructuredProperties> properties,
+      AspectRetriever aspectRetriever) {
+    final Set<Urn> removedUrns = getRemovedPropertyUrns(opContext, properties, aspectRetriever);
+
+    return properties.stream()
+        .map(
+            structuredProperties -> filterSoftDelete(structuredProperties, removedUrns).getSecond())
+        .collect(Collectors.toList());
+  }
+
+  private static Set<Urn> getRemovedPropertyUrns(
+      @Nullable OperationFingerprint opContext,
+      Collection<StructuredProperties> properties,
+      AspectRetriever aspectRetriever) {
+    final Set<Urn> structuredPropertiesUrns =
+        properties.stream()
+            .flatMap(structuredProperties -> structuredProperties.getProperties().stream())
+            .map(StructuredPropertyValueAssignment::getPropertyUrn)
+            .collect(Collectors.toSet());
+
+    return getRemovedUrns(opContext, structuredPropertiesUrns, aspectRetriever);
   }
 
   private static Pair<StructuredProperties, Boolean> filterSoftDelete(

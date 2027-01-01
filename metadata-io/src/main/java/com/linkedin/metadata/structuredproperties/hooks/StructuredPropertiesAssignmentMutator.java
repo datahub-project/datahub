@@ -14,6 +14,8 @@ import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import com.linkedin.util.Pair;
 import java.util.Collection;
+import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -41,18 +43,24 @@ public class StructuredPropertiesAssignmentMutator extends MutationHook {
       @Nonnull OperationFingerprint operationContext,
       @Nonnull Collection<ReadItem> items,
       @Nonnull RetrieverContext retrieverContext) {
-    Map<Urn, StructuredProperties> entityStructuredPropertiesMap =
-        items.stream()
-            .filter(i -> i.getRecordTemplate() != null)
-            .map(i -> Pair.of(i.getUrn(), i.getAspect(StructuredProperties.class)))
-            .collect(Collectors.toMap(Pair::getKey, Pair::getValue));
-
-    Map<Urn, Boolean> mutatedEntityStructuredPropertiesMap =
+    // A versioned read can carry several versions of the same URN, so filter each item
+    // separately instead of keying by URN.
+    List<ReadItem> itemsWithRecord =
+        items.stream().filter(i -> i.getRecordTemplate() != null).collect(Collectors.toList());
+    List<Boolean> mutated =
         StructuredPropertyUtils.filterSoftDelete(
-            operationContext, entityStructuredPropertiesMap, retrieverContext.getAspectRetriever());
+            operationContext,
+            itemsWithRecord.stream()
+                .map(i -> i.getAspect(StructuredProperties.class))
+                .collect(Collectors.toList()),
+            retrieverContext.getAspectRetriever());
 
-    return items.stream()
-        .map(i -> Pair.of(i, mutatedEntityStructuredPropertiesMap.getOrDefault(i.getUrn(), false)));
+    Map<ReadItem, Boolean> mutatedByItem = new IdentityHashMap<>();
+    for (int index = 0; index < itemsWithRecord.size(); index++) {
+      mutatedByItem.put(itemsWithRecord.get(index), mutated.get(index));
+    }
+
+    return items.stream().map(i -> Pair.of(i, mutatedByItem.getOrDefault(i, false)));
   }
 
   @Override

@@ -4,6 +4,7 @@ import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASP
 import static org.testng.Assert.*;
 
 import com.datahub.context.OperationFingerprint;
+import com.linkedin.common.Status;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.entity.Aspect;
@@ -364,5 +365,47 @@ public class StructuredPropertyUtilsTest {
                 OperationFingerprint.EMPTY, "structuredProperties.score", retriever)
             .orElseThrow(),
         "structuredProperties.score");
+  }
+
+  @Test
+  public void testFilterSoftDeleteKeepsVersionsSeparate() throws URISyntaxException {
+    Urn keptUrn = Urn.createFromString("urn:li:structuredProperty:kept");
+    Urn removedUrn = Urn.createFromString("urn:li:structuredProperty:removed");
+    MockAspectRetriever retriever =
+        new MockAspectRetriever(Map.of(removedUrn, List.of(new Status().setRemoved(true))));
+
+    StructuredProperties latest = structuredProperties(keptUrn, removedUrn);
+    StructuredProperties older = structuredProperties(keptUrn);
+
+    List<Boolean> filtered =
+        StructuredPropertyUtils.filterSoftDelete(
+            OperationFingerprint.EMPTY, List.of(latest, older), retriever);
+
+    assertEquals(filtered, List.of(true, false));
+    assertEquals(latest.getProperties().size(), 1);
+    assertEquals(latest.getProperties().get(0).getPropertyUrn(), keptUrn);
+    assertEquals(older.getProperties().size(), 1);
+
+    Urn entityUrn = Urn.createFromString("urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD)");
+    StructuredProperties byEntity = structuredProperties(keptUrn, removedUrn);
+    Map<Urn, Boolean> filteredByEntity =
+        StructuredPropertyUtils.filterSoftDelete(
+            OperationFingerprint.EMPTY, Map.of(entityUrn, byEntity), retriever);
+
+    assertEquals(filteredByEntity, Map.of(entityUrn, true));
+    assertEquals(byEntity.getProperties().size(), 1);
+    assertEquals(byEntity.getProperties().get(0).getPropertyUrn(), keptUrn);
+  }
+
+  private static StructuredProperties structuredProperties(Urn... propertyUrns) {
+    StructuredPropertyValueAssignmentArray assignments =
+        new StructuredPropertyValueAssignmentArray();
+    for (Urn propertyUrn : propertyUrns) {
+      assignments.add(
+          new StructuredPropertyValueAssignment()
+              .setPropertyUrn(propertyUrn)
+              .setValues(new PrimitivePropertyValueArray(PrimitivePropertyValue.create(1.0))));
+    }
+    return new StructuredProperties().setProperties(assignments);
   }
 }
