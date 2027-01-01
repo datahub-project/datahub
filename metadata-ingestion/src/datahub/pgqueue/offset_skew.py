@@ -25,12 +25,8 @@ class PartitionOffsetSkew:
 
 
 def offset_ahead_by(*, committed_offset: int, max_seq: int) -> int:
-    """How far a committed offset is past the log, or 0 when the consumer is not stuck.
-
-    An empty log (``max_seq`` 0) is not a skew: retention can drop every message of a quiet
-    partition, and the next enqueue continues after the committed offset.
-    """
-    return 0 if max_seq <= 0 else max(0, committed_offset - max_seq)
+    """How far a committed offset is past the log, or 0 when the consumer is not stuck."""
+    return max(0, committed_offset - max_seq)
 
 
 def warn_if_ahead(skew: PartitionOffsetSkew) -> None:

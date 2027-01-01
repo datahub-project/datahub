@@ -18,6 +18,9 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public final class PgQueueSqlSetupSupport {
 
+  /** The migration that empties the default partition. */
+  private static final String RECOVERY_VERSION = "V003";
+
   private PgQueueSqlSetupSupport() {}
 
   public static void upsertTopicCatalog(
@@ -93,7 +96,7 @@ public final class PgQueueSqlSetupSupport {
   /**
    * Describes what an upgrade has to do with messages in the default partition, where they land
    * when partition maintenance fails. Moving them locks the queue, so operators should know
-   * beforehand.
+   * beforehand. Once the upgrade is done, only retention moves them.
    */
   @Nonnull
   public static List<String> describeDefaultPartition(
@@ -131,8 +134,14 @@ public final class PgQueueSqlSetupSupport {
               + rows
               + " messages ("
               + size
-              + ") are in the default partition and will be moved to regular partitions."
-              + " Producers and consumers wait until this is done.");
+              + ") are in the default partition"
+              + (isApplied(connection, schema, tablePrefix, RECOVERY_VERSION)
+                  ? ". The next runs of "
+                      + tablePrefix
+                      + "_apply_retention() move them to regular partitions; check that it is"
+                      + " scheduled."
+                  : " and will be moved to regular partitions. Producers and consumers wait until"
+                      + " this is done."));
       try (ResultSet rs =
           st.executeQuery(
               "SELECT e.extversion FROM pg_extension e WHERE e.extname = 'pg_partman' AND NOT EXISTS ("
@@ -176,11 +185,10 @@ public final class PgQueueSqlSetupSupport {
                   + qualifiedTable(schema, tablePrefix + "_consumer_offset")
                   + " o JOIN "
                   + qualifiedTable(schema, tablePrefix + "_topic")
-                  + " t ON t.id = o.topic_id JOIN (SELECT topic_id, partition_id,"
-                  + " MAX(enqueue_seq) AS newest FROM "
+                  + " t ON t.id = o.topic_id CROSS JOIN LATERAL (SELECT enqueue_seq AS newest FROM "
                   + message
-                  + " GROUP BY topic_id, partition_id) m ON m.topic_id = o.topic_id"
-                  + " AND m.partition_id = o.partition_id WHERE o.offset_value > m.newest"
+                  + " WHERE topic_id = o.topic_id AND partition_id = o.partition_id"
+                  + " ORDER BY enqueue_seq DESC LIMIT 1) m WHERE o.offset_value > m.newest"
                   + " ORDER BY 1, 2, 3")) {
         while (rs.next()) {
           lines.add(
@@ -193,6 +201,27 @@ public final class PgQueueSqlSetupSupport {
       }
     }
     return lines;
+  }
+
+  private static boolean isApplied(
+      Connection connection, String schema, String tablePrefix, String version)
+      throws SQLException {
+    String ledger = qualifiedTable(schema, tablePrefix + "_schema_migration");
+    try (PreparedStatement exists = connection.prepareStatement("SELECT to_regclass(?)")) {
+      exists.setString(1, ledger);
+      try (ResultSet rs = exists.executeQuery()) {
+        if (!rs.next() || rs.getString(1) == null) {
+          return false;
+        }
+      }
+    }
+    try (PreparedStatement ps =
+        connection.prepareStatement("SELECT 1 FROM " + ledger + " WHERE version = ?")) {
+      ps.setString(1, version);
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next();
+      }
+    }
   }
 
   private static String qualifiedTable(String schema, String table) {

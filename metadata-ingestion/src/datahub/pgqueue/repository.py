@@ -169,6 +169,8 @@ class PgQueueRepository:
         self._maintenance_status = f'"{schema}".{table_prefix}_maintenance_status'
         self._apply_retention = qualified_apply_retention_function(schema, table_prefix)
         self._lease = qualified_table(schema, table_prefix, "message_group_lease")
+        self._sequence = qualified_table(schema, table_prefix, "message_sequence")
+        self._has_message_sequence = False
         # Per-process caches for immutable catalog rows (aligned with Java EbeanPostgresMetadataQueueStore).
         self._content_type_id_by_mime: Dict[str, int] = {}
         self._topic_row_by_name: Dict[str, TopicRow] = {}
@@ -552,13 +554,30 @@ class PgQueueRepository:
                 return 0
             return int(row[0])
 
+    def _last_sequences(self, conn: PGConnection) -> str:
+        """Table with the highest ``enqueue_seq`` ever used per topic partition.
+
+        Before the setup step of this release has run there is only the message table.
+        """
+        if not self._has_message_sequence:
+            with conn.cursor() as cur:
+                cur.execute("SELECT to_regclass(%s) IS NOT NULL", (self._sequence,))
+                row = cur.fetchone()
+                self._has_message_sequence = row is not None and bool(row[0])
+        if self._has_message_sequence:
+            return self._sequence
+        return (
+            "(SELECT topic_id, partition_id, MAX(enqueue_seq) AS last_seq "
+            f"FROM {self._message} GROUP BY topic_id, partition_id) s"
+        )
+
     def _load_max_enqueue_seq(
         self, conn: PGConnection, topic_id: int, partition_id: int
     ) -> int:
         with conn.cursor() as cur:
             cur.execute(
                 f"""
-                SELECT COALESCE(MAX(enqueue_seq), 0) FROM {self._message}
+                SELECT last_seq FROM {self._last_sequences(conn)}
                 WHERE topic_id = %s AND partition_id = %s
                 """,
                 (topic_id, partition_id),
@@ -575,10 +594,8 @@ class PgQueueRepository:
         with conn.cursor() as cur:
             cur.execute(
                 f"""
-                SELECT partition_id, COALESCE(MAX(enqueue_seq), 0)
-                FROM {self._message}
+                SELECT partition_id, last_seq FROM {self._last_sequences(conn)}
                 WHERE topic_id = %s
-                GROUP BY partition_id
                 """,
                 (topic_id,),
             )

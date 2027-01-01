@@ -32,7 +32,10 @@ BEGIN
 
     EXECUTE format(
         'UPDATE %I.part_config SET retention = ($1 + 2 * partition_interval::interval)::text, '
-            || 'retention_keep_table = false, retention_keep_index = false WHERE parent_table = $2',
+            || 'retention_keep_table = false, retention_keep_index = false WHERE parent_table = $2 '
+            -- No row lock if nothing changes: retention calls this on every run
+            || 'AND (retention, retention_keep_table, retention_keep_index) IS DISTINCT FROM '
+            || '(($1 + 2 * partition_interval::interval)::text, false, false)',
         partman_schema
     ) USING longest, '__PARTMAN_PARENT_QUALIFIED__';
 END;
@@ -40,54 +43,101 @@ $fn$;
 
 -- Moves offsets past messages that were deleted before the group read them, up to the first message that is left and not
 -- acked. Otherwise the lag of a slow group would never go down, and the group would block the deletes of consumed
--- messages. One statement, so that last_seq and the messages come from the same snapshot.
+-- messages. skipped_messages counts what a group has not read, for groups that already had an offset: a new group did not
+-- miss the messages from before it existed. Messages that were acked out of order count too, because nothing tells them
+-- apart once they are deleted. One statement, so that last_seq and the messages come from the same snapshot.
 CREATE OR REPLACE FUNCTION __PGQUEUE_PREFIX___skip_deleted_messages()
 RETURNS void
 LANGUAGE plpgsql
 SET search_path = __PGQUEUE_SCHEMA__, public
 SET lock_timeout = '500ms'
+-- Compiling the query takes over a second, running it a few milliseconds, and the queue may be locked
+SET jit = off
 AS $fn$
+DECLARE
+    gap record;
 BEGIN
-    INSERT INTO __PGQUEUE_PREFIX___consumer_offset AS co (consumer_group, topic_id, partition_id, offset_value)
-    SELECT g.consumer_group, s.topic_id, s.partition_id, COALESCE(next_unread.enqueue_seq - 1, s.last_seq)
-    FROM (
-        SELECT consumer_group, topic_id FROM __PGQUEUE_PREFIX___consumer_registration
-        UNION
-        SELECT consumer_group, topic_id FROM __PGQUEUE_PREFIX___consumer_offset
-    ) g
-    INNER JOIN __PGQUEUE_PREFIX___message_sequence s ON s.topic_id = g.topic_id
-    LEFT JOIN __PGQUEUE_PREFIX___consumer_offset cur
-        ON cur.consumer_group = g.consumer_group
-        AND cur.topic_id = s.topic_id
-        AND cur.partition_id = s.partition_id
-    LEFT JOIN LATERAL (
-        SELECT m.enqueue_seq
-        FROM __PGQUEUE_PREFIX___message m
-        WHERE m.topic_id = s.topic_id
-            AND m.partition_id = s.partition_id
-            AND m.enqueue_seq > COALESCE(cur.offset_value, 0)
-            AND NOT EXISTS (
-                SELECT 1
-                FROM __PGQUEUE_PREFIX___message_group_lease l
-                WHERE l.message_id = m.id
-                    AND l.message_enqueued_at = m.enqueued_at
-                    AND l.consumer_group = g.consumer_group
-                    AND l.lock_owner = '__acked__'
-            )
-        ORDER BY m.enqueue_seq
-        LIMIT 1
-    ) next_unread ON true
-    WHERE COALESCE(next_unread.enqueue_seq - 1, s.last_seq) > COALESCE(cur.offset_value, 0)
-    ON CONFLICT (consumer_group, topic_id, partition_id)
-        DO UPDATE SET offset_value = GREATEST(co.offset_value, EXCLUDED.offset_value)
-        -- The subquery sees the offset that this was computed from; if it was reset since, keep the reset
-        WHERE co.offset_value >= COALESCE((
-            SELECT o.offset_value
-            FROM __PGQUEUE_PREFIX___consumer_offset o
-            WHERE o.consumer_group = co.consumer_group
-                AND o.topic_id = co.topic_id
-                AND o.partition_id = co.partition_id
-        ), 0);
+    FOR gap IN
+        WITH target AS MATERIALIZED (
+            SELECT
+                g.consumer_group,
+                s.topic_id,
+                s.partition_id,
+                cur.offset_value AS old_offset,
+                COALESCE(next_unread.enqueue_seq - 1, s.last_seq) AS new_offset
+            FROM (
+                SELECT consumer_group, topic_id FROM __PGQUEUE_PREFIX___consumer_registration
+                UNION
+                SELECT consumer_group, topic_id FROM __PGQUEUE_PREFIX___consumer_offset
+            ) g
+            INNER JOIN __PGQUEUE_PREFIX___message_sequence s ON s.topic_id = g.topic_id
+            LEFT JOIN __PGQUEUE_PREFIX___consumer_offset cur
+                ON cur.consumer_group = g.consumer_group
+                AND cur.topic_id = s.topic_id
+                AND cur.partition_id = s.partition_id
+            LEFT JOIN LATERAL (
+                SELECT m.enqueue_seq
+                FROM __PGQUEUE_PREFIX___message m
+                WHERE m.topic_id = s.topic_id
+                    AND m.partition_id = s.partition_id
+                    AND m.enqueue_seq > COALESCE(cur.offset_value, 0)
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM __PGQUEUE_PREFIX___message_group_lease l
+                        WHERE l.message_id = m.id
+                            AND l.message_enqueued_at = m.enqueued_at
+                            AND l.consumer_group = g.consumer_group
+                            AND l.lock_owner = '__acked__'
+                    )
+                ORDER BY m.enqueue_seq
+                LIMIT 1
+            ) next_unread ON true
+            WHERE COALESCE(next_unread.enqueue_seq - 1, s.last_seq) > COALESCE(cur.offset_value, 0)
+        ),
+        moved AS (
+            INSERT INTO __PGQUEUE_PREFIX___consumer_offset AS co (consumer_group, topic_id, partition_id, offset_value)
+            SELECT consumer_group, topic_id, partition_id, new_offset
+            FROM target
+            ON CONFLICT (consumer_group, topic_id, partition_id)
+                DO UPDATE SET offset_value = GREATEST(co.offset_value, EXCLUDED.offset_value)
+                -- The subquery sees the offset that this was computed from; if it was reset since, keep the reset
+                WHERE co.offset_value >= COALESCE((
+                    SELECT o.offset_value
+                    FROM __PGQUEUE_PREFIX___consumer_offset o
+                    WHERE o.consumer_group = co.consumer_group
+                        AND o.topic_id = co.topic_id
+                        AND o.partition_id = co.partition_id
+                ), 0)
+            RETURNING co.consumer_group, co.topic_id, co.partition_id
+        ),
+        counted AS (
+            SELECT
+                t.consumer_group,
+                t.topic_id,
+                t.partition_id,
+                t.new_offset - t.old_offset - (
+                    SELECT COUNT(*)
+                    FROM __PGQUEUE_PREFIX___message m
+                    WHERE m.topic_id = t.topic_id
+                        AND m.partition_id = t.partition_id
+                        AND m.enqueue_seq > t.old_offset
+                        AND m.enqueue_seq <= t.new_offset
+                ) AS skipped
+            FROM target t
+            INNER JOIN moved USING (consumer_group, topic_id, partition_id)
+            WHERE t.old_offset IS NOT NULL
+        )
+        INSERT INTO __PGQUEUE_PREFIX___skipped_messages AS sm (consumer_group, topic_id, partition_id, skipped_count, last_skipped_at)
+        SELECT consumer_group, topic_id, partition_id, skipped, clock_timestamp()
+        FROM counted
+        WHERE skipped > 0
+        ON CONFLICT (consumer_group, topic_id, partition_id) DO UPDATE
+            SET skipped_count = sm.skipped_count + EXCLUDED.skipped_count, last_skipped_at = EXCLUDED.last_skipped_at
+        RETURNING sm.consumer_group, sm.topic_id, sm.partition_id, sm.skipped_count
+    LOOP
+        RAISE WARNING 'pgQueue: messages were deleted before consumer group % read them (topic_id %, partition %); % in total',
+            gap.consumer_group, gap.topic_id, gap.partition_id, gap.skipped_count;
+    END LOOP;
 END;
 $fn$;
 
@@ -120,6 +170,68 @@ BEGIN
 END;
 $fn$;
 
+CREATE OR REPLACE FUNCTION __PGQUEUE_PREFIX___default_partition_has_rows()
+RETURNS boolean
+LANGUAGE plpgsql
+SET search_path = __PGQUEUE_SCHEMA__, public
+AS $fn$
+DECLARE
+    default_partition regclass;
+    has_rows boolean := false;
+BEGIN
+    SELECT i.inhrelid::regclass INTO default_partition
+    FROM pg_inherits i
+    JOIN pg_class c ON c.oid = i.inhrelid
+    WHERE i.inhparent = '__PARTMAN_PARENT_QUALIFIED__'::regclass
+        AND pg_get_expr(c.relpartbound, c.oid) = 'DEFAULT';
+
+    IF default_partition IS NOT NULL THEN
+        EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s)', default_partition) INTO has_rows;
+    END IF;
+    RETURN has_rows;
+END;
+$fn$;
+
+-- Whether there is something to move, create or drop. Partition maintenance locks the whole queue, and while it waits for
+-- that, e.g. because of a long transaction, producers and consumers queue up behind it. Most runs have nothing to do.
+CREATE OR REPLACE FUNCTION __PGQUEUE_PREFIX___partition_work_pending()
+RETURNS boolean
+LANGUAGE plpgsql
+SET search_path = __PGQUEUE_SCHEMA__, public
+AS $fn$
+DECLARE
+    partman_schema text;
+    part_interval interval;
+    premake_count int;
+    keep interval;
+    oldest_end timestamptz;
+    newest_start timestamptz;
+BEGIN
+    SELECT n.nspname INTO partman_schema
+    FROM pg_extension e
+    JOIN pg_namespace n ON n.oid = e.extnamespace
+    WHERE e.extname = 'pg_partman';
+
+    EXECUTE format(
+        'SELECT partition_interval::interval, premake, retention::interval FROM %I.part_config WHERE parent_table = $1',
+        partman_schema
+    ) INTO part_interval, premake_count, keep USING '__PARTMAN_PARENT_QUALIFIED__';
+
+    SELECT MIN(bounds[2]::timestamptz), MAX(bounds[1]::timestamptz) INTO oldest_end, newest_start
+    FROM pg_inherits i
+    JOIN pg_class c ON c.oid = i.inhrelid
+    CROSS JOIN LATERAL regexp_match(
+        pg_get_expr(c.relpartbound, c.oid), $re$FROM \('([^']+)'\) TO \('([^']+)'\)$re$
+    ) bounds
+    WHERE i.inhparent = '__PARTMAN_PARENT_QUALIFIED__'::regclass;
+
+    -- NULL, i.e. not registered or no partitions: let maintenance find out what is wrong
+    RETURN COALESCE(newest_start < now() + (premake_count - 1) * part_interval, true)
+        OR COALESCE(oldest_end < now() - keep, false)
+        OR __PGQUEUE_PREFIX___default_partition_has_rows();
+END;
+$fn$;
+
 CREATE OR REPLACE FUNCTION __PGQUEUE_PREFIX___apply_retention()
 RETURNS void
 LANGUAGE plpgsql
@@ -131,6 +243,8 @@ DECLARE
     i int := 0;
     batch int := __BATCH_DELETE_LIMIT__;
     maintenance_start timestamptz;
+    moved bigint;
+    rows_left boolean := false;
 BEGIN
     -- Leases of messages that an earlier run deleted; no foreign key cascades to them. A lease is only inserted after its
     -- message is committed, so a statement that sees the lease also sees the message if it still exists. Not those of
@@ -362,16 +476,29 @@ BEGIN
 
     -- Keep the deletes above even when partition maintenance fails.
     BEGIN
-        PERFORM __PGQUEUE_PREFIX___lock_for_maintenance(10);
         PERFORM __PGQUEUE_PREFIX___sync_partition_retention();
-        PERFORM __PGQUEUE_PREFIX___drain_default_partition();
-        maintenance_start := clock_timestamp();
+        IF __PGQUEUE_PREFIX___partition_work_pending() THEN
+            PERFORM __PGQUEUE_PREFIX___lock_for_maintenance(10);
+            -- Again: a topic may have changed before the lock
+            PERFORM __PGQUEUE_PREFIX___sync_partition_retention();
+            -- A few intervals per run, because the queue is locked meanwhile. More than one, so that a daily run catches up.
+            moved := __PGQUEUE_PREFIX___drain_default_partition(3);
+            rows_left := moved > 0 AND __PGQUEUE_PREFIX___default_partition_has_rows();
+            IF NOT rows_left THEN
+                maintenance_start := clock_timestamp();
 __PGQUEUE_APPLY_RETENTION_PARTMAN_TAIL__
-        IF COALESCE(__PGQUEUE_PREFIX___last_partman_run() < maintenance_start, true) THEN
-            RAISE EXCEPTION 'pg_partman returned without maintaining the message table';
+                IF COALESCE(__PGQUEUE_PREFIX___last_partman_run() < maintenance_start, true) THEN
+                    RAISE EXCEPTION 'pg_partman returned without maintaining the message table';
+                END IF;
+            END IF;
         END IF;
-        UPDATE __PGQUEUE_PREFIX___maintenance_status
-        SET last_success_at = clock_timestamp(), consecutive_failures = 0, consecutive_skips = 0;
+        IF rows_left THEN
+            -- Neither a success nor a skip: it goes on with the next run
+            RAISE NOTICE 'pgQueue: moved % rows out of the default partition; the next retention run continues', moved;
+        ELSE
+            UPDATE __PGQUEUE_PREFIX___maintenance_status
+            SET last_success_at = clock_timestamp(), consecutive_failures = 0, consecutive_skips = 0;
+        END IF;
     EXCEPTION WHEN lock_not_available THEN
         UPDATE __PGQUEUE_PREFIX___maintenance_status
         SET last_skip_at = clock_timestamp(), last_skip_message = SQLERRM, consecutive_skips = consecutive_skips + 1;
@@ -382,7 +509,7 @@ __PGQUEUE_APPLY_RETENTION_PARTMAN_TAIL__
             SQLERRM, SQLSTATE;
     END;
 
-    -- Also when maintenance failed, because the deletes above leave gaps too. No locks to wait for when it succeeded.
+    -- Also when maintenance failed, because the deletes above leave gaps too.
     BEGIN
         PERFORM __PGQUEUE_PREFIX___skip_deleted_messages();
     EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
@@ -408,7 +535,8 @@ BEGIN
                 c.oid IN (SELECT relid FROM pg_partition_tree('__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___message'::regclass))
                 OR c.oid IN (
                     '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___message_sequence'::regclass,
-                    '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___maintenance_status'::regclass
+                    '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___maintenance_status'::regclass,
+                    '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___skipped_messages'::regclass
                 )
             )
         UNION ALL
@@ -420,10 +548,12 @@ BEGIN
                 '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___lock_for_maintenance(int, boolean)'::regprocedure,
                 '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___assign_enqueue_seq()'::regprocedure,
                 '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___record_maintenance_failure(text, text)'::regprocedure,
-                '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___drain_default_partition()'::regprocedure,
+                '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___drain_default_partition(int)'::regprocedure,
                 '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___sync_partition_retention()'::regprocedure,
                 '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___skip_deleted_messages()'::regprocedure,
                 '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___last_partman_run()'::regprocedure,
+                '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___default_partition_has_rows()'::regprocedure,
+                '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___partition_work_pending()'::regprocedure,
                 '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___apply_retention()'::regprocedure
             )
     LOOP

@@ -2,6 +2,7 @@ package com.linkedin.metadata.sqlsetup.postgres.pgqueue;
 
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -218,12 +219,61 @@ public class PgQueueRetentionIT {
     replacePartitions(-8, -2);
     enqueue(3);
     assertEquals(count(MESSAGE + "_default"), 3L);
+    try (Connection connection = database.dataSource().getConnection()) {
+      String line =
+          PgQueueSqlSetupSupport.describeDefaultPartition(connection, "queue", "metadata_queue")
+              .get(0);
+      assertTrue(line.contains("apply_retention() move them"), line);
+      connection.commit();
+    }
 
     store.applyRetention();
 
     assertEquals(count(MESSAGE + "_default"), 0L);
     assertTrue(partitionDays().containsAll(List.of(0L, 1L, 2L, 3L, 4L)), "" + partitionDays());
     assertEquals(consume(), sequence(1, 3));
+  }
+
+  /** Each run locks the queue only for a few partition intervals. */
+  @Test
+  public void largeDefaultPartitionIsMovedInSeveralRuns() throws Exception {
+    replacePartitions(-12, -9);
+    for (int day = -7; day <= 0; day++) {
+      insertMessages(day, day + 8, 1);
+    }
+    String status = "queue.metadata_queue_maintenance_status";
+
+    execute("SELECT queue.metadata_queue_drain_default_partition(1)");
+    assertEquals(count(MESSAGE + "_default"), 7L);
+
+    setTopicRetention(Duration.ofDays(30));
+    for (long left : List.of(4L, 1L)) {
+      store.applyRetention();
+      assertEquals(count(MESSAGE + "_default"), left);
+      assertEquals(count(status + " WHERE last_success_at IS NULL AND consecutive_skips = 0"), 1L);
+      assertTrue(store.partitionMaintenanceFailure().isEmpty());
+    }
+    store.applyRetention();
+
+    assertEquals(count(MESSAGE + "_default"), 0L);
+    assertMaintainedWithoutSkips();
+    assertTrue(partitionDays().containsAll(List.of(0L, 1L, 2L, 3L, 4L)), "" + partitionDays());
+    assertEquals(consume(), sequence(1, 8));
+  }
+
+  /** Waiting for the lock would stop all producers and consumers. */
+  @Test
+  public void retentionDoesNotLockTheQueueWithoutPartitionWork() throws Exception {
+    enqueue(1);
+    try (Connection reader = database.dataSource().getConnection();
+        Statement statement = reader.createStatement()) {
+      statement.execute("SELECT 1 FROM " + MESSAGE);
+
+      store.applyRetention();
+
+      reader.commit();
+    }
+    assertMaintainedWithoutSkips();
   }
 
   @Test
@@ -737,6 +787,7 @@ public class PgQueueRetentionIT {
 
   @Test
   public void skippedMaintenanceIsNotRecordedAsSuccess() throws Exception {
+    replacePartitions(-1, 1);
     String status = "queue.metadata_queue_maintenance_status";
     execute(
         "UPDATE "
@@ -776,6 +827,27 @@ public class PgQueueRetentionIT {
 
     assertEquals(failure.consecutiveSkips(), 3);
     assertEquals(failure.sqlState(), "55P03");
+  }
+
+  /** Retention is not scheduled, or every run is cancelled. */
+  @Test
+  public void overdueMaintenanceIsReported() throws Exception {
+    assertTrue(store.partitionMaintenanceFailure().isEmpty(), "just installed");
+    String update = "UPDATE queue.metadata_queue_maintenance_status SET ";
+    execute(update + "created_at = now() - interval '3 days'");
+
+    PartitionMaintenanceFailure failure = store.partitionMaintenanceFailure().orElseThrow();
+    assertNull(failure.sqlState());
+    assertNull(failure.lastSuccessAt());
+    assertTrue(failure.message().contains("no successful retention run"), failure.message());
+
+    store.applyRetention();
+    assertTrue(store.partitionMaintenanceFailure().isEmpty());
+
+    execute(update + "last_success_at = now() - interval '3 days'");
+    assertEquals(
+        store.partitionMaintenanceFailure().orElseThrow().occurredAt(),
+        store.partitionMaintenanceFailure().orElseThrow().lastSuccessAt());
   }
 
   @Test
@@ -906,6 +978,12 @@ public class PgQueueRetentionIT {
 
     assertEquals(store.getCommittedOffset("slow", topicId, 0), 10L);
     assertEquals(store.getCommittedOffset("new", topicId, 0), 10L);
+    assertEquals(
+        queryStrings(
+            "SELECT consumer_group || '/' || skipped_count FROM"
+                + " queue.metadata_queue_skipped_messages"),
+        List.of("slow/6"),
+        "only this group has missed messages");
     assertEquals(store.getCommittedOffset(GROUP, topicId, 0), 10L);
 
     for (String group : List.of(GROUP, "slow", "new")) {
@@ -1183,7 +1261,8 @@ public class PgQueueRetentionIT {
     execute("DELETE FROM " + ledger + " WHERE type = 'VERSIONED' AND version <> 'V001'");
     execute("DROP TRIGGER metadata_queue_assign_enqueue_seq ON " + MESSAGE);
     execute(
-        "DROP TABLE queue.metadata_queue_message_sequence, queue.metadata_queue_maintenance_status");
+        "DROP TABLE queue.metadata_queue_message_sequence, queue.metadata_queue_maintenance_status,"
+            + " queue.metadata_queue_skipped_messages");
     for (String function :
         queryStrings(
             "SELECT oid::regprocedure FROM pg_proc WHERE pronamespace = 'queue'::regnamespace"

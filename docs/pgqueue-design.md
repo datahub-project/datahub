@@ -98,7 +98,7 @@ All pgQueue objects use a configurable prefix (default `metadata_queue`):
 DATAHUB_PGQUEUE_TABLE_PREFIX=metadata_queue
 ```
 
-Tables created: `{prefix}_topic`, `{prefix}_message`, `{prefix}_content_type`, `{prefix}_consumer_offset`, `{prefix}_message_group_lease`, `{prefix}_consumer_registration`.
+Tables created: `{prefix}_topic`, `{prefix}_message`, `{prefix}_content_type`, `{prefix}_consumer_offset`, `{prefix}_message_group_lease`, `{prefix}_consumer_registration`, `{prefix}_message_sequence`, `{prefix}_maintenance_status`, `{prefix}_skipped_messages`.
 
 ### Schema migrations
 
@@ -109,6 +109,17 @@ SELECT * FROM queue.metadata_queue_schema_migration ORDER BY version_rank;
 ```
 
 (Use your configured `DATAHUB_PGQUEUE_SCHEMA` and `DATAHUB_PGQUEUE_TABLE_PREFIX` if non-default.)
+
+#### Privileges of separate roles
+
+By default one role does everything. If producers or consumers use their own roles, grant them `USAGE` on the schema and at least these privileges. The upgrade gives roles that can read the message table `SELECT` on the tables it adds; grant it yourself to roles that you create later.
+
+| Role     | `SELECT`                                                                                                                                                        | `INSERT`, `UPDATE`                                                      |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Producer | `*_topic`, `*_content_type`, `*_message`                                                                                                                        | `*_topic`, `*_content_type`, `*_message` (only `INSERT`)                |
+| Consumer | `*_topic`, `*_content_type`, `*_message`, `*_message_sequence`, `*_message_group_lease`, `*_consumer_offset`, `*_consumer_registration`, `*_maintenance_status` | `*_message_group_lease`, `*_consumer_offset`, `*_consumer_registration` |
+
+If you write your own producer, do not set `enqueued_at`. Messages with a different time than `now()` count as moved or restored and keep the sequence that the producer proposes, which consumers may already have passed.
 
 Authoring guide: [`metadata-io/src/main/resources/sqlsetup/README.md`](../metadata-io/src/main/resources/sqlsetup/README.md).
 
@@ -319,7 +330,7 @@ sequenceDiagram
 
 Each consumer group tracks progress separately per topic and partition. **STUCK_AHEAD** means the stored offset is past the end of the message log (often after a partial DB reset). The consumer keeps polling but receives nothing, and logs may look healthy. New messages up to the stored offset are skipped. Once the log has passed that offset, the group consumes again, but it has still not read the messages in between.
 
-**How to notice it:** search MAE/MCE logs for `STUCK_AHEAD`, or call the messaging consumer lag API with `detailed=true` and look for a positive `aheadBy` on a partition. An empty partition with a committed offset is normal and is not reported: retention can drop every message of a quiet partition, and new messages continue after the offset.
+**How to notice it:** search MAE/MCE logs for `STUCK_AHEAD`, or call the messaging consumer lag API with `detailed=true` and look for a positive `aheadBy` on a partition. An empty partition is normal and is not reported: retention can drop every message of a quiet partition, and new messages continue after the last sequence.
 
 **What to do:** reset the consumer offset for the affected consumer group, topic, and partition with `POST /openapi/operations/messaging/consumer/offsets/reset` (or run a full environment reset in dev). The group then continues at the current end of the log. **A reset never replays messages that are already published**, however early you do it: the group does not get those that arrived since the problem began. To not skip any more, pause the producers of the topic, reset the offset, and only then resume writes.
 
@@ -329,7 +340,7 @@ On **MCL** topics, check every MAE hook consumer group registered on the topic, 
 
 ### Sequence number overflow (known limitation)
 
-Per-partition message ordering and consumer progress both use PostgreSQL `bigint` sequence numbers (`enqueue_seq` on messages, `offset_value` on `consumer_offset`). `*_message_sequence` stores the highest sequence ever used per `(topic_id, partition_id)`. Messages cannot tell it, because retention deletes them, and committed offsets cannot either, because external event consumers keep their position themselves. Producers propose `MAX(enqueue_seq) + 1` over the messages that are left; a trigger on the message table raises that above the stored value and updates it in the same transaction. This also covers producers of earlier versions, which still get contiguous sequences when they run next to newer ones, and producers whose role only has privileges on the message table. Restored messages keep their sequence and raise the stored value if necessary.
+Per-partition message ordering and consumer progress both use PostgreSQL `bigint` sequence numbers (`enqueue_seq` on messages, `offset_value` on `consumer_offset`). `*_message_sequence` stores the highest sequence ever used per `(topic_id, partition_id)`. Every message updates one row per topic partition. A transaction that stays open for a long time keeps PostgreSQL from cleaning up the old versions of that row, so enqueueing gets gradually slower until it ends. Messages cannot tell the sequence, because retention deletes them, and committed offsets cannot either, because external event consumers keep their position themselves. Producers propose `MAX(enqueue_seq) + 1` over the messages that are left; a trigger on the message table raises that above the stored value and updates it in the same transaction. This also covers producers of earlier versions, which still get contiguous sequences when they run next to newer ones, and producers whose role only has privileges on the message table. Restored messages keep their sequence and raise the stored value if necessary.
 
 **Known issue:** there is no coordinated wrap or reset when a counter approaches `2^63 - 1` (`9223372036854775807`). The `epoch` column on `consumer_offset` is reserved for future use but is always `0` today — dequeue and commit logic compare only `enqueue_seq` / `offset_value`, not `(epoch, seq)` tuples.
 
@@ -365,13 +376,13 @@ DATAHUB_PGQUEUE_MAINTENANCE_BATCH_DELETE_LIMIT=5000
 The message table has one partition per interval (1 day by default). Besides the row deletes above, each retention run:
 
 1. Deletes leases of messages that an earlier run deleted, except those that a consumer is using right now. No foreign key links leases to messages, because PostgreSQL refuses to drop a partition that a foreign key depends on.
-2. Moves rows out of the default partition, where messages land when no partition exists for their date. `pg_partman` cannot create a partition for a date that still has rows there.
+2. Moves rows out of the default partition, where messages land when no partition exists for their date. `pg_partman` cannot create a partition for a date that still has rows there. A run moves at most three partition intervals, and the next one continues; step 3 waits until all rows are moved.
 3. Creates upcoming partitions and drops expired ones (`run_maintenance`). A partition expires after the longest topic retention plus two partition intervals. All topics share the partitions, so none expire while any topic has no age limit (`retentionMaxAgeSeconds: 0`, or Kafka `retention.ms: -1`). Messages of the other topics are then still deleted row by row. None of the default topics is unlimited. Because this is checked right before each drop, the setup turns off `automatic_maintenance` of `pg_partman` for the message table.
-4. Moves the offsets of consumer groups past messages that were deleted before the group read them, so that their lag goes down and they do not block aggressive retention.
+4. Moves the offsets of consumer groups past messages that were deleted before the group read them, so that their lag goes down and they do not block aggressive retention. `*_skipped_messages` counts these messages per group, topic and partition, and PostgreSQL logs a warning. **Monitor this table** to notice a group that was down or stuck on a message for longer than the retention: its lag no longer shows it. Messages that the group had acked out of order count too. Groups without an offset do not count, because they may be new.
 
-Steps 2 and 3 briefly lock the queue. If they fail, the row deletes are kept, the function still succeeds (so the `pg_cron` job also shows success), and the next run tries again. Failures are visible in:
+Steps 2 and 3 lock the queue until the end of the run, including step 4. They only do so if there is something to move, create or drop, which is usually once per partition interval. While a run waits for the lock, e.g. because of a long transaction that has read messages, producers and consumers wait too: up to ten times for half a second. If these steps fail, the row deletes are kept, the function still succeeds (so the `pg_cron` job also shows success), and the next run tries again. Failures are visible in:
 
-- `*_maintenance_status`: the last success, the last failure with its SQLSTATE and message, and the number of failures in a row. Runs that were skipped because the queue was locked or `pg_partman` was busy are counted separately. This is the place to monitor: `SELECT * FROM queue.metadata_queue_maintenance_status`.
+- `*_maintenance_status`: the last success, the last failure with its SQLSTATE and message, and the number of failures in a row. Runs that were skipped because the queue was locked or `pg_partman` was busy are counted separately. Two partition intervals without a success also count as a problem, because then retention is not scheduled, or its runs are cancelled (e.g. by `statement_timeout`) before they can record anything. This is the place to monitor: `SELECT * FROM queue.metadata_queue_maintenance_status`.
 - The log of every process with poll workers, as an error at most once per minute, and the details of its pgQueue health indicator (`partitionMaintenanceFailure`). The status stays UP, because a restart does not help.
 - The log of Python clients that run retention, and the PostgreSQL log.
 

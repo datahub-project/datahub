@@ -16,6 +16,7 @@ from psycopg2.extensions import (
 )
 
 from datahub.pgqueue.repository import PgQueueRepository
+from datahub.pgqueue.retention import log_maintenance_failure
 from tests.test_helpers.docker_helpers import wait_for_port
 
 pytestmark = pytest.mark.integration
@@ -168,6 +169,18 @@ def test_sequence_and_offsets_continue_after_partition_drop(
     repo.apply_topic_retention(conn)
 
     assert _execute(conn, "SELECT count(*) FROM queue.metadata_queue_message") == [(0,)]
+    topic = repo.fetch_topic_row(conn, TOPIC)
+    assert topic is not None
+    assert repo.detect_offset_ahead_of_log(conn, "slow", topic[0], 1) == []
+    _execute(
+        conn,
+        "INSERT INTO queue.metadata_queue_consumer_offset"
+        " (consumer_group, topic_id, partition_id, offset_value)"
+        f" VALUES ('ahead', {topic[0]}, 0, 150)",
+    )
+    skews = repo.detect_offset_ahead_of_log(conn, "ahead", topic[0], 1)
+    assert [skew.ahead_by for skew in skews] == [140]
+
     assert _enqueue(conn, repo, 2) == [11, 12]
     assert _consume(conn, repo, "slow", 10) == [11, 12]
     assert _consume(conn, repo, "new", 10) == [11, 12]
@@ -212,12 +225,30 @@ def test_failing_partition_maintenance_is_logged(
     _enqueue(conn, repo, 1)
     repo.apply_topic_retention(conn)
     assert not caplog.records
+    # Maintenance only runs if there is something to do, e.g. an expired partition
+    _move_messages_to_expired_partition(conn)
     _execute(conn, "ALTER FUNCTION run_maintenance RENAME TO run_maintenance_missing")
 
     repo.apply_topic_retention(conn)
 
     assert [record.levelno for record in caplog.records] == [logging.ERROR]
     assert "42883" in caplog.records[0].getMessage()
+
+
+def test_overdue_partition_maintenance_is_logged(
+    conn: PGConnection, caplog: pytest.LogCaptureFixture
+) -> None:
+    _execute(
+        conn,
+        "UPDATE queue.metadata_queue_maintenance_status"
+        " SET last_success_at = now() - interval '3 days'",
+    )
+
+    log_maintenance_failure(
+        conn, qualified_maintenance_status="queue.metadata_queue_maintenance_status"
+    )
+
+    assert "no successful retention run" in caplog.records[0].getMessage()
 
 
 def test_commit_does_not_undo_a_concurrent_reset(conn: PGConnection, dsn: str) -> None:

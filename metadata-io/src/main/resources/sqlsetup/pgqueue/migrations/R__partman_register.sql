@@ -1,5 +1,5 @@
 -- Register pg_partman parent for the queue message table.
--- Tokens: __PARTMAN_PARENT_QUALIFIED__, __PARTMAN_INTERVAL__, __PARTMAN_PREMAKE__
+-- Tokens: __PGQUEUE_PREFIX__, __PGQUEUE_SCHEMA__, __PARTMAN_PARENT_QUALIFIED__, __PARTMAN_INTERVAL__, __PARTMAN_PREMAKE__
 
 DO $partmanreg$
 DECLARE
@@ -44,6 +44,12 @@ BEGIN
   -- function maintains this table.
   EXECUTE format(
     'UPDATE %I.part_config SET infinite_time_partitions = true, automatic_maintenance = ''off'' WHERE parent_table = $1',
+    partman_schema
+  ) USING parent_qual;
+
+  EXECUTE format(
+    'UPDATE __PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___maintenance_status SET overdue_after = 2 * c.partition_interval::interval '
+      || 'FROM %I.part_config c WHERE c.parent_table = $1',
     partman_schema
   ) USING parent_qual;
 

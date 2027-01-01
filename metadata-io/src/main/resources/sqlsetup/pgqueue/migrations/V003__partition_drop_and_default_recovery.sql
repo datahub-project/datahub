@@ -13,10 +13,25 @@ CREATE TABLE IF NOT EXISTS __PGQUEUE_PREFIX___maintenance_status (
     -- Runs that could not get their locks
     last_skip_at timestamptz,
     last_skip_message text,
-    consecutive_skips int NOT NULL DEFAULT 0
+    consecutive_skips int NOT NULL DEFAULT 0,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    -- Without a success for this long, retention is not scheduled, or its runs are cancelled before they can record
+    -- anything. R__partman_register sets it to two partition intervals.
+    overdue_after interval NOT NULL DEFAULT '2 days'
 );
 
 INSERT INTO __PGQUEUE_PREFIX___maintenance_status DEFAULT VALUES ON CONFLICT (id) DO NOTHING;
+
+-- Messages that retention deleted before a consumer group had read them. Retention moves the offset past them, so the lag
+-- does not show them.
+CREATE TABLE IF NOT EXISTS __PGQUEUE_PREFIX___skipped_messages (
+    consumer_group text NOT NULL,
+    topic_id bigint NOT NULL REFERENCES __PGQUEUE_PREFIX___topic (id) ON DELETE CASCADE,
+    partition_id int NOT NULL,
+    skipped_count bigint NOT NULL,
+    last_skipped_at timestamptz NOT NULL,
+    PRIMARY KEY (consumer_group, topic_id, partition_id)
+);
 
 CREATE OR REPLACE FUNCTION __PGQUEUE_PREFIX___record_maintenance_failure(failure_sqlstate text, failure_message text)
 RETURNS void
@@ -44,17 +59,19 @@ BEGIN
             AND a.grantee <> c.relowner
     LOOP
         EXECUTE format(
-            'GRANT SELECT ON __PGQUEUE_PREFIX___message_sequence, __PGQUEUE_PREFIX___maintenance_status TO %s',
+            'GRANT SELECT ON __PGQUEUE_PREFIX___message_sequence, __PGQUEUE_PREFIX___maintenance_status, '
+                || '__PGQUEUE_PREFIX___skipped_messages TO %s',
             reader
         );
     END LOOP;
 END
 $grants$;
 
--- Moves every row of the default partition into regular partitions; returns how many rows moved. pg_partman cannot
--- create a partition for a range that still has rows in the default partition, so such rows stop maintenance.
+-- Moves rows of the default partition into regular partitions, oldest first, for up to max_intervals partition intervals
+-- (NULL: all); returns how many rows moved. pg_partman cannot create a partition for a range that still has rows in the
+-- default partition, so such rows stop maintenance.
 -- Call lock_for_maintenance first: a row inserted between the move and the ATTACH would make the ATTACH fail.
-CREATE OR REPLACE FUNCTION __PGQUEUE_PREFIX___drain_default_partition()
+CREATE OR REPLACE FUNCTION __PGQUEUE_PREFIX___drain_default_partition(max_intervals int DEFAULT NULL)
 RETURNS bigint
 LANGUAGE plpgsql
 SET search_path = __PGQUEUE_SCHEMA__, public
@@ -67,6 +84,7 @@ DECLARE
     override_arg text := '';
     moved bigint;
     total bigint := 0;
+    intervals int := 0;
 BEGIN
     SELECT n.nspname INTO partman_schema
     FROM pg_extension e
@@ -102,7 +120,8 @@ BEGIN
     END IF;
 
     -- One partition interval per call
-    LOOP
+    WHILE max_intervals IS NULL OR intervals < max_intervals LOOP
+        intervals := intervals + 1;
         EXECUTE format(
             'SELECT %I.partition_data_time(p_parent_table := $1, p_batch_count := 1, p_analyze := false, '
                 || 'p_ignored_columns := ARRAY[''payload_bytes'']%s)',

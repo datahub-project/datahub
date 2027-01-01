@@ -1423,15 +1423,21 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
         if (!tableExists(conn, tableNames.qualifiedMaintenanceStatus())) {
           return Optional.empty();
         }
-        // A few skipped runs are normal on a busy queue
+        // A few skipped runs are normal on a busy queue. Overdue: runs are not scheduled, or are
+        // cancelled before they can record anything.
         String sql =
             "SELECT consecutive_failures, consecutive_skips, CASE WHEN"
-                + " consecutive_failures > 0 THEN last_failure_at ELSE last_skip_at END,"
+                + " consecutive_failures > 0 THEN last_failure_at WHEN consecutive_skips >= 3 THEN"
+                + " last_skip_at ELSE COALESCE(last_success_at, created_at) END,"
                 + " last_success_at, CASE WHEN consecutive_failures > 0 THEN last_failure_sqlstate"
-                + " ELSE '55P03' END, CASE WHEN consecutive_failures > 0 THEN last_failure_message"
-                + " ELSE last_skip_message END FROM "
+                + " WHEN consecutive_skips >= 3 THEN '55P03' END,"
+                + " CASE WHEN consecutive_failures > 0 THEN last_failure_message"
+                + " WHEN consecutive_skips >= 3 THEN last_skip_message ELSE"
+                + " 'no successful retention run for more than ' || overdue_after ||"
+                + " '; check that one is scheduled and not cancelled' END FROM "
                 + tableNames.qualifiedMaintenanceStatus()
-                + " WHERE consecutive_failures > 0 OR consecutive_skips >= 3";
+                + " WHERE consecutive_failures > 0 OR consecutive_skips >= 3"
+                + " OR COALESCE(last_success_at, created_at) < now() - overdue_after";
         try (PreparedStatement ps = conn.prepareStatement(sql);
             ResultSet rs = ps.executeQuery()) {
           if (!rs.next()) {
