@@ -15,6 +15,7 @@ UNUSED_PERMISSIONS = [
 # Names of the recipe around the source, not of its config or report.
 OTHER_NAMES = {
     "datahub_api",
+    "file",
     "pipeline_name",
     "remove_stale_metadata",
     "rest_fallback",
@@ -38,7 +39,7 @@ def test_pre_doc_permissions_table_lists_no_unused_permission() -> None:
 
 
 def test_names_in_the_docs_exist_in_the_connector() -> None:
-    named = set(re.findall(r"`([a-z]+(?:_[a-z]+)+)", incremental_section()))
+    named = set(re.findall(r"`([a-z]+(?:_[a-z]+)*)[`:]", incremental_section()))
     known = (
         set(VertexAIConfig.model_fields)
         | set(VertexAISourceReport.__dataclass_fields__)
@@ -52,5 +53,10 @@ def test_report_entries_in_the_docs_have_the_titles_of_the_connector() -> None:
     source = "".join(file.read_text() for file in package.glob("*.py"))
     quoted = set(re.findall(r'"([A-Z][^"]+)"', incremental_section()))
     assert quoted
-    # Some name only the first words of several titles.
-    assert [title for title in quoted if f'"{title}' not in source] == []
+    # Some name only what several titles start with, up to the colon.
+    unknown = [
+        title
+        for title in quoted
+        if f'"{title}"' not in source and f'"{title}:' not in source
+    ]
+    assert unknown == []

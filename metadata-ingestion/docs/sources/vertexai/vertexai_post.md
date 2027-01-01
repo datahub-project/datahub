@@ -220,7 +220,7 @@ After you raise `max_training_jobs_per_type`, the next ingestion with `skip_unch
 
 **When to run one ingestion with `skip_unchanged_runs: false`**
 
-- After you fix missing access or another error that repeats. A run or job that failed that way is reported by name and is not read again on its own.
+- After you fix missing access or another error that repeats. A run or job that failed that way is reported by name. Once it has ended, it is not read again on its own.
 - After an upgrade, to refresh older task runs and to fill in the pipeline steps of older model versions.
 - After you add a project or region, to load its whole history.
 - After you change a setting, when older runs and jobs should follow it too (see below).
