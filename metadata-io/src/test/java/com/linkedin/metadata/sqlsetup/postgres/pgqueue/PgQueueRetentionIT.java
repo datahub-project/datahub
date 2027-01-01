@@ -374,7 +374,7 @@ public class PgQueueRetentionIT {
 
   /**
    * A consumer acks messages that are already gone, one before and one after retention has looked
-   * at the leases. Neither may wait for the other.
+   * at the leases. The second ack may wait for retention, but they must not deadlock.
    */
   @Test
   public void lateAcksDoNotDeadlockWithRetention() throws Exception {
@@ -404,6 +404,8 @@ public class PgQueueRetentionIT {
       consumer.commit();
     }
 
+    assertEquals(
+        count(MESSAGE), 0L, "the expired message is gone, also from the default partition");
     assertMaintainedWithoutSkips();
     assertEquals(
         queryStrings("SELECT to_regclass('" + partition(-5) + "') IS NULL"),
