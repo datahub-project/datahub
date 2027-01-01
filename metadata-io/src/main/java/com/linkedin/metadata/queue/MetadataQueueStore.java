@@ -18,15 +18,17 @@ public interface MetadataQueueStore {
   Optional<QueueTopicMetadata> fetchTopic(@Nonnull String topicName);
 
   /**
-   * Next exclusive {@code enqueue_seq} per partition after the last row in the log. Partitions with
-   * no rows resolve to {@code 1}. Keys are {@code 0 .. partitionCount-1}.
+   * Next exclusive {@code enqueue_seq} per partition: one after the highest ever used, also when
+   * retention has deleted that message. Partitions that were never used resolve to {@code 1}. Keys
+   * are {@code 0 .. partitionCount-1}.
    */
   @Nonnull
   Map<Integer, Long> partitionNextExclusiveSeqs(long topicId, int partitionCount);
 
   /**
-   * Maximum {@code enqueue_seq} per partition for a topic. Partitions with no rows resolve to
-   * {@code 0}. Keys are {@code 0 .. partitionCount-1}.
+   * Highest {@code enqueue_seq} ever used per partition for a topic, also when retention has
+   * deleted that message. Partitions that were never used resolve to {@code 0}. Keys are {@code 0
+   * .. partitionCount-1}.
    */
   @Nonnull
   default Map<Integer, Long> partitionMaxEnqueueSeqs(long topicId, int partitionCount) {
@@ -176,11 +178,17 @@ public interface MetadataQueueStore {
   }
 
   /**
-   * Runs topic message retention (age / row and byte caps / aggressive purge). Implementations must
-   * preserve the per-partition sequence anchor row ({@code MAX(enqueue_seq)}) so allocation stays
-   * monotonic.
+   * Runs topic message retention (age / row and byte caps / aggressive purge) and partition
+   * maintenance. {@code enqueue_seq} allocation must stay monotonic when messages are deleted. A
+   * partition maintenance failure does not throw; see {@link #partitionMaintenanceFailure()}.
    */
   default void applyRetention() {
     throw new UnsupportedOperationException("applyRetention is not supported by this store");
+  }
+
+  /** Present while partition maintenance is failing. */
+  @Nonnull
+  default Optional<PartitionMaintenanceFailure> partitionMaintenanceFailure() {
+    return Optional.empty();
   }
 }

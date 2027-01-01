@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from psycopg2.extensions import connection as PGConnection
+
+logger = logging.getLogger(__name__)
 
 
 def sequence_anchor_exclusion_sql(
@@ -28,6 +31,36 @@ def apply_retention(
     """Run server-side retention (age / caps / aggressive) including sequence-anchor rules."""
     with conn.cursor() as cur:
         cur.execute(f"SELECT {qualified_apply_retention}()")
+
+
+def log_maintenance_failure(
+    conn: PGConnection,
+    *,
+    qualified_maintenance_status: str,
+) -> None:
+    """Log failing partition maintenance, which ``{prefix}_apply_retention`` does not raise."""
+    with conn.cursor() as cur:
+        # Databases that were set up by an older server do not have the table
+        cur.execute(
+            "SELECT to_regclass(%s) IS NOT NULL", (qualified_maintenance_status,)
+        )
+        row = cur.fetchone()
+        if row is None or not row[0]:
+            return
+        cur.execute(
+            f"""
+            SELECT consecutive_failures, last_failure_sqlstate, last_failure_message, last_success_at
+            FROM {qualified_maintenance_status} WHERE consecutive_failures > 0
+            """
+        )
+        failure = cur.fetchone()
+    if failure is not None:
+        logger.error(
+            "pgQueue partition maintenance is failing: %s times in a row, last with SQLSTATE %s: "
+            "%s. Last success: %s. Expired partitions are not dropped and new ones are not "
+            "created (see docs/pgqueue-design.md).",
+            *failure,
+        )
 
 
 def qualified_apply_retention_function(schema: str, table_prefix: str) -> str:

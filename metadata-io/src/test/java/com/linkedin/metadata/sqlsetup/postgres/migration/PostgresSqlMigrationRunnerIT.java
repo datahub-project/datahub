@@ -8,6 +8,7 @@ import com.linkedin.metadata.sqlsetup.postgres.PostgresSqlSetupSession;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.List;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeClass;
@@ -81,6 +82,7 @@ public class PostgresSqlMigrationRunnerIT {
     try (Connection connection = postgres.createConnection("")) {
       connection.setAutoCommit(true);
       PostgresSqlMigrationRunner.migrate(connection, module);
+      addRemovedRepeatable(connection, isolated, "R__removed");
 
       SqlMigrationModule tampered =
           SqlMigrationModule.builder()
@@ -97,6 +99,72 @@ public class PostgresSqlMigrationRunnerIT {
       } catch (SqlMigrationException expected) {
         assertTrue(expected.getMessage().contains("different checksum"));
       }
+      assertTrue(connection.getAutoCommit());
+      assertEquals(
+          rank(connection, isolated, "R__removed"), 4, "a failed migration changes nothing");
     }
+  }
+
+  @Test
+  public void migrateKeepsRowsOfScriptsRemovedInDifferentReleases() throws Exception {
+    PostgresTestUtils.IntegrationNamespace isolated =
+        PostgresTestUtils.newIntegrationNamespace("sql_mig_removed");
+    SqlMigrationModule module =
+        SqlMigrationModule.builder()
+            .migrationNamespace("testfixture_removed")
+            .targetSchema(isolated.getSchema())
+            .classpathLocation("sqlsetup/testfixture/migrations")
+            .ledgerTableName(isolated.getTablePrefix() + "_schema_migration")
+            .tokenReplacement("__PREFIX__", isolated.getTablePrefix())
+            .build();
+
+    try (Connection connection = postgres.createConnection("")) {
+      PostgresSqlMigrationRunner.migrate(connection, module);
+      for (String removed : List.of("R__removed_first", "R__removed_later")) {
+        addRemovedRepeatable(connection, isolated, removed);
+        PostgresSqlMigrationRunner.migrate(connection, module);
+      }
+
+      assertTrue(rank(connection, isolated, "R__removed_first") < 0);
+      assertTrue(rank(connection, isolated, "R__removed_later") < 0);
+      assertEquals(rank(connection, isolated, "R__repeatable"), 3);
+    }
+  }
+
+  /** The ledger row of a script that an earlier release had after the ones of the fixture. */
+  private static void addRemovedRepeatable(
+      Connection connection, PostgresTestUtils.IntegrationNamespace namespace, String version)
+      throws Exception {
+    try (Statement statement = connection.createStatement()) {
+      statement.execute(
+          "INSERT INTO "
+              + ledger(namespace)
+              + " (version_rank, version, description, type, script_name, checksum,"
+              + " execution_time_ms, success) VALUES (4, '"
+              + version
+              + "', 'd', 'REPEATABLE', 's', 'c', 1, true)");
+    }
+  }
+
+  private static int rank(
+      Connection connection, PostgresTestUtils.IntegrationNamespace namespace, String version)
+      throws Exception {
+    try (Statement statement = connection.createStatement();
+        ResultSet rs =
+            statement.executeQuery(
+                "SELECT version_rank FROM "
+                    + ledger(namespace)
+                    + " WHERE version = '"
+                    + version
+                    + "'")) {
+      assertTrue(rs.next());
+      return rs.getInt(1);
+    }
+  }
+
+  private static String ledger(PostgresTestUtils.IntegrationNamespace namespace) {
+    return PostgresSqlUtils.quotePgIdentifier(namespace.getSchema())
+        + "."
+        + PostgresSqlUtils.quotePgIdentifier(namespace.getTablePrefix() + "_schema_migration");
   }
 }

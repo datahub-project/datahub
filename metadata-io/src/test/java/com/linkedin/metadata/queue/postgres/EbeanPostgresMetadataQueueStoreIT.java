@@ -23,6 +23,8 @@ import com.linkedin.metadata.queue.QueueReceivedMessage;
 import com.linkedin.metadata.queue.QueueTableNames;
 import com.linkedin.metadata.queue.QueueTopicDefaults;
 import com.linkedin.metadata.queue.QueueTopicMetadata;
+import com.linkedin.metadata.sqlsetup.postgres.migration.PostgresSqlUtils;
+import com.linkedin.metadata.sqlsetup.postgres.pgqueue.PgQueueSqlMigrationModules;
 import io.ebean.Database;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -93,6 +95,10 @@ public class EbeanPostgresMetadataQueueStoreIT {
   private static void applyMinimalPgQueueTables(Connection c, QueueTableNames q) throws Exception {
     try (Statement st = c.createStatement()) {
       st.execute("CREATE SCHEMA IF NOT EXISTS " + q.schema());
+      // The migrations below create their tables in the current schema
+      st.execute("SET search_path TO " + q.schema() + ", public");
+      st.execute("DROP TABLE IF EXISTS " + q.qualifiedMessageSequence() + " CASCADE");
+      st.execute("DROP TABLE IF EXISTS " + q.qualifiedMaintenanceStatus() + " CASCADE");
       st.execute("DROP TABLE IF EXISTS " + q.qualifiedConsumerRegistration() + " CASCADE");
       st.execute("DROP TABLE IF EXISTS " + q.qualifiedMessageGroupLease() + " CASCADE");
       st.execute("DROP TABLE IF EXISTS " + q.qualifiedMessage() + " CASCADE");
@@ -192,6 +198,17 @@ public class EbeanPostgresMetadataQueueStoreIT {
           "CREATE OR REPLACE FUNCTION "
               + q.qualifiedApplyRetention()
               + "() RETURNS void LANGUAGE plpgsql AS $$ BEGIN END; $$");
+      for (String script :
+          List.of("V002__message_sequence.sql", "V003__partition_drop_and_default_recovery.sql")) {
+        st.execute(
+            PostgresSqlUtils.loadClasspathSql(
+                    EbeanPostgresMetadataQueueStoreIT.class.getClassLoader(),
+                    PgQueueSqlMigrationModules.CLASSPATH_LOCATION + "/" + script)
+                .replace("__PGQUEUE_PREFIX__", q.tablePrefix())
+                .replace("__PGQUEUE_SCHEMA__", q.schema())
+                .replace("__PARTMAN_PARENT_QUALIFIED__", q.qualifiedMessage()));
+      }
+      st.execute("SET search_path TO DEFAULT");
     }
   }
 

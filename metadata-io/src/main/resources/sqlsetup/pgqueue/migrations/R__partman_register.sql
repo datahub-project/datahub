@@ -37,7 +37,7 @@ BEGIN
 
   -- By default pg_partman only creates partitions ahead of the newest message, not ahead of today. After a quiet period
   -- longer than the premade partitions, new messages would land in the default partition and no partition would ever be
-  -- created again. Runs after V002 has emptied the default partition.
+  -- created again. Runs after V003 has emptied the default partition.
   EXECUTE format(
     'UPDATE %I.part_config SET infinite_time_partitions = true WHERE parent_table = $1',
     partman_schema

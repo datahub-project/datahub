@@ -1,34 +1,29 @@
 -- Lets expired message partitions be dropped, and moves rows out of the default partition.
 -- Tokens: __PGQUEUE_PREFIX__, __PGQUEUE_SCHEMA__, __PARTMAN_PARENT_QUALIFIED__
 
--- Takes the locks that partition maintenance needs, and holds them until the transaction ends; raises
--- lock_not_available after max_attempts. Adding a partition also locks the tables the message table refers to, and
--- pg_partman takes its locks in a different order than producers and consumers, which deadlocks with them. So this
--- takes all of them first, in the order enqueue uses (topic, then message). Waiting for less than deadlock_timeout (1s
--- by default) and retrying means that maintenance gives way, instead of a producer or consumer being cancelled.
-CREATE OR REPLACE FUNCTION __PGQUEUE_PREFIX___lock_for_maintenance(max_attempts int)
+-- Result of the last partition maintenance. Retention keeps its row deletes when maintenance fails, so neither the
+-- function call nor the pg_cron job shows the failure.
+CREATE TABLE IF NOT EXISTS __PGQUEUE_PREFIX___maintenance_status (
+    id boolean PRIMARY KEY DEFAULT true CHECK (id),
+    last_success_at timestamptz,
+    last_failure_at timestamptz,
+    last_failure_sqlstate text,
+    last_failure_message text,
+    consecutive_failures int NOT NULL DEFAULT 0
+);
+
+INSERT INTO __PGQUEUE_PREFIX___maintenance_status DEFAULT VALUES ON CONFLICT (id) DO NOTHING;
+
+CREATE OR REPLACE FUNCTION __PGQUEUE_PREFIX___record_maintenance_failure(failure_sqlstate text, failure_message text)
 RETURNS void
-LANGUAGE plpgsql
+LANGUAGE sql
 SET search_path = __PGQUEUE_SCHEMA__, public
-SET lock_timeout = '500ms'
 AS $fn$
-DECLARE
-    attempt int := 0;
-BEGIN
-    LOOP
-        attempt := attempt + 1;
-        BEGIN
-            LOCK TABLE __PGQUEUE_PREFIX___topic, __PGQUEUE_PREFIX___content_type IN SHARE ROW EXCLUSIVE MODE;
-            LOCK TABLE __PGQUEUE_PREFIX___message, __PGQUEUE_PREFIX___message_group_lease IN ACCESS EXCLUSIVE MODE;
-            RETURN;
-        EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
-            IF attempt >= max_attempts THEN
-                RAISE;
-            END IF;
-        END;
-        PERFORM pg_sleep(0.5);
-    END LOOP;
-END;
+    UPDATE __PGQUEUE_PREFIX___maintenance_status
+    SET last_failure_at = clock_timestamp(),
+        last_failure_sqlstate = failure_sqlstate,
+        last_failure_message = failure_message,
+        consecutive_failures = consecutive_failures + 1;
 $fn$;
 
 -- Moves every row of the default partition into regular partitions; returns how many rows moved. pg_partman cannot
@@ -97,12 +92,11 @@ BEGIN
 END;
 $fn$;
 
-DO $v002$
+-- V002 took the locks.
+DO $v003$
 DECLARE
     moved bigint;
 BEGIN
-    PERFORM __PGQUEUE_PREFIX___lock_for_maintenance(120);
-
     -- PostgreSQL refuses to drop a partition that a foreign key depends on, even an empty one. Retention deletes leases
     -- of missing messages instead. This must come before the move, which would otherwise cascade to the moved leases.
     ALTER TABLE __PGQUEUE_PREFIX___message_group_lease
@@ -115,7 +109,8 @@ BEGIN
         END IF;
     EXCEPTION WHEN OTHERS THEN
         -- Do not block the upgrade: every retention run tries again.
+        PERFORM __PGQUEUE_PREFIX___record_maintenance_failure(SQLSTATE, SQLERRM);
         RAISE WARNING 'pgQueue: could not move rows out of the default partition: % (SQLSTATE %)', SQLERRM, SQLSTATE;
     END;
 END
-$v002$;
+$v003$;

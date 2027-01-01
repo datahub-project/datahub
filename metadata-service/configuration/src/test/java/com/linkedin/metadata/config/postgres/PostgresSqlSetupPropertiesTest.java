@@ -79,28 +79,6 @@ public class PostgresSqlSetupPropertiesTest {
   }
 
   @Test
-  public void formatPartmanRetentionIntervalText_formatsDaysHoursAndSeconds() {
-    assertEquals(PostgresSqlSetupProperties.formatPartmanRetentionIntervalText(86400, 0), "1 days");
-    assertEquals(PostgresSqlSetupProperties.formatPartmanRetentionIntervalText(3600, 0), "1 hours");
-    assertEquals(
-        PostgresSqlSetupProperties.formatPartmanRetentionIntervalText(90, 0), "90 seconds");
-    assertEquals(PostgresSqlSetupProperties.formatPartmanRetentionIntervalText(0, 0), "1 day");
-  }
-
-  @Test
-  public void approximatePartitionSeconds_coversAllowlistedIntervals() {
-    assertEquals(PostgresSqlSetupProperties.approximatePartitionSeconds("1 hour"), 3600L);
-    assertEquals(PostgresSqlSetupProperties.approximatePartitionSeconds("1 day"), 86400L);
-    assertEquals(PostgresSqlSetupProperties.approximatePartitionSeconds("unknown"), 86400L);
-  }
-
-  @Test
-  public void resolvePartmanPartitionRetentionIntervalText_returnsNullWhenNoRetention() {
-    assertNull(
-        PostgresSqlSetupProperties.resolvePartmanPartitionRetentionIntervalText(0, 0, "1 day"));
-  }
-
-  @Test
   public void normalizedPgCronSchema_defaultsToCron() {
     PostgresSqlSetupProperties props = new PostgresSqlSetupProperties();
     assertEquals(props.normalizedPgCronSchema(), "cron");
@@ -124,14 +102,6 @@ public class PostgresSqlSetupPropertiesTest {
   @Test(expectedExceptions = IllegalStateException.class)
   public void normalizeTablePrefix_rejectsInvalidIdentifier() {
     PostgresSqlSetupProperties.normalizeTablePrefix("1bad", "postgres.pgQueue.tablePrefix");
-  }
-
-  @Test
-  public void resolvePartmanPartitionRetentionIntervalText_withRetention() {
-    String text =
-        PostgresSqlSetupProperties.resolvePartmanPartitionRetentionIntervalText(
-            604800, 7776000, "1 day");
-    assertEquals(text, "92 days");
   }
 
   @Test

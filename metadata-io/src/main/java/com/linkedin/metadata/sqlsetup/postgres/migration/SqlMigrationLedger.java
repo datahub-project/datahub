@@ -75,7 +75,7 @@ final class SqlMigrationLedger {
   /**
    * Gives REPEATABLE rows the rank of their script again. They rank after all VERSIONED scripts, so
    * a new version takes a rank that one of them already has in {@code version_rank}, the primary
-   * key.
+   * key. Rows of scripts that no longer exist keep a negative rank.
    */
   static void renumberRepeatable(
       @Nonnull Connection connection,
@@ -87,12 +87,20 @@ final class SqlMigrationLedger {
         PostgresSqlUtils.quotePgIdentifier(schema)
             + "."
             + PostgresSqlUtils.quotePgIdentifier(ledgerTableName);
-    // Out of the way first: the key is checked for every single row
+    // Out of the way first: the key is checked for every single row. Below all ranks in use,
+    // because
+    // rows of removed scripts are still there from earlier runs.
     try (Statement st = connection.createStatement()) {
       st.execute(
           "UPDATE "
               + qualified
-              + " SET version_rank = -version_rank WHERE type = 'REPEATABLE' AND version_rank > 0");
+              + " SET version_rank = lowest.version_rank - "
+              + qualified
+              + ".version_rank FROM (SELECT LEAST(0, MIN(version_rank)) AS version_rank FROM "
+              + qualified
+              + ") lowest WHERE type = 'REPEATABLE' AND "
+              + qualified
+              + ".version_rank > 0");
     }
     try (PreparedStatement ps =
         connection.prepareStatement(

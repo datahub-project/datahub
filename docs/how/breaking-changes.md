@@ -17,10 +17,10 @@ the one you are on and the one you are moving to, not just the target.
 
 ### pgQueue: the upgrade repairs partitions and briefly locks the queue ([#22702](https://github.com/datahub-project/datahub/pull/22702))
 
-- **Affected:** installations that use pgQueue (PostgreSQL instead of Kafka), and Python clients that write to the queue directly.
+- **Affected:** installations that use pgQueue (PostgreSQL instead of Kafka).
 - **Before:** about a week after installation, cleanup of old messages failed, so the queue tables kept growing.
 - **Now:** the upgrade repairs the queue tables and cleanup works again. Producers and consumers wait while it does so. This takes longer if cleanup has been failing for a while: 420,000 affected messages took 20 seconds in a test.
-- **What to do:** use `pg_partman` 5.3 or later; older versions cannot repair an affected installation. Upgrade `acryl-datahub` wherever it writes to the queue directly. See [Upgrading an existing installation](../pgqueue-design.md#upgrading-an-existing-installation).
+- **What to do:** use `pg_partman` 5.3 or later; older versions cannot repair an affected installation. If the upgrade reports that another session kept the queue tables locked, end long transactions on the database and run it again. See [Upgrading an existing installation](../pgqueue-design.md#upgrading-an-existing-installation).
 
 ### Ingestion: execution requests without an ingestion source now require Manage Metadata Ingestion ([#22692](https://github.com/datahub-project/datahub/pull/22692))
 

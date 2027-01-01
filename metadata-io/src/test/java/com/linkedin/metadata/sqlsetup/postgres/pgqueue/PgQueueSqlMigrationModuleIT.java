@@ -59,12 +59,12 @@ public class PgQueueSqlMigrationModuleIT {
       var module = PgQueueSqlMigrationModules.from(options, tokens);
 
       SqlMigrationResult first = PostgresSqlMigrationRunner.migrate(connection, module);
-      assertEquals(first.getApplied().size(), 4);
+      assertEquals(first.getApplied().size(), 5);
       assertTrue(first.getSkipped().isEmpty());
 
       SqlMigrationResult second = PostgresSqlMigrationRunner.migrate(connection, module);
       assertEquals(second.getApplied().size(), 0);
-      assertEquals(second.getSkipped().size(), 4);
+      assertEquals(second.getSkipped().size(), 5);
 
       PostgresSqlSetupSession.ensureSchemaAndSearchPath(connection, ns.getSchema());
       try (Statement st = connection.createStatement();

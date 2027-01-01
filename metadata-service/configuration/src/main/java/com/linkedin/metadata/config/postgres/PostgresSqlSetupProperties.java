@@ -364,64 +364,6 @@ public class PostgresSqlSetupProperties {
   }
 
   /**
-   * Derives {@code partman.part_config.retention} from the longest age-based retention in effect:
-   * {@code max(topicDefaults.retentionMaxAgeSeconds, max(topic.retention_max_age_seconds))}, plus a
-   * buffer of two partition widths so partman never drops partitions before row-level retention can
-   * delete completed rows.
-   *
-   * @param normalizedPartitionInterval lower-cased allowlisted interval, e.g. {@code "1 day"}
-   */
-  public static String resolvePartmanPartitionRetentionIntervalText(
-      int topicDefaultRetentionMaxAgeSeconds,
-      int maxRetentionMaxAgeSecondsFromTopicRows,
-      String normalizedPartitionInterval) {
-    int effective =
-        Math.max(topicDefaultRetentionMaxAgeSeconds, maxRetentionMaxAgeSecondsFromTopicRows);
-    if (effective <= 0) {
-      return null;
-    }
-    return formatPartmanRetentionIntervalText(
-        effective, 2 * approximatePartitionSeconds(normalizedPartitionInterval));
-  }
-
-  /**
-   * Visible for tests; pg_partman {@code part_config.retention} text (PostgreSQL interval input).
-   */
-  public static String formatPartmanRetentionIntervalText(
-      int retentionMaxAgeSeconds, long bufferSeconds) {
-    long total = (long) retentionMaxAgeSeconds + bufferSeconds;
-    if (total <= 0) {
-      return "1 day";
-    }
-    if (total % 86400 == 0) {
-      return (total / 86400) + " days";
-    }
-    if (total % 3600 == 0) {
-      return (total / 3600) + " hours";
-    }
-    return total + " seconds";
-  }
-
-  public static long approximatePartitionSeconds(String normalizedPartmanInterval) {
-    switch (normalizedPartmanInterval) {
-      case "1 hour":
-        return 3600;
-      case "6 hours":
-        return 6 * 3600L;
-      case "12 hours":
-        return 12 * 3600L;
-      case "1 day":
-        return 86400;
-      case "1 week":
-        return 7 * 86400L;
-      case "1 month":
-        return 31 * 86400L;
-      default:
-        return 86400;
-    }
-  }
-
-  /**
    * When {@link #schema} is unset and {@code jdbcUrl} targets PostgreSQL, sets it to {@code
    * public}. Prefer configuring {@code DATAHUB_POSTGRES_SCHEMA} / {@code postgres.schema}
    * explicitly for non-{@code public} metadata schemas. The JDBC URL path selects the database

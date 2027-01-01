@@ -10,21 +10,6 @@ import org.testng.annotations.Test;
 public class PgQueueSqlSetupSupportTest {
 
   @Test
-  public void partmanRetentionUpdateSql_formatsUpdate() {
-    String sql =
-        PgQueueSqlSetupSupport.partmanRetentionUpdateSql(
-            "partman", "queue", "7 days", "metadata_queue");
-    assertTrue(sql.contains("UPDATE \"partman\".part_config"));
-    assertTrue(sql.contains("queue.metadata_queue_message"));
-  }
-
-  @Test
-  public void partmanRetentionUpdateSql_emptyWhenUnset() {
-    assertEquals(
-        PgQueueSqlSetupSupport.partmanRetentionUpdateSql("partman", "queue", null, "p"), "");
-  }
-
-  @Test
   public void buildRetentionPartmanTail_callsRunMaintenance() {
     String tail =
         PgQueueSqlSetupSupport.buildRetentionPartmanTail("partman", "queue", "metadata_queue");

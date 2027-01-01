@@ -1,4 +1,87 @@
--- Topic retention on pgQueue message rows. Tokens: __PGQUEUE_PREFIX__, __PGQUEUE_SCHEMA__, __BATCH_DELETE_LIMIT__, __PGQUEUE_APPLY_RETENTION_PARTMAN_TAIL__
+-- Retention and partition maintenance of pgQueue messages.
+-- Tokens: __PGQUEUE_PREFIX__, __PGQUEUE_SCHEMA__, __BATCH_DELETE_LIMIT__, __PARTMAN_PARENT_QUALIFIED__,
+-- __PGQUEUE_APPLY_RETENTION_PARTMAN_TAIL__
+
+-- Partitions hold messages of all topics, so they expire after the longest topic retention, plus two partition
+-- intervals. They never expire while a topic has no age limit (0). Producers can change a topic at any time, so
+-- retention calls this right before it drops partitions.
+CREATE OR REPLACE FUNCTION __PGQUEUE_PREFIX___sync_partition_retention()
+RETURNS void
+LANGUAGE plpgsql
+SET search_path = __PGQUEUE_SCHEMA__, public
+AS $fn$
+DECLARE
+    partman_schema text;
+    longest interval;
+BEGIN
+    SELECT n.nspname INTO partman_schema
+    FROM pg_extension e
+    JOIN pg_namespace n ON n.oid = e.extnamespace
+    WHERE e.extname = 'pg_partman';
+
+    IF partman_schema IS NULL THEN
+        RETURN;
+    END IF;
+
+    SELECT make_interval(
+        days => MAX(retention_max_age_seconds) / 86400,
+        secs => MAX(retention_max_age_seconds) % 86400
+    ) INTO longest
+    FROM __PGQUEUE_PREFIX___topic
+    HAVING MIN(retention_max_age_seconds) > 0;
+
+    EXECUTE format(
+        'UPDATE %I.part_config SET retention = ($1 + 2 * partition_interval::interval)::text, '
+            || 'retention_keep_table = false, retention_keep_index = false WHERE parent_table = $2',
+        partman_schema
+    ) USING longest, '__PARTMAN_PARENT_QUALIFIED__';
+END;
+$fn$;
+
+-- Moves offsets past messages that were deleted before the group read them, up to the first message that is left and not
+-- acked. Otherwise the lag of a slow group would never go down, and the group would block the deletes of consumed
+-- messages. One statement, so that last_seq and the messages come from the same snapshot.
+CREATE OR REPLACE FUNCTION __PGQUEUE_PREFIX___skip_deleted_messages()
+RETURNS void
+LANGUAGE plpgsql
+SET search_path = __PGQUEUE_SCHEMA__, public
+SET lock_timeout = '500ms'
+AS $fn$
+BEGIN
+    INSERT INTO __PGQUEUE_PREFIX___consumer_offset AS co (consumer_group, topic_id, partition_id, offset_value)
+    SELECT g.consumer_group, s.topic_id, s.partition_id, COALESCE(next_unread.enqueue_seq - 1, s.last_seq)
+    FROM (
+        SELECT consumer_group, topic_id FROM __PGQUEUE_PREFIX___consumer_registration
+        UNION
+        SELECT consumer_group, topic_id FROM __PGQUEUE_PREFIX___consumer_offset
+    ) g
+    INNER JOIN __PGQUEUE_PREFIX___message_sequence s ON s.topic_id = g.topic_id
+    LEFT JOIN __PGQUEUE_PREFIX___consumer_offset cur
+        ON cur.consumer_group = g.consumer_group
+        AND cur.topic_id = s.topic_id
+        AND cur.partition_id = s.partition_id
+    LEFT JOIN LATERAL (
+        SELECT m.enqueue_seq
+        FROM __PGQUEUE_PREFIX___message m
+        WHERE m.topic_id = s.topic_id
+            AND m.partition_id = s.partition_id
+            AND m.enqueue_seq > COALESCE(cur.offset_value, 0)
+            AND NOT EXISTS (
+                SELECT 1
+                FROM __PGQUEUE_PREFIX___message_group_lease l
+                WHERE l.message_id = m.id
+                    AND l.message_enqueued_at = m.enqueued_at
+                    AND l.consumer_group = g.consumer_group
+                    AND l.lock_owner = '__acked__'
+            )
+        ORDER BY m.enqueue_seq
+        LIMIT 1
+    ) next_unread ON true
+    WHERE COALESCE(next_unread.enqueue_seq - 1, s.last_seq) > COALESCE(cur.offset_value, 0)
+    ON CONFLICT (consumer_group, topic_id, partition_id)
+        DO UPDATE SET offset_value = GREATEST(co.offset_value, EXCLUDED.offset_value);
+END;
+$fn$;
 
 CREATE OR REPLACE FUNCTION __PGQUEUE_PREFIX___apply_retention()
 RETURNS void
@@ -115,6 +198,8 @@ BEGIN
                 FROM __PGQUEUE_PREFIX___message a
                 GROUP BY a.topic_id, a.partition_id
             ) m_anchor ON m_anchor.topic_id = ms.topic_id AND m_anchor.partition_id = ms.partition_id
+            LEFT JOIN __PGQUEUE_PREFIX___message_sequence used
+                ON used.topic_id = ms.topic_id AND used.partition_id = ms.partition_id
             WHERE t.aggressive_retention = true
                 AND EXISTS (
                     SELECT 1 FROM __PGQUEUE_PREFIX___consumer_registration cr
@@ -128,7 +213,7 @@ BEGIN
                         AND co_ahead.topic_id = ms.topic_id
                         AND co_ahead.partition_id = ms.partition_id
                     WHERE cr_ahead.topic_id = ms.topic_id
-                        AND co_ahead.offset_value > m_anchor.enqueue_seq
+                        AND co_ahead.offset_value > used.last_seq
                 )
                 AND NOT EXISTS (
                     SELECT 1
@@ -166,11 +251,21 @@ BEGIN
     -- Keep the deletes above even when partition maintenance fails.
     BEGIN
         PERFORM __PGQUEUE_PREFIX___lock_for_maintenance(10);
+        PERFORM __PGQUEUE_PREFIX___sync_partition_retention();
         PERFORM __PGQUEUE_PREFIX___drain_default_partition();
 __PGQUEUE_APPLY_RETENTION_PARTMAN_TAIL__
+        UPDATE __PGQUEUE_PREFIX___maintenance_status SET last_success_at = clock_timestamp(), consecutive_failures = 0;
     EXCEPTION WHEN OTHERS THEN
+        PERFORM __PGQUEUE_PREFIX___record_maintenance_failure(SQLSTATE, SQLERRM);
         RAISE WARNING 'pgQueue: partition maintenance failed and will be retried by the next retention run: % (SQLSTATE %)',
             SQLERRM, SQLSTATE;
+    END;
+
+    -- Also when maintenance failed, because the deletes above leave gaps too. No locks to wait for when it succeeded.
+    BEGIN
+        PERFORM __PGQUEUE_PREFIX___skip_deleted_messages();
+    EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
+        RAISE NOTICE 'pgQueue: consumer offsets are in use; the next retention run moves them past deleted messages';
     END;
 END;
 $fn$;

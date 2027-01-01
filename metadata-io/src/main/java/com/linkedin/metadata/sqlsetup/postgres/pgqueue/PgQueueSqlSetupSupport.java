@@ -8,6 +8,8 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
@@ -17,23 +19,6 @@ import lombok.extern.slf4j.Slf4j;
 public final class PgQueueSqlSetupSupport {
 
   private PgQueueSqlSetupSupport() {}
-
-  public static int queryMaxTopicRetentionMaxAgeSeconds(
-      @Nonnull Connection connection, @Nonnull String schema, @Nonnull String tablePrefix)
-      throws SQLException {
-    String qualified =
-        PostgresSqlUtils.quotePgIdentifier(schema)
-            + "."
-            + PostgresSqlUtils.quotePgIdentifier(tablePrefix + "_topic");
-    String sql = "SELECT COALESCE(MAX(retention_max_age_seconds), 0) FROM " + qualified;
-    try (Statement st = connection.createStatement();
-        ResultSet rs = st.executeQuery(sql)) {
-      if (!rs.next()) {
-        return 0;
-      }
-      return rs.getInt(1);
-    }
-  }
 
   public static void upsertTopicCatalog(
       @Nonnull Connection connection, @Nonnull PgQueueSetupOptions options) throws SQLException {
@@ -105,30 +90,67 @@ public final class PgQueueSqlSetupSupport {
     }
   }
 
+  /**
+   * Describes what an upgrade has to do with messages in the default partition, where they land
+   * when partition maintenance fails. Moving them locks the queue, so operators should know
+   * beforehand.
+   */
   @Nonnull
-  public static String partmanRetentionUpdateSql(
-      @Nonnull String partmanExtensionSchema,
-      @Nonnull String schema,
-      @Nullable String partmanRetentionIntervalText,
-      @Nonnull String tablePrefix) {
-    if (partmanRetentionIntervalText == null || partmanRetentionIntervalText.isEmpty()) {
-      return "";
+  public static List<String> describeDefaultPartition(
+      @Nonnull Connection connection, @Nonnull String schema, @Nonnull String tablePrefix)
+      throws SQLException {
+    String qualified =
+        PostgresSqlUtils.quotePgIdentifier(schema)
+            + "."
+            + PostgresSqlUtils.quotePgIdentifier(tablePrefix + "_message_default");
+    try (Statement st = connection.createStatement()) {
+      try (ResultSet rs =
+          st.executeQuery(
+              "SELECT 1 WHERE to_regclass('" + qualified.replace("'", "''") + "') IS NOT NULL")) {
+        if (!rs.next()) {
+          return List.of();
+        }
+      }
+      long rows;
+      String size;
+      try (ResultSet rs =
+          st.executeQuery(
+              "SELECT count(*), pg_size_pretty(pg_total_relation_size('"
+                  + qualified.replace("'", "''")
+                  + "')) FROM "
+                  + qualified)) {
+        if (!rs.next()) {
+          return List.of();
+        }
+        rows = rs.getLong(1);
+        size = rs.getString(2);
+      }
+      if (rows == 0) {
+        return List.of();
+      }
+      List<String> lines = new ArrayList<>();
+      lines.add(
+          "pgQueue: "
+              + rows
+              + " messages ("
+              + size
+              + ") are in the default partition and will be moved to regular partitions."
+              + " Producers and consumers wait until this is done.");
+      try (ResultSet rs =
+          st.executeQuery(
+              "SELECT extversion FROM pg_extension WHERE extname = 'pg_partman' AND NOT EXISTS ("
+                  + "SELECT 1 FROM pg_proc WHERE proname = 'partition_data_time'"
+                  + " AND 'p_override_system_value' = ANY (proargnames))")) {
+        if (rs.next()) {
+          lines.add(
+              "pgQueue: pg_partman "
+                  + rs.getString(1)
+                  + " cannot move these messages, and partition maintenance fails until they are"
+                  + " moved. Update pg_partman to 5.3 or later.");
+        }
+      }
+      return lines;
     }
-    String escRetention = partmanRetentionIntervalText.replace("'", "''");
-    String escSchema = schema.replace("'", "''");
-    return "  UPDATE "
-        + PostgresSqlUtils.quotePgIdentifier(partmanExtensionSchema)
-        + ".part_config\n"
-        + "  SET retention = '"
-        + escRetention
-        + "',\n"
-        + "      retention_keep_table = false,\n"
-        + "      retention_keep_index = false\n"
-        + "  WHERE parent_table = '"
-        + escSchema
-        + "."
-        + tablePrefix
-        + "_message';\n";
   }
 
   @Nonnull

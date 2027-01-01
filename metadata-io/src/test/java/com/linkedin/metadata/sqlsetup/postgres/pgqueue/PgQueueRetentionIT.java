@@ -10,6 +10,8 @@ import com.linkedin.metadata.PostgresTestUtils;
 import com.linkedin.metadata.config.postgres.PgQueueSetupOptions;
 import com.linkedin.metadata.config.postgres.PostgresSqlSetupProperties;
 import com.linkedin.metadata.queue.MetadataQueueStore;
+import com.linkedin.metadata.queue.PartitionMaintenanceFailure;
+import com.linkedin.metadata.queue.PgQueueMaintenanceMonitor;
 import com.linkedin.metadata.queue.PriorityBandConfig;
 import com.linkedin.metadata.queue.QueueMessageHandle;
 import com.linkedin.metadata.queue.QueueReceivedMessage;
@@ -18,6 +20,8 @@ import com.linkedin.metadata.queue.QueueTopicDefaults;
 import com.linkedin.metadata.queue.postgres.EbeanPostgresMetadataQueueStore;
 import com.linkedin.metadata.sqlsetup.postgres.migration.PostgresSqlMigrationRunner;
 import com.linkedin.metadata.sqlsetup.postgres.migration.PostgresSqlUtils;
+import com.linkedin.metadata.sqlsetup.postgres.migration.SqlMigrationModule;
+import com.linkedin.metadata.sqlsetup.postgres.migration.SqlMigrationModule.MigrationHook;
 import io.ebean.Database;
 import io.ebean.DatabaseFactory;
 import io.ebean.config.DatabaseConfig;
@@ -28,6 +32,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -61,6 +66,7 @@ public class PgQueueRetentionIT {
       new QueueTopicDefaults(1, 604800, 0L, 0L, true, null);
 
   private PostgreSQLContainer<?> postgres;
+  private String databaseName;
   private Database database;
   private MetadataQueueStore store;
   private long topicId;
@@ -70,7 +76,7 @@ public class PgQueueRetentionIT {
   public void setUp() throws Exception {
     executor = Executors.newFixedThreadPool(8);
     postgres = PostgresTestUtils.startPostgres();
-    String databaseName = "pgqueue_" + UUID.randomUUID().toString().replace("-", "");
+    databaseName = "pgqueue_" + UUID.randomUUID().toString().replace("-", "");
     try (Connection connection = postgres.createConnection("");
         Statement statement = connection.createStatement()) {
       statement.execute("CREATE DATABASE " + databaseName);
@@ -105,13 +111,17 @@ public class PgQueueRetentionIT {
     executor.shutdownNow();
     executor.awaitTermination(10, TimeUnit.SECONDS);
     EbeanTestUtils.shutdownDatabase(database);
+    try (Connection connection = postgres.createConnection("");
+        Statement statement = connection.createStatement()) {
+      statement.execute("DROP DATABASE " + databaseName + " WITH (FORCE)");
+    }
   }
 
   @Test
   public void expiredEmptyPartitionIsDroppedAndRowDeletesAreKept() throws Exception {
     enqueue(10);
     assertEquals(consume(), sequence(1, 10));
-    setPartitionRetention("2 days");
+    expirePartitionsAfterThreeDays();
 
     store.applyRetention();
 
@@ -121,11 +131,12 @@ public class PgQueueRetentionIT {
 
   @Test
   public void expiredPartitionWithMessagesAndLeasesIsDropped() throws Exception {
-    insertMessages(-4, 1, 10);
-    assertEquals(consume(), sequence(1, 10));
+    // More than the row deletes get through in one run
+    insertMessages(-4, 1, 400);
+    assertEquals(consume(), sequence(1, 400));
     enqueue(10);
-    assertEquals(consume(), sequence(11, 20));
-    setPartitionRetention("2 days");
+    assertEquals(consume(), sequence(401, 410));
+    expirePartitionsAfterThreeDays();
 
     store.applyRetention();
 
@@ -137,7 +148,7 @@ public class PgQueueRetentionIT {
   public void premadePartitionsAreCreatedWhenAPartitionExpires() throws Exception {
     replacePartitions(-4, 0);
     enqueue(1);
-    setPartitionRetention("2 days");
+    expirePartitionsAfterThreeDays();
 
     store.applyRetention();
 
@@ -148,19 +159,30 @@ public class PgQueueRetentionIT {
   public void failingPartitionMaintenanceKeepsRowDeletes() throws Exception {
     enqueue(10);
     consume();
-    setPartitionRetention("2 days");
+    expirePartitionsAfterThreeDays();
     execute("CREATE VIEW public.blocks_drop AS SELECT id FROM " + partition(-4));
 
     store.applyRetention();
 
     assertTrue(partitionDays().contains(-4L));
     assertEquals(count(MESSAGE), 1L);
+    PartitionMaintenanceFailure failure = store.partitionMaintenanceFailure().orElseThrow();
+    assertEquals(failure.consecutiveFailures(), 1);
+    assertEquals(failure.sqlState(), "P0001", "pg_partman raises its own error");
+    assertTrue(failure.message().contains("other objects depend on it"), failure.message());
+    assertEquals(PgQueueMaintenanceMonitor.getInstance().lastFailure(), Optional.of(failure));
+
+    execute("DROP VIEW public.blocks_drop");
+    store.applyRetention();
+
+    assertFalse(partitionDays().contains(-4L));
+    assertTrue(store.partitionMaintenanceFailure().isEmpty());
+    assertTrue(PgQueueMaintenanceMonitor.getInstance().lastFailure().isEmpty());
   }
 
   /** An install whose maintenance failed until premade partitions ran out. */
   @Test
   public void upgradeRecoversRowsFromDefaultPartition() throws Exception {
-    makeLikeFirstRelease();
     replacePartitions(-20, -7);
     for (int day = -16; day <= 0; day++) {
       insertMessages(day, (day + 16) * 10 + 1, 10);
@@ -169,6 +191,7 @@ public class PgQueueRetentionIT {
         receive(165).stream().map(QueueReceivedMessage::handle).toList();
     assertEquals(consumedBefore.size(), 165);
     commit(consumedBefore);
+    makeLikeFirstRelease();
     assertEquals(count(MESSAGE + "_default"), 70L);
     List<String> before = messageAndLeaseKeys();
 
@@ -213,15 +236,24 @@ public class PgQueueRetentionIT {
     makeLikeFirstRelease();
     replacePartitions(-8, -2);
     enqueue(3);
-    execute("CREATE VIEW public.v AS SELECT 1");
     execute(
         "ALTER FUNCTION partition_data_time(text, int, interval, numeric, text, boolean, text,"
             + " text[], boolean, boolean) RENAME TO partition_data_time_missing");
+
+    try (Connection connection = database.dataSource().getConnection()) {
+      assertEquals(
+          PgQueueSqlSetupSupport.describeDefaultPartition(connection, "queue", "metadata_queue")
+              .size(),
+          2,
+          "announces the move and the missing pg_partman feature");
+      connection.commit();
+    }
 
     migrate();
 
     assertEquals(count("pg_constraint WHERE conname = '" + FK + "'"), 0L);
     assertEquals(count(MESSAGE), 3L);
+    assertTrue(store.partitionMaintenanceFailure().isPresent());
     store.applyRetention();
     assertEquals(consume(), sequence(1, 3));
   }
@@ -230,7 +262,7 @@ public class PgQueueRetentionIT {
   public void quietTopicKeepsItsSequenceWhenItsPartitionIsDropped() throws Exception {
     insertMessages(-4, 1, 10);
     assertEquals(consume(), sequence(1, 10));
-    setPartitionRetention("2 days");
+    expirePartitionsAfterThreeDays();
 
     store.applyRetention();
 
@@ -247,34 +279,21 @@ public class PgQueueRetentionIT {
   public void sequenceContinuesAfterTheFurthestGroup() throws Exception {
     insertMessages(-4, 1, 10);
     assertEquals(consume(), sequence(1, 10));
-    String slowGroup = "slow-group";
-    List<QueueMessageHandle> slow =
-        store
-            .receiveBatchForGroup(slowGroup, topicId, List.of(0), "slow", Duration.ofMinutes(1), 4)
-            .stream()
-            .map(QueueReceivedMessage::handle)
-            .toList();
-    store.commitForGroup(slowGroup, slow, true);
-    setPartitionRetention("2 days");
+    consumeAs("slow", 4);
+    expirePartitionsAfterThreeDays();
 
     store.applyRetention();
     enqueue(2);
 
     assertEquals(consume(), sequence(11, 12));
-    assertEquals(
-        store
-            .receiveBatchForGroup(slowGroup, topicId, List.of(0), "slow", Duration.ofMinutes(1), 10)
-            .stream()
-            .map(m -> m.handle().enqueueSeq())
-            .toList(),
-        sequence(11, 12));
+    assertEquals(consumeAs("slow", 10), sequence(11, 12));
   }
 
   @Test
   public void concurrentProducersGetContiguousSequencesAfterADrop() throws Exception {
     insertMessages(-4, 1, 10);
     consume();
-    setPartitionRetention("2 days");
+    expirePartitionsAfterThreeDays();
     store.applyRetention();
 
     List<Future<?>> producers = new ArrayList<>();
@@ -296,7 +315,7 @@ public class PgQueueRetentionIT {
     consume();
     enqueue(3);
     List<QueueReceivedMessage> inFlight = receive(3);
-    setPartitionRetention("2 days");
+    expirePartitionsAfterThreeDays();
 
     store.applyRetention();
     // Leases of the partition dropped by the first run
@@ -317,7 +336,6 @@ public class PgQueueRetentionIT {
   /** Adds and drops a partition on every run, which takes the strongest locks, under load. */
   @Test
   public void retentionRunsWhileProducersAndConsumersAreBusy() throws Exception {
-    setPartitionRetention("2 days");
     int messages = 1500;
     List<Future<?>> producers = new ArrayList<>();
     for (int i = 0; i < 3; i++) {
@@ -346,9 +364,9 @@ public class PgQueueRetentionIT {
               + partition(4)
               + "; SELECT create_partition_time('"
               + MESSAGE
-              + "', ARRAY[(current_date - 6)::timestamptz])");
+              + "', ARRAY[(current_date - 12)::timestamptz])");
       store.applyRetention();
-      assertFalse(partitionDays().contains(-6L));
+      assertFalse(partitionDays().contains(-12L));
       assertTrue(partitionDays().contains(4L));
       runs++;
     }
@@ -361,7 +379,202 @@ public class PgQueueRetentionIT {
     assertEquals(consumed, sequence(1, messages), "in order, none skipped or delivered twice");
   }
 
+  /** A scheduled retention run that waits for the upgrade continues right after it commits. */
+  @Test
+  public void upgradeDoesNotExposeMovedMessagesToAShorterPartitionRetention() throws Exception {
+    setTopicRetention(Duration.ofDays(90));
+    makeLikeFirstRelease();
+    replacePartitions(-8, 0);
+    insertMessages(-20, 1, 10);
+    assertEquals(count(MESSAGE + "_default"), 10L);
+
+    List<Future<?>> scheduled = new ArrayList<>();
+    migrate(
+        connection -> {
+          scheduled.add(
+              executor.submit(
+                  () -> {
+                    execute("SELECT queue.metadata_queue_apply_retention()");
+                    return null;
+                  }));
+          try (Statement statement = connection.createStatement()) {
+            statement.execute(
+                "DO $$ BEGIN WHILE NOT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND relation"
+                    + " = 'queue.metadata_queue_message'::regclass) LOOP PERFORM pg_sleep(0.05);"
+                    + " END LOOP; END $$");
+          }
+        });
+    scheduled.get(0).get(1, TimeUnit.MINUTES);
+
+    assertEquals(count(MESSAGE + "_default"), 0L);
+    assertEquals(count(MESSAGE), 10L);
+  }
+
+  @Test
+  public void partitionsDoNotExpireWhileATopicIsUnlimited() throws Exception {
+    replacePartitions(-20, 0);
+    insertMessages(-20, 1, 10);
+    store.applyRetention();
+    assertFalse(partitionDays().contains(-20L), "7 days for messages, so 9 for partitions");
+
+    replacePartitions(-20, 0);
+    insertMessages(-20, 11, 10);
+    setTopicRetention(Duration.ZERO);
+    store.applyRetention();
+
+    assertEquals(count(MESSAGE), 10L);
+    assertTrue(partitionDays().contains(-20L));
+
+    migrate();
+    assertEquals(count("part_config WHERE retention IS NULL"), 1L);
+
+    expirePartitionsAfterThreeDays();
+    store.applyRetention();
+    assertFalse(partitionDays().contains(-20L));
+  }
+
+  /** External readers keep their position themselves, so no committed offset tells about it. */
+  @Test
+  public void cursorOutsideTheDatabaseSeesMessagesAfterADrop() throws Exception {
+    insertMessages(-4, 1, 10);
+    Map<Integer, Long> cursor = store.partitionNextExclusiveSeqs(topicId, 1);
+    assertEquals(cursor, Map.of(0, 11L));
+    expirePartitionsAfterThreeDays();
+
+    store.applyRetention();
+
+    assertEquals(count(MESSAGE), 0L);
+    assertEquals(store.partitionNextExclusiveSeqs(topicId, 1), cursor);
+    enqueue(2);
+    assertEquals(
+        store.peekTopicLog(topicId, cursor, 10).stream().map(m -> m.handle().enqueueSeq()).toList(),
+        sequence(11, 12));
+  }
+
+  @Test
+  public void upgradeContinuesAfterMessagesAndCommittedOffsets() throws Exception {
+    makeLikeFirstRelease();
+    insertMessages(-1, 1, 10);
+    migrate();
+    assertEquals(store.partitionNextExclusiveSeqs(topicId, 1), Map.of(0, 11L));
+
+    makeLikeFirstRelease();
+    execute(
+        "INSERT INTO queue.metadata_queue_consumer_offset"
+            + " (consumer_group, topic_id, partition_id, offset_value) VALUES ('other', "
+            + topicId
+            + ", 0, 25)");
+    migrate();
+    enqueue(1);
+    assertEquals(store.partitionNextExclusiveSeqs(topicId, 1), Map.of(0, 27L));
+  }
+
+  /** These producers use the same statement as the ones of the first release. */
+  @Test
+  public void upgradeWhileProducersAreBusyKeepsSequencesContiguous() throws Exception {
+    makeLikeFirstRelease();
+    List<Future<?>> producers = new ArrayList<>();
+    for (int i = 0; i < 4; i++) {
+      producers.add(
+          executor.submit(
+              () -> {
+                do {
+                  enqueue(50);
+                } while (count("pg_trigger WHERE tgname = 'metadata_queue_assign_enqueue_seq'")
+                    == 0);
+                enqueue(50);
+                return null;
+              }));
+    }
+    while (count(MESSAGE) < 50) {
+      Thread.sleep(10);
+    }
+
+    migrate();
+
+    for (Future<?> producer : producers) {
+      producer.get(1, TimeUnit.MINUTES);
+    }
+    assertEquals(consume(), sequence(1, count(MESSAGE)));
+  }
+
+  @Test
+  public void slowAndNewGroupsMovePastDeletedMessages() throws Exception {
+    insertMessages(-4, 1, 10);
+    assertEquals(consume(), sequence(1, 10));
+    consumeAs("slow", 4);
+    store.registerConsumer("slow", topicId);
+    store.registerConsumer("new", topicId);
+    enqueue(3);
+    expirePartitionsAfterThreeDays();
+
+    store.applyRetention();
+
+    assertEquals(store.getCommittedOffset("slow", topicId, 0), 10L);
+    assertEquals(store.getCommittedOffset("new", topicId, 0), 10L);
+    assertEquals(store.getCommittedOffset(GROUP, topicId, 0), 10L);
+
+    for (String group : List.of(GROUP, "slow", "new")) {
+      assertEquals(consumeAs(group, 10), sequence(11, 13));
+      assertEquals(store.getCommittedOffset(group, topicId, 0), 13L);
+    }
+    store.applyRetention();
+    assertEquals(sequences(), List.of(13L), "consumed by all groups");
+  }
+
+  @Test
+  public void commitMovesPastDeletedMessagesButNotPastUnackedOnes() throws Exception {
+    insertMessages(-4, 1, 10);
+    consumeAs("slow", 4);
+    enqueue(3);
+    execute("DROP TABLE " + partition(-4));
+    List<QueueMessageHandle> left =
+        store
+            .receiveBatchForGroup("slow", topicId, List.of(0), "owner", Duration.ofMinutes(5), 10)
+            .stream()
+            .map(QueueReceivedMessage::handle)
+            .toList();
+
+    store.commitForGroup("slow", left.subList(2, 3), true);
+    assertEquals(store.getCommittedOffset("slow", topicId, 0), 10L);
+
+    store.commitForGroup("slow", left.subList(0, 2), true);
+    assertEquals(store.getCommittedOffset("slow", topicId, 0), 13L);
+  }
+
+  @Test
+  public void consumedMessagesAreDeletedUpToTheSlowestGroup() throws Exception {
+    store.registerConsumer("slow", topicId);
+    enqueue(20);
+    consume();
+    consumeAs("slow", 4);
+
+    store.applyRetention();
+
+    assertEquals(sequences(), sequence(5, 20));
+  }
+
+  @Test
+  public void sizeCapsDeleteTheOldestMessages() throws Exception {
+    for (String cap : List.of("max_rows_per_topic", "max_total_payload_bytes")) {
+      execute("TRUNCATE " + MESSAGE);
+      enqueue(20);
+      long newest = store.partitionNextExclusiveSeqs(topicId, 1).get(0) - 1;
+      execute("UPDATE queue.metadata_queue_topic SET " + cap + " = 10");
+
+      store.applyRetention();
+
+      // Two batches of 7: whole batches are deleted until the topic is within the cap
+      assertEquals(sequences(), sequence(newest - 5, newest), cap);
+      execute("UPDATE queue.metadata_queue_topic SET " + cap + " = 0");
+    }
+  }
+
   private void migrate() throws Exception {
+    migrate(connection -> {});
+  }
+
+  private void migrate(MigrationHook beforeCommit) throws Exception {
     PostgresSqlSetupProperties properties = new PostgresSqlSetupProperties();
     properties.getPgQueue().setEnabled(true);
     properties.getPgQueue().setSchema("queue");
@@ -371,8 +584,7 @@ public class PgQueueRetentionIT {
     PgQueueSetupOptions options = properties.buildPgQueueOptions();
     try (Connection connection = database.dataSource().getConnection()) {
       connection.setAutoCommit(true);
-      PostgresSqlMigrationRunner.migrate(
-          connection,
+      SqlMigrationModule module =
           PgQueueSqlMigrationModules.from(
               options,
               PgQueueSqlMigrationTokens.builder()
@@ -386,15 +598,36 @@ public class PgQueueRetentionIT {
                   .retentionPartmanTail(
                       PgQueueSqlSetupSupport.buildRetentionPartmanTail(
                           "public", "queue", "metadata_queue"))
-                  .build()));
+                  .build());
+      MigrationHook postMigrate = module.getPostMigrate();
+      PostgresSqlMigrationRunner.migrate(
+          connection,
+          SqlMigrationModule.builder()
+              .migrationNamespace(module.getMigrationNamespace())
+              .targetSchema(module.getTargetSchema())
+              .classpathLocation(module.getClasspathLocation())
+              .ledgerTableName(module.getLedgerTableName())
+              .tokenReplacements(module.getTokenReplacements())
+              .postMigrate(
+                  c -> {
+                    postMigrate.run(c);
+                    beforeCommit.run(c);
+                  })
+              .build());
     }
-    setPartitionRetention("9 days");
   }
 
-  private void setPartitionRetention(String retention) throws Exception {
+  /** Partitions are kept for the longest topic retention and two more intervals. */
+  private void expirePartitionsAfterThreeDays() throws Exception {
+    setTopicRetention(Duration.ofDays(1));
+  }
+
+  private void setTopicRetention(Duration retention) throws Exception {
     execute(
-        PgQueueSqlSetupSupport.partmanRetentionUpdateSql(
-            "public", "queue", retention, "metadata_queue"));
+        "UPDATE queue.metadata_queue_topic SET retention_max_age_seconds = "
+            + retention.toSeconds()
+            + " WHERE id = "
+            + topicId);
   }
 
   /** Undoes what changed since the first release, so that the next migrate() is an upgrade. */
@@ -409,12 +642,20 @@ public class PgQueueRetentionIT {
             + MESSAGE
             + " (id, enqueued_at) ON DELETE CASCADE");
     String ledger = "queue.metadata_queue_schema_migration";
-    execute("DELETE FROM " + ledger + " WHERE version = 'V002'");
+    execute("DELETE FROM " + ledger + " WHERE version IN ('V002', 'V003')");
+    execute("DROP TRIGGER metadata_queue_assign_enqueue_seq ON " + MESSAGE);
+    execute(
+        "DROP TABLE queue.metadata_queue_message_sequence, queue.metadata_queue_maintenance_status");
     for (String script :
         List.of("2 WHERE version LIKE 'R%main%'", "3 WHERE version LIKE 'R%part%'")) {
       execute("UPDATE " + ledger + " SET checksum = 'old', version_rank = " + script);
     }
-    execute("UPDATE part_config SET infinite_time_partitions = false");
+    execute("UPDATE part_config SET infinite_time_partitions = false, retention = '9 days'");
+    execute(
+        "CREATE OR REPLACE FUNCTION queue.metadata_queue_apply_retention() RETURNS void"
+            + " LANGUAGE plpgsql SET search_path = queue, public AS $$ BEGIN"
+            + " DELETE FROM metadata_queue_message WHERE false;"
+            + " PERFORM public.run_maintenance('queue.metadata_queue_message'); END $$");
   }
 
   /** Makes the partitions exactly one per day from {@code first} to {@code last}, from today. */
@@ -466,6 +707,16 @@ public class PgQueueRetentionIT {
             + ","
             + (firstSequence + count - 1)
             + ") n");
+    if (count("pg_tables WHERE tablename = 'metadata_queue_message_sequence'") > 0) {
+      // Messages with an explicit time count as moved or restored, not as new
+      execute(
+          "INSERT INTO queue.metadata_queue_message_sequence AS s VALUES ("
+              + topicId
+              + ", 0, "
+              + (firstSequence + count - 1)
+              + ") ON CONFLICT (topic_id, partition_id) DO UPDATE"
+              + " SET last_seq = GREATEST(s.last_seq, EXCLUDED.last_seq)");
+    }
   }
 
   private void enqueue(int count) {
@@ -494,6 +745,23 @@ public class PgQueueRetentionIT {
       batch = consumeBatch();
     }
     return consumed;
+  }
+
+  private List<Long> consumeAs(String group, int limit) {
+    List<QueueMessageHandle> handles =
+        store
+            .receiveBatchForGroup(group, topicId, List.of(0), group, Duration.ofMinutes(5), limit)
+            .stream()
+            .map(QueueReceivedMessage::handle)
+            .toList();
+    store.commitForGroup(group, handles, true);
+    return handles.stream().map(QueueMessageHandle::enqueueSeq).toList();
+  }
+
+  private List<Long> sequences() throws Exception {
+    return queryStrings("SELECT enqueue_seq FROM " + MESSAGE + " ORDER BY 1").stream()
+        .map(Long::valueOf)
+        .toList();
   }
 
   private void commit(List<QueueMessageHandle> handles) {

@@ -288,7 +288,7 @@ CREATE TABLE metadata_queue_consumer_offset (
 );
 ```
 
-When a handler acknowledges messages, the offset advances only across a **contiguous** run of `enqueue_seq` values starting at `offset_value + 1`. Acking a higher sequence while a lower one is still pending does not advance the watermark (the lower message remains eligible for dequeue). This provides at-least-once delivery: if a consumer crashes before acknowledging, the offset stays behind and messages are re-delivered after lease expiry.
+When a handler acknowledges messages, the offset advances to just before the first message that the group has not acked, so only across a **contiguous** run of acked messages. Sequences whose messages retention has deleted do not count as gaps. Acking a higher sequence while a lower one is still pending does not advance the watermark (the lower message remains eligible for dequeue). This provides at-least-once delivery: if a consumer crashes before acknowledging, the offset stays behind and messages are re-delivered after lease expiry.
 
 Each poll worker thread loops continuously: heartbeat its consumer registration, acquire leases on unread messages for its assigned partitions, dispatch to the handler, and sleep on empty or errored polls.
 
@@ -323,13 +323,13 @@ Each consumer group tracks progress separately per topic and partition. **STUCK_
 
 ### Sequence number overflow (known limitation)
 
-Per-partition message ordering and consumer progress both use PostgreSQL `bigint` sequence numbers (`enqueue_seq` on messages, `offset_value` on `consumer_offset`). Producers allocate the next sequence for a `(topic_id, partition_id)` as `GREATEST(MAX(enqueue_seq), MAX(offset_value)) + 1`, over the messages still present and the committed offsets of all consumer groups. The offsets matter when a partition drop has removed the newest message: a sequence that restarted at 1 would never reach groups that are already past it.
+Per-partition message ordering and consumer progress both use PostgreSQL `bigint` sequence numbers (`enqueue_seq` on messages, `offset_value` on `consumer_offset`). `*_message_sequence` stores the highest sequence ever used per `(topic_id, partition_id)`. Messages cannot tell it, because retention deletes them, and committed offsets cannot either, because external event consumers keep their position themselves. Producers propose `MAX(enqueue_seq) + 1` over the messages that are left; a trigger on the message table raises that above the stored value and updates it in the same transaction. This also covers producers of earlier versions, and their transactions still get contiguous sequences when they run next to newer ones.
 
 **Known issue:** there is no coordinated wrap or reset when a counter approaches `2^63 - 1` (`9223372036854775807`). The `epoch` column on `consumer_offset` is reserved for future use but is always `0` today — dequeue and commit logic compare only `enqueue_seq` / `offset_value`, not `(epoch, seq)` tuples.
 
 If a partition exhausts the `bigint` range, behavior is undefined: allocation may fail or produce duplicate sequence numbers relative to committed offsets, and consumers may stop making progress. In practice this requires an extraordinary volume of messages on a single logical partition over the lifetime of a deployment (on the order of billions of events per partition), so most installations will never hit it. Very long-lived, high-throughput production clusters should plan for it.
 
-**Planned mitigation (not yet implemented):** a durable per-partition sequence ledger decoupled from message row lifetimes, `(epoch, enqueue_seq)` ordering for dequeue and offsets, and a coordinated epoch bump that resets consumer offsets when the partition is empty and the next sequence would overflow. Until that ships, treat monotonic `bigint` exhaustion as an operational limit rather than a supported wrap scenario.
+**Planned mitigation (not yet implemented):** `(epoch, enqueue_seq)` ordering for dequeue and offsets, and a coordinated epoch bump that resets consumer offsets when the partition is empty and the next sequence would overflow. Until that ships, treat monotonic `bigint` exhaustion as an operational limit rather than a supported wrap scenario.
 
 ---
 
@@ -360,18 +360,26 @@ The message table has one partition per interval (1 day by default). After the r
 
 1. Deletes leases whose message is gone. No foreign key links leases to messages, because PostgreSQL refuses to drop a partition that a foreign key depends on. Leases of a dropped partition are deleted by the next run.
 2. Moves rows out of the default partition, where messages land when no partition exists for their date. `pg_partman` cannot create a partition for a date that still has rows there.
-3. Creates upcoming partitions and drops expired ones (`run_maintenance`). A partition expires after the longest topic retention plus two partition intervals.
+3. Creates upcoming partitions and drops expired ones (`run_maintenance`). A partition expires after the longest topic retention plus two partition intervals. All topics share the partitions, so none expire while any topic has no age limit (`retentionMaxAgeSeconds: 0`, or Kafka `retention.ms: -1`). Messages of the other topics are then still deleted row by row. None of the default topics is unlimited.
+4. Moves the offsets of consumer groups past messages that were deleted before the group read them, so that their lag goes down and they do not block aggressive retention.
 
-Steps 2 and 3 briefly lock the queue. If they fail, the row deletes are kept, the function still succeeds (so the `pg_cron` job also shows success), and the next run tries again. The PostgreSQL log then has the warning `pgQueue: partition maintenance failed`.
+Steps 2 and 3 briefly lock the queue. If they fail, the row deletes are kept, the function still succeeds (so the `pg_cron` job also shows success), and the next run tries again. Failures are visible in:
+
+- `*_maintenance_status`: the last success, the last failure with its SQLSTATE and message, and the number of failures in a row. This is the place to monitor: `SELECT * FROM queue.metadata_queue_maintenance_status`.
+- The log of every process with poll workers, as an error at most once per minute, and the details of its pgQueue health indicator (`partitionMaintenanceFailure`). The status stays UP, because a restart does not help.
+- The log of Python clients that run retention, and the PostgreSQL log.
+
+A single failure with SQLSTATE `55P03` is harmless: the queue was busy for several seconds. If failures continue, new messages end up in the default partition once the partitions that were created ahead run out.
 
 #### Upgrading an existing installation
 
 Earlier versions could not drop expired partitions: retention failed with `cannot drop table … because other objects depend on it`, deleted nothing and created no new partitions, so messages ended up in the default partition. The pgQueue setup step of the upgrade repairs this:
 
-- It removes the foreign key and moves rows out of the default partition. This happens in one transaction that locks the queue, so producers and consumers wait until it is done. As a guide, moving 420,000 rows took 20 seconds in a test. This query shows how many rows there are: `SELECT count(*) FROM queue.metadata_queue_message_default`.
+- It sets how long partitions are kept, stores the sequences that are in use, removes the foreign key and moves rows out of the default partition. This happens in one transaction that locks the queue, so **producers and consumers wait until it is done**. As a guide, moving 420,000 rows took 20 seconds in a test. Before it starts, the step logs how many rows it has to move and whether `pg_partman` can do it. To check yourself: `SELECT count(*) FROM queue.metadata_queue_message_default`.
+- To get the lock, it waits for up to about two minutes while other transactions use the queue. Then it fails with `another session kept the queue tables locked`, and nothing is changed. Look for long or idle transactions in `pg_stat_activity` and run the upgrade again.
 - The next retention run deletes the backlog of expired messages and partitions.
 - Moving the rows needs `pg_partman` 5.3 or later. With an older version the upgrade still succeeds, but logs `pgQueue: could not move rows out of the default partition`, and no partitions are created until `pg_partman` is upgraded (`ALTER EXTENSION pg_partman UPDATE`). The next retention run then moves the rows.
-- Upgrade Python clients that write to the queue directly (`acryl-datahub`) as well. Older ones can restart the sequence of a quiet topic.
+- Producers and consumers of earlier versions, including Python clients (`acryl-datahub`), keep working during and after the upgrade. A cursor of an external event consumer that was already ahead of the queue before the upgrade stays ahead; reset it.
 
 ### Aggressive Retention
 
@@ -394,7 +402,7 @@ postgres:
 #### How It Works
 
 1. **Consumer registration** — Each poll cycle calls `registerConsumer(groupId, topicId)`, which upserts a row in `*_consumer_registration` and updates `last_heartbeat_at`.
-2. **Retention check** — For each message, does every registered consumer group on that topic have `offset_value >= enqueue_seq` for the message's `(topic_id, partition_id)`? Purge is skipped if any registered group is STUCK_AHEAD (`offset_value > MAX(enqueue_seq)` for that topic/partition).
+2. **Retention check** — For each message, does every registered consumer group on that topic have `offset_value >= enqueue_seq` for the message's `(topic_id, partition_id)`? Purge is skipped if any registered group is STUCK_AHEAD (`offset_value` is past the highest sequence used for that topic/partition).
 3. **Purge** — If all groups have caught up and no group is STUCK_AHEAD on that partition, the message is deleted immediately (even if `enqueued_at` is well within the normal retention window).
 
 #### Why Aggressive Retention?
@@ -590,7 +598,7 @@ Dequeue (simplified): head-of-line per priority (`MIN(enqueue_seq)` above the of
 | **Priority**                 | Not in core SQS API                                | `priority` 0–9 + [weighted fair queuing](#starvation-mitigation-weighted-fair-queuing)                                     |
 | **Multi-group on same data** | Not native                                         | Native: leases + offsets per `consumer_group`                                                                              |
 | **Retention**                | Until delete/archive; per-queue archive tables     | Age / row / byte caps; **aggressive** purge when every registered group has `offset >= enqueue_seq`                        |
-| **Bulk cleanup**             | Row deletes                                        | `pg_partman` partition DROP; new sequences continue after the newest message and committed offset                          |
+| **Bulk cleanup**             | Row deletes                                        | `pg_partman` partition DROP; `*_message_sequence` keeps the sequence going                                                 |
 
 PGMQ's newer topic routing / wildcards are pub-sub oriented; they do **not** replace Kafka consumer-group offsets plus aggressive multi-group retention without substantial custom SQL.
 
@@ -762,7 +770,7 @@ Legacy Dropwizard/JMX histograms still use the `kafkaLag` metric name on consume
 
 ### Ingestion Framework (datahub-ingestion)
 
-The `datahub.pgqueue` package provides a Python consumer and emitter. Dequeue matches the Java store: `PgQueueRepository.receive_batch_for_group` uses head-of-line lease acquisition per priority within each WFQ band, and `commit_for_group` deletes leases then advances `*_consumer_offset` only across contiguous `enqueue_seq` (same semantics as `PgQueueContiguousOffset` in Java). Visibility extension updates lease `locked_until`, not the message row.
+The `datahub.pgqueue` package provides a Python consumer and emitter. Dequeue matches the Java store: `PgQueueRepository.receive_batch_for_group` uses head-of-line lease acquisition per priority within each WFQ band, and `commit_for_group` marks leases as acked, then advances `*_consumer_offset` to just before the group's first unacked message (same statement as in Java). Visibility extension updates lease `locked_until`, not the message row.
 
 ```python
 from datahub.pgqueue.config import PgQueueConsumerConfig, PgQueueConnectionConfig

@@ -6,6 +6,7 @@ import com.linkedin.metadata.config.postgres.PostgresSqlSetupProperties;
 import com.linkedin.metadata.queue.MetadataQueueStore;
 import com.linkedin.metadata.queue.PartitionOffsetSkew;
 import com.linkedin.metadata.queue.PgQueueConsumerPartitionSharding;
+import com.linkedin.metadata.queue.PgQueueMaintenanceMonitor;
 import com.linkedin.metadata.queue.PgQueueOffsetSkewWarnings;
 import com.linkedin.metadata.queue.QueueReceivedMessage;
 import com.linkedin.metadata.queue.QueueTopicMetadata;
@@ -88,6 +89,7 @@ public final class PgQueuePollWorker implements Runnable {
           Thread.sleep(registration.missingTopicSleepMillis());
           continue;
         }
+        PgQueueMaintenanceMonitor.getInstance().checkIfDue(store);
 
         Duration visibility = visibilityTimeout();
         PgQueuePollContext ctx =
@@ -175,6 +177,7 @@ public final class PgQueuePollWorker implements Runnable {
           Thread.sleep(registration.missingTopicSleepMillis());
           continue;
         }
+        PgQueueMaintenanceMonitor.getInstance().checkIfDue(store);
 
         Duration visibility = visibilityTimeout();
         PgQueuePollContext ctx =

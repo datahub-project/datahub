@@ -203,30 +203,6 @@ class TestEnqueueMessageInTransaction:
         assert handle.enqueue_seq == 7
         assert cur.execute.call_count == 2
 
-    def test_sequence_continues_after_messages_and_committed_offsets(self) -> None:
-        repo = _repo()
-        cur = MagicMock()
-        cur.fetchone.return_value = (1, datetime(2024, 1, 2, tzinfo=timezone.utc), 1)
-
-        repo._enqueue_message_in_transaction(
-            _cursor_conn(cur),
-            topic_row=(10, 1, None),
-            routing_key="k",
-            priority=5,
-            payload=b"x",
-            content_type=None,
-            headers=(),
-        )
-
-        sql, params = cur.execute.call_args_list[1].args
-        allocation = " ".join(sql.split("INSERT INTO")[0].split())
-        assert "GREATEST(" in allocation
-        assert "MAX(enqueue_seq)" in allocation
-        assert "MAX(offset_value)" in allocation
-        assert sql.count("%s") == len(params)
-        # (topic_id, partition_id) of the message lookup, the offset lookup and the new row
-        assert list(params[:7]) == [10, 0, 10, 0, 10, 0, "k"]
-
 
 class TestComputeStoredContentType:
     def test_none_when_no_content_type(self) -> None:

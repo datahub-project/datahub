@@ -33,6 +33,7 @@ public final class PostgresSqlMigrationRunner {
       throw new SqlMigrationException("Failed to read connection autoCommit", e);
     }
 
+    boolean committed = false;
     try {
       connection.setAutoCommit(false);
       if (module.getPreMigrate() != null) {
@@ -58,16 +59,19 @@ public final class PostgresSqlMigrationRunner {
       }
 
       connection.commit();
+      committed = true;
       return result;
     } catch (SQLException e) {
-      rollbackQuietly(connection);
       throw new SqlMigrationException(
           "Migration failed for namespace " + module.getMigrationNamespace(), e);
     } catch (IOException e) {
-      rollbackQuietly(connection);
       throw new SqlMigrationException(
           "Failed to load migration scripts for " + module.getMigrationNamespace(), e);
     } finally {
+      if (!committed) {
+        // Restoring autoCommit would commit what a failed migration has done so far
+        rollbackQuietly(connection);
+      }
       try {
         connection.setAutoCommit(previousAutoCommit);
       } catch (SQLException e) {

@@ -20,7 +20,6 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Set;
 import java.util.function.Function;
-import javax.annotation.Nullable;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -104,32 +103,17 @@ public class PgQueueSchemaStep implements UpgradeStep {
                           partmanExtensionSchema, schema, tablePrefix))
                   .build();
 
+          for (String line :
+              PgQueueSqlSetupSupport.describeDefaultPartition(connection, schema, tablePrefix)) {
+            log.warn(line);
+            context.report().addLine(line);
+          }
+
           SqlMigrationResult migrationResult =
               PostgresSqlMigrationRunner.migrate(
                   connection, PgQueueSqlMigrationModules.from(q, tokens));
           for (String applied : migrationResult.getApplied()) {
             context.report().addLine("Applied migration: " + applied);
-          }
-
-          // Before reading the longest topic retention: on a new database the catalog is still
-          // empty.
-          PgQueueSqlSetupSupport.upsertTopicCatalog(connection, q);
-
-          int maxTopicRetention =
-              PgQueueSqlSetupSupport.queryMaxTopicRetentionMaxAgeSeconds(
-                  connection, schema, tablePrefix);
-          @Nullable
-          String partmanRetentionIntervalText =
-              PostgresSqlSetupProperties.resolvePartmanPartitionRetentionIntervalText(
-                  q.getTopicDefaultRetentionMaxAgeSeconds(),
-                  maxTopicRetention,
-                  q.getPartmanPartitionInterval());
-
-          String retentionUpdateSql =
-              PgQueueSqlSetupSupport.partmanRetentionUpdateSql(
-                  partmanExtensionSchema, schema, partmanRetentionIntervalText, tablePrefix);
-          if (!retentionUpdateSql.isEmpty()) {
-            PostgresSqlUtils.executeSql(connection, retentionUpdateSql);
           }
 
           if (q.isMaintenanceCronEnabled()) {
@@ -151,7 +135,12 @@ public class PgQueueSchemaStep implements UpgradeStep {
         return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.SUCCEEDED);
       } catch (SqlMigrationException e) {
         log.error("PgQueueSchemaStep migration failed", e);
-        context.report().addLine(String.format("Error: %s", e.getMessage()));
+        context
+            .report()
+            .addLine(
+                e.getCause() == null
+                    ? String.format("Error: %s", e.getMessage())
+                    : String.format("Error: %s: %s", e.getMessage(), e.getCause().getMessage()));
         return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.FAILED);
       } catch (Exception e) {
         log.error("PgQueueSchemaStep failed", e);
