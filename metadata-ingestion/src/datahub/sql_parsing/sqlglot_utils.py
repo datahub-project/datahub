@@ -261,10 +261,12 @@ def _expression_to_string(
 PLACEHOLDER_BACKWARD_FINGERPRINT_NORMALIZATION = re.compile(r"(%s|\$\d|\?)")
 
 _BASIC_NORMALIZATION_RULES = {
-    # Remove /* */ comments.
-    re.compile(r"/\*.*?\*/", re.DOTALL): "",
-    # Remove -- comments.
-    re.compile(r"--.*$", re.MULTILINE): "",
+    # Remove /* */ and -- comments. Quoted text is matched first and kept as is,
+    # because comment markers inside string literals and identifiers aren't comments.
+    re.compile(
+        r"""((?<!\\)(?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")|`[^`]*`)|/\*.*?\*/|--[^\n]*""",
+        re.DOTALL,
+    ): r"\1",
     # Replace all runs of whitespace with a single space.
     re.compile(r"\s+"): " ",
     # Remove leading and trailing whitespace and trailing semicolons.
