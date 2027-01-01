@@ -137,6 +137,10 @@ class FileSourceConfig(StatefulIngestionConfigBase):
     @field_validator("file_extension", mode="after")
     @classmethod
     def add_leading_dot_to_extension(cls, v: str) -> str:
+        if v in ("*", ".*"):
+            # Special value: process every file regardless of extension.
+            # Older configs normalized "*" to ".*", so accept both.
+            return "*"
         if v:
             if v.startswith("."):
                 return v
@@ -247,8 +251,14 @@ class GenericFileSource(StatefulIngestionSourceBase, TestableSource):
         fs_class = fs_registry.get(schema)
         fs = fs_class.create()
         for file_info in fs.list(path_str):
-            if file_info.is_file and file_info.path.endswith(
-                self.config.file_extension
+            if (
+                file_info.is_file
+                # S3 folder-marker keys end in "/" and are not files.
+                and not file_info.path.endswith("/")
+                and (
+                    self.config.file_extension == "*"
+                    or file_info.path.endswith(self.config.file_extension)
+                )
             ):
                 yield file_info
 
