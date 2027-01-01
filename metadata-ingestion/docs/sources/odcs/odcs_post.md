@@ -136,9 +136,10 @@ The rest of this mapping:
 - If a contract file can't be read, parsed or validated, stale removal removes nothing in that
   run, so one bad commit doesn't soft-delete what the contract wrote. A warning names the file.
   Cleanup resumes once the file is fixed, removed or left out of `path`.
-- A file that parses but doesn't say it's a data contract (`kind: DataContract`) doesn't pause
-  cleanup. One that isn't valid YAML does, since it can't be told apart from a broken contract:
-  if the directory holds templates, point `path` at the contracts only, for example with a glob.
+- Another tool's YAML file doesn't pause cleanup. A file counts as a data contract if its `kind`
+  is `DataContract`, or if it has a `schema` and no `kind`. An empty file, or one that isn't
+  valid YAML, counts too, since it can't be told apart from a broken contract: if the directory
+  holds templates, point `path` at the contracts only, for example with a glob.
 - With `bind_to_physical_dataset`, cleanup also pauses for anything else the run couldn't read
   (see above).
 

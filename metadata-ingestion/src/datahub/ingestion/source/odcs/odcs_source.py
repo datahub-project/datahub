@@ -516,6 +516,22 @@ _CHILD_MODEL_BY_KEY: Dict[type, Dict[str, type]] = {
 }
 
 
+def _may_be_contract(document: object) -> bool:
+    """Whether a parsed YAML document could be a data contract, if a broken one.
+
+    Directories are scanned for every .yaml, so another tool's file must not
+    count as an unreadable contract: it would stop cleanup in every run."""
+    if document is None:
+        # An emptied file may have been one.
+        return True
+    if not isinstance(document, dict):
+        return False
+    kind = document.get("kind")
+    if kind is None:
+        return "schema" in document
+    return str(kind).strip().lower() == "datacontract"
+
+
 def _drop_glossary_term_keys(
     stream: Iterable[MetadataWorkUnit],
 ) -> Iterable[MetadataWorkUnit]:
@@ -880,6 +896,8 @@ class ODCSSource(StatefulIngestionSourceBase):
         # Paths and contracts known to exist that this run couldn't read or
         # validate, apart from report.files_skipped.
         self._unusable_contracts: List[str] = []
+        # Files read and found to be something other than a data contract.
+        self._other_files: Set[str] = set()
         # Per-run caches of the physical-table contract lookups.
         self._linked_contracts_by_table: Dict[str, List[str]] = {}
         self._contract_is_live: Dict[str, bool] = {}
@@ -1209,17 +1227,6 @@ class ODCSSource(StatefulIngestionSourceBase):
         lowered = name.lower()
         return any(lowered.endswith(ext.lower()) for ext in self.config.file_extensions)
 
-    def _note_invalid_contract(self, raw_dict: dict, source_uri: str) -> None:
-        """Directories are scanned for every .yaml, so only a file that says it
-        is a data contract counts: another tool's would stop cleanup in every run."""
-        kind = raw_dict.get("kind")
-        if kind is None:
-            is_contract = "apiVersion" in raw_dict
-        else:
-            is_contract = str(kind).strip().lower() == "datacontract"
-        if is_contract:
-            self._unusable_contracts.append(_reportable_url(source_uri))
-
     def _validate(self, raw_dict: dict, source_uri: str) -> bool:
         api_version = (raw_dict.get("apiVersion") or "").lstrip("v")
         if api_version and api_version not in self.config.odcs_versions:
@@ -1303,6 +1310,8 @@ class ODCSSource(StatefulIngestionSourceBase):
             )
             self.report.files_skipped.append(str(file_path))
             return None
+        if not _may_be_contract(raw_dict):
+            self._other_files.add(str(file_path))
         if not isinstance(raw_dict, dict):
             self.report.warning(
                 title="ODCS file is not a YAML object",
@@ -1354,6 +1363,8 @@ class ODCSSource(StatefulIngestionSourceBase):
                 parse_error=e,
             )
             return None
+        if not _may_be_contract(raw_dict):
+            self._other_files.add(_reportable_url(uri))
         if not isinstance(raw_dict, dict):
             self._skip_remote_file(
                 uri,
@@ -1980,7 +1991,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         if isinstance(raw_id, str):
             self._contract_ids_read.add(raw_id.strip())
         if not self._validate(raw_dict, source_uri):
-            self._note_invalid_contract(raw_dict, source_uri)
+            self._unusable_contracts.append(_reportable_url(source_uri))
             self.report.contracts_skipped += 1
             return
 
@@ -1994,7 +2005,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 message="Could not coerce ODCS document into the expected model; skipping",
                 context=f"{_reportable_url(source_uri)}: {e}",
             )
-            self._note_invalid_contract(raw_dict, source_uri)
+            self._unusable_contracts.append(_reportable_url(source_uri))
             self.report.contracts_skipped += 1
             return
 
@@ -4458,7 +4469,11 @@ class ODCSSource(StatefulIngestionSourceBase):
             # Nothing is held. A contract that exists but couldn't be read still
             # pauses stale removal: which urns it wrote isn't recorded. A path
             # that couldn't be listed doesn't, as nothing shows it still exists.
-            unusable = [*self.report.files_skipped, *self._unusable_contracts]
+            unusable = [
+                name
+                for name in [*self.report.files_skipped, *self._unusable_contracts]
+                if name not in self._other_files
+            ]
             if unusable:
                 self._pause_stale_removal(unusable, removed=set())
             return

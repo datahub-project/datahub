@@ -1008,8 +1008,18 @@ _PAUSED = "Stale removal paused: part of the ODCS run couldn't be read"
             {"strict_validation": True},
         ),
         ("apiVersion: v9.9.9\nkind: DataContract\nid: c2\n", {}),
+        ("apiVersion: 3\nkind: DataContract\nid: c2\n", {}),
+        ("id: c2\nschema: 5\n", {}),
     ],
-    ids=["unparseable", "empty", "invalid", "fails-strict", "unsupported-version"],
+    ids=[
+        "unparseable",
+        "empty",
+        "invalid",
+        "fails-strict",
+        "unsupported-version",
+        "raises",
+        "no-kind",
+    ],
 )
 def test_unbound_run_keeps_what_an_unreadable_contract_wrote(
     tmp_path: pathlib.Path, broken: str, config: Dict[str, Any]
@@ -1064,6 +1074,10 @@ def test_yaml_that_is_no_contract_does_not_pause_stale_removal(
     others = {
         "compose.yaml": "services:\n  web:\n    image: nginx\n",
         "deploy.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata: {}\n",
+        "Chart.yaml": "apiVersion: v2\nname: web\nversion: 1.0.0\n",
+        "numeric.yaml": "apiVersion: 2\nname: web\n",
+        "list.yaml": "- a\n- b\n",
+        "scalar.yaml": "hello\n",
     }
     kept = {"a.yaml": _contract("c1", ["a"]), **others}
     with (
