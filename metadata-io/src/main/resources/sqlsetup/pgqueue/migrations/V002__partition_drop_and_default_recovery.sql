@@ -33,8 +33,7 @@ $fn$;
 
 -- Moves every row of the default partition into regular partitions; returns how many rows moved. pg_partman cannot
 -- create a partition for a range that still has rows in the default partition, so such rows stop maintenance.
--- Callers must hold the locks of
--- lock_for_maintenance: a row inserted between the move and the ATTACH makes the ATTACH fail.
+-- Call lock_for_maintenance first: a row inserted between the move and the ATTACH would make the ATTACH fail.
 CREATE OR REPLACE FUNCTION __PGQUEUE_PREFIX___drain_default_partition()
 RETURNS bigint
 LANGUAGE plpgsql
