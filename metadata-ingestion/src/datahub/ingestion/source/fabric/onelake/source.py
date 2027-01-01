@@ -37,6 +37,10 @@ from datahub.emitter.mce_builder import (
 )
 from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.control_workunit import (
+    SourceWorkUnit,
+    StaleRemovalForceKeep,
+)
 from datahub.ingestion.api.decorators import (
     SourceCapability,
     SupportStatus,
@@ -330,7 +334,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         self.aggregator.close()
         super().close()
 
-    def get_workunits_internal(self) -> Iterable[Union[MetadataWorkUnit, Entity]]:
+    def get_workunits_internal(self) -> Iterable[Union[SourceWorkUnit, Entity]]:
         """Generate workunits for all Fabric OneLake resources."""
         logger.info("Starting Fabric OneLake ingestion")
 
@@ -437,7 +441,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
 
     def _process_workspace_items(
         self, workspace: FabricWorkspace
-    ) -> Iterable[Union[Container, Dataset, MetadataWorkUnit]]:
+    ) -> Iterable[Union[Container, Dataset, SourceWorkUnit]]:
         """Process lakehouses and warehouses within a workspace."""
         # Process lakehouses
         if self.config.extract_lakehouses:
@@ -493,7 +497,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
 
     def _process_lakehouse(
         self, workspace: FabricWorkspace, lakehouse: FabricLakehouse
-    ) -> Iterable[Union[Container, Dataset, MetadataWorkUnit]]:
+    ) -> Iterable[Union[Container, Dataset, SourceWorkUnit]]:
         """Process a lakehouse and its tables and views."""
         # Create lakehouse container
         lakehouse_key = LakehouseKey(
@@ -561,7 +565,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
 
     def _process_warehouse(
         self, workspace: FabricWorkspace, warehouse: FabricWarehouse
-    ) -> Iterable[Union[Container, Dataset, MetadataWorkUnit]]:
+    ) -> Iterable[Union[Container, Dataset, SourceWorkUnit]]:
         """Process a warehouse and its tables and views."""
         # Create warehouse container
         warehouse_key = WarehouseKey(
@@ -710,7 +714,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         emitted_schemas: set[str],
         profile_targets: List[FabricProfileTarget],
         shortcuts: Optional[LakehouseShortcuts] = None,
-    ) -> Iterable[Union[Container, Dataset]]:
+    ) -> Iterable[Union[Container, Dataset, StaleRemovalForceKeep]]:
         """Process tables in a lakehouse or warehouse."""
         try:
             # List tables
@@ -840,27 +844,25 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 exc=e,
                 log=False,
             )
-            self._preserve_item_urns_from_last_checkpoint(
-                workspace.id, item_id, item_type
-            )
+            yield from self._keep_item_from_last_run(workspace.id, item_id, item_type)
 
     def get_workunit_processors(self) -> List[Optional[MetadataWorkUnitProcessor]]:
         processors = super().get_workunit_processors()
-        # Keep the stale removal handler the framework creates, so a failed
-        # table listing can carry that item's previous URNs forward.
+        # Hold on to the stale removal handler the framework creates, to look up
+        # the last run's URNs of an item whose table listing fails.
         for process in processors:
             owner = getattr(process, "__self__", None)
             if isinstance(owner, AutoStaleEntityRemovalProcessor):
                 self._stale_handler = owner.handler
         return processors
 
-    def _preserve_item_urns_from_last_checkpoint(
+    def _keep_item_from_last_run(
         self,
         workspace_id: str,
         item_id: str,
         item_type: Literal["Lakehouse", "Warehouse"],
-    ) -> None:
-        """Copy this item's datasets and schema containers from the last run.
+    ) -> Iterable[StaleRemovalForceKeep]:
+        """Keep this item's datasets and schema containers from the last run.
 
         Stale entity removal then still soft-deletes other items. A source
         failure would have skipped removal for the whole run.
@@ -881,7 +883,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         platform_urn = make_data_platform_urn(PLATFORM)
 
         schemas: set[str] = set()
-        preserved = 0
+        kept: list[str] = []
         for urn in last_checkpoint.state.urns:
             if not urn.startswith("urn:li:dataset:"):
                 continue
@@ -890,8 +892,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 continue
             if not dataset_urn.name.casefold().startswith(prefix_key):
                 continue
-            handler.add_entity_to_state("dataset", urn)
-            preserved += 1
+            kept.append(urn)
             schema_name, separator, _table_name = dataset_urn.name[
                 len(prefix) :
             ].partition(".")
@@ -900,18 +901,16 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
 
         if self.config.extract_schemas:
             for schema_name in schemas:
-                handler.add_entity_to_state(
-                    "container",
+                kept.append(
                     self._make_schema_key(
                         workspace_id, item_id, item_type, schema_name
-                    ).as_urn(),
+                    ).as_urn()
                 )
-                preserved += 1
 
-        if preserved:
-            logger.info(
-                f"Kept {preserved} previously ingested entity URN(s) for "
-                f"{item_type} {item_id} because its table listing did not finish."
+        if kept:
+            yield StaleRemovalForceKeep(
+                urns=kept,
+                reason=f"the table listing of {item_type} {item_id} did not finish",
             )
 
     def _get_columns(

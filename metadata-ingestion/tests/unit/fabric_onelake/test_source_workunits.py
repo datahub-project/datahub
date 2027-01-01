@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from unittest.mock import create_autospec, patch
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.ingestion.api.control_workunit import SourceWorkUnit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.fabric.onelake.source import FabricOneLakeSource
 from datahub.metadata.schema_classes import StatusClass
@@ -23,7 +24,7 @@ from tests.unit.fabric_onelake.conftest import (
     OneLakeSourceFactory,
 )
 
-Emitted = Union[MetadataWorkUnit, Entity]
+Emitted = Union[SourceWorkUnit, Entity]
 
 # One workspace, one lakehouse, one warehouse: the duplicates the fake serves
 # exist for the probe's name-resolution tests.
