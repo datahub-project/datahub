@@ -81,6 +81,7 @@ from datahub.metadata.com.linkedin.pegasus2avro.schema import (
     ArrayTypeClass,
     BytesTypeClass,
     MapTypeClass,
+    RecordTypeClass,
     StringTypeClass,
 )
 from datahub.metadata.schema_classes import (
@@ -95,8 +96,13 @@ from datahub.utilities.str_enum import StrEnum
 logger: logging.Logger = logging.getLogger(__name__)
 
 register_custom_type(custom_types.ARRAY, ArrayTypeClass)
-register_custom_type(custom_types.JSON, BytesTypeClass)
-register_custom_type(custom_types.JSONB, BytesTypeClass)
+# json/jsonb stay Record, matching the generic types.JSON mapping and
+# what ingestion has always emitted. The previous Bytes registrations
+# never took effect (get_column_type matched the generic entry first),
+# so flipping to Bytes would be an output change for every json/jsonb
+# column; that needs a maintainer call, not a silent fix.
+register_custom_type(custom_types.JSON, RecordTypeClass)
+register_custom_type(custom_types.JSONB, RecordTypeClass)
 register_custom_type(custom_types.HSTORE, MapTypeClass)
 
 
@@ -185,9 +191,10 @@ for _range_type in (
 ):
     register_custom_type(_range_type, StringTypeClass)
 # SQLAlchemy's native INT4MULTIRANGE ... TSTZMULTIRANGE all derive from
-# AbstractMultiRange, and get_column_type matches with isinstance, so the base
-# class covers every multirange column. (CITEXT needs no entry: the native type
-# subclasses TEXT and is already mapped through types.String.)
+# AbstractMultiRange, and get_column_type resolves the nearest registered
+# ancestor, so the base class covers every multirange column. (CITEXT needs
+# no entry: the native type subclasses TEXT and is already mapped through
+# types.String.)
 register_custom_type(ranges.AbstractMultiRange, StringTypeClass)
 
 # If the pgvector SQLAlchemy integration is installed, importing it registers

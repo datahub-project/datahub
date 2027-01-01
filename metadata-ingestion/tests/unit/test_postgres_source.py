@@ -48,6 +48,7 @@ from datahub.metadata.schema_classes import (
     ArrayTypeClass,
     BytesTypeClass,
     DatasetLineageTypeClass,
+    RecordTypeClass,
     StatusClass,
     StringTypeClass,
     UpstreamClass,
@@ -679,6 +680,11 @@ def test_postgres_special_types_map_to_datahub_types():
     # (e.g. the multiranges and CITEXT on 2.0) the placeholder is never used,
     # and only the native class's mapping matters.
     expected_by_ischema_name = {
+        # json/jsonb subclass the generic types.JSON mapping; the dialect
+        # registrations must win over it. Both stay Record, as emitted
+        # today; flipping jsonb to Bytes is a separate maintainer call.
+        "json": RecordTypeClass,
+        "jsonb": RecordTypeClass,
         "geometry": BytesTypeClass,
         "geography": BytesTypeClass,
         "raster": BytesTypeClass,

@@ -34,9 +34,11 @@ from datahub.ingestion.source.common.subtypes import (
 from datahub.ingestion.source.sql.sql_common import (
     PipelineContext,
     SQLAlchemySource,
+    _field_type_mapping,
     _pool_accepts_sizing_options,
     get_column_type,
     get_schema_metadata,
+    register_custom_type,
 )
 from datahub.ingestion.source.sql.sql_config import (
     BasicSQLAlchemyConfig,
@@ -65,6 +67,7 @@ from datahub.metadata.schema_classes import (
     DatasetProfileClass,
     DatasetPropertiesClass,
     DomainsClass,
+    EnumTypeClass,
     ForeignKeyConstraintClass,
     NullTypeClass,
     NumberTypeClass,
@@ -945,6 +948,41 @@ def test_get_column_type_maps_known_unknown_and_unmapped_types() -> None:
 
     assert isinstance(get_column_type(report, "t", _VendorType()).type, NullTypeClass)
     assert "Unable to map column types to DataHub types" in log_titles(report.infos)
+
+
+def test_get_column_type_prefers_registered_subclass_over_generic() -> None:
+    """A dialect type registered via register_custom_type subclasses a
+    generic mapped type (e.g. postgres JSONB subclasses types.JSON); the
+    specific registration must win over the generic entry, and an
+    unregistered subclass inherits the specific mapping."""
+    report = SQLSourceReport()
+
+    class _CustomString(types.String):
+        pass
+
+    class _CustomStringChild(_CustomString):
+        pass
+
+    register_custom_type(_CustomString, RecordTypeClass)
+    try:
+        assert isinstance(
+            get_column_type(report, "t", _CustomString()).type, RecordTypeClass
+        )
+        assert isinstance(
+            get_column_type(report, "t", _CustomStringChild()).type, RecordTypeClass
+        )
+    finally:
+        _field_type_mapping.pop(_CustomString, None)
+
+    # Generic mappings are unchanged, including types that subclass another
+    # mapped type: Enum subclasses String but maps to Enum, and CLOB stays
+    # String even though it is listed as known-unknown (fallback only).
+    assert isinstance(
+        get_column_type(report, "t", types.String()).type, StringTypeClass
+    )
+    assert isinstance(get_column_type(report, "t", types.Enum("a")).type, EnumTypeClass)
+    assert isinstance(get_column_type(report, "t", types.CLOB()).type, StringTypeClass)
+    assert not report.infos
 
 
 def test_get_schema_metadata_simplifies_field_paths_and_keeps_foreign_keys() -> None:
