@@ -14,7 +14,7 @@ ENV JMX_VERSION=1.0.1
 # Cache-bust the apk layers. Wolfi is a rolling distro, so a cached layer can keep
 # shipping a stale JDK after a fix lands. Bump WOLFI_PKG_REFRESH to force a fresh
 # apk upgrade and a fresh openjdk install in setup_java_runtime.sh.
-ARG WOLFI_PKG_REFRESH=2026-11-17
+ARG WOLFI_PKG_REFRESH=2026-12-02
 RUN printf '%s\n' "${APK_REPOSITORY_URL}" > /etc/apk/repositories \
     && echo "wolfi pkg refresh: ${WOLFI_PKG_REFRESH}" \
     && apk update --no-cache \
