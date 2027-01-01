@@ -11,6 +11,8 @@ DECLARE
     i int := 0;
     batch int := __BATCH_DELETE_LIMIT__;
 BEGIN
+    -- Every delete below keeps the newest message of each topic partition (m_anchor). Its sequence is computed once per
+    -- batch: a lookup per message gets slower with every batch, because it has to skip the rows deleted so far.
     i := 0;
     LOOP
         i := i + 1;
@@ -21,14 +23,14 @@ BEGIN
             SELECT ms.id
             FROM __PGQUEUE_PREFIX___message ms
             INNER JOIN __PGQUEUE_PREFIX___topic t ON t.id = ms.topic_id
+            INNER JOIN (
+                SELECT a.topic_id, a.partition_id, MAX(a.enqueue_seq) AS enqueue_seq
+                FROM __PGQUEUE_PREFIX___message a
+                GROUP BY a.topic_id, a.partition_id
+            ) m_anchor ON m_anchor.topic_id = ms.topic_id AND m_anchor.partition_id = ms.partition_id
             WHERE t.retention_max_age_seconds > 0
                 AND ms.enqueued_at < now() - (t.retention_max_age_seconds * interval '1 second')
-                AND ms.enqueue_seq < (
-                    SELECT MAX(m_anchor.enqueue_seq)
-                    FROM __PGQUEUE_PREFIX___message m_anchor
-                    WHERE m_anchor.topic_id = ms.topic_id
-                        AND m_anchor.partition_id = ms.partition_id
-                )
+                AND ms.enqueue_seq < m_anchor.enqueue_seq
             LIMIT batch
         );
 
@@ -46,6 +48,11 @@ BEGIN
             SELECT ms.id
             FROM __PGQUEUE_PREFIX___message ms
             INNER JOIN __PGQUEUE_PREFIX___topic t ON t.id = ms.topic_id
+            INNER JOIN (
+                SELECT a.topic_id, a.partition_id, MAX(a.enqueue_seq) AS enqueue_seq
+                FROM __PGQUEUE_PREFIX___message a
+                GROUP BY a.topic_id, a.partition_id
+            ) m_anchor ON m_anchor.topic_id = ms.topic_id AND m_anchor.partition_id = ms.partition_id
             INNER JOIN (
                 SELECT m2.topic_id, COUNT(*) AS c
                 FROM __PGQUEUE_PREFIX___message m2
@@ -53,12 +60,7 @@ BEGIN
             ) cnt ON cnt.topic_id = ms.topic_id
             WHERE t.max_rows_per_topic > 0
                 AND cnt.c > t.max_rows_per_topic
-                AND ms.enqueue_seq < (
-                    SELECT MAX(m_anchor.enqueue_seq)
-                    FROM __PGQUEUE_PREFIX___message m_anchor
-                    WHERE m_anchor.topic_id = ms.topic_id
-                        AND m_anchor.partition_id = ms.partition_id
-                )
+                AND ms.enqueue_seq < m_anchor.enqueue_seq
             ORDER BY ms.enqueued_at ASC
             LIMIT batch
         );
@@ -78,18 +80,18 @@ BEGIN
             FROM __PGQUEUE_PREFIX___message ms
             INNER JOIN __PGQUEUE_PREFIX___topic t ON t.id = ms.topic_id
             INNER JOIN (
+                SELECT a.topic_id, a.partition_id, MAX(a.enqueue_seq) AS enqueue_seq
+                FROM __PGQUEUE_PREFIX___message a
+                GROUP BY a.topic_id, a.partition_id
+            ) m_anchor ON m_anchor.topic_id = ms.topic_id AND m_anchor.partition_id = ms.partition_id
+            INNER JOIN (
                 SELECT m2.topic_id, COALESCE(SUM(m2.payload_bytes), 0) AS s
                 FROM __PGQUEUE_PREFIX___message m2
                 GROUP BY m2.topic_id
             ) tot ON tot.topic_id = ms.topic_id
             WHERE t.max_total_payload_bytes > 0
                 AND tot.s > t.max_total_payload_bytes
-                AND ms.enqueue_seq < (
-                    SELECT MAX(m_anchor.enqueue_seq)
-                    FROM __PGQUEUE_PREFIX___message m_anchor
-                    WHERE m_anchor.topic_id = ms.topic_id
-                        AND m_anchor.partition_id = ms.partition_id
-                )
+                AND ms.enqueue_seq < m_anchor.enqueue_seq
             ORDER BY ms.enqueued_at ASC
             LIMIT batch
         );
@@ -108,6 +110,11 @@ BEGIN
             SELECT ms.id
             FROM __PGQUEUE_PREFIX___message ms
             INNER JOIN __PGQUEUE_PREFIX___topic t ON t.id = ms.topic_id
+            INNER JOIN (
+                SELECT a.topic_id, a.partition_id, MAX(a.enqueue_seq) AS enqueue_seq
+                FROM __PGQUEUE_PREFIX___message a
+                GROUP BY a.topic_id, a.partition_id
+            ) m_anchor ON m_anchor.topic_id = ms.topic_id AND m_anchor.partition_id = ms.partition_id
             WHERE t.aggressive_retention = true
                 AND EXISTS (
                     SELECT 1 FROM __PGQUEUE_PREFIX___consumer_registration cr
@@ -121,15 +128,7 @@ BEGIN
                         AND co_ahead.topic_id = ms.topic_id
                         AND co_ahead.partition_id = ms.partition_id
                     WHERE cr_ahead.topic_id = ms.topic_id
-                        AND co_ahead.offset_value > COALESCE(
-                            (
-                                SELECT MAX(m2.enqueue_seq)
-                                FROM __PGQUEUE_PREFIX___message m2
-                                WHERE m2.topic_id = ms.topic_id
-                                    AND m2.partition_id = ms.partition_id
-                            ),
-                            0
-                        )
+                        AND co_ahead.offset_value > m_anchor.enqueue_seq
                 )
                 AND NOT EXISTS (
                     SELECT 1
@@ -144,12 +143,7 @@ BEGIN
                                 AND co.offset_value >= ms.enqueue_seq
                         )
                 )
-                AND ms.enqueue_seq < (
-                    SELECT MAX(m_anchor.enqueue_seq)
-                    FROM __PGQUEUE_PREFIX___message m_anchor
-                    WHERE m_anchor.topic_id = ms.topic_id
-                        AND m_anchor.partition_id = ms.partition_id
-                )
+                AND ms.enqueue_seq < m_anchor.enqueue_seq
             LIMIT batch
         );
 
