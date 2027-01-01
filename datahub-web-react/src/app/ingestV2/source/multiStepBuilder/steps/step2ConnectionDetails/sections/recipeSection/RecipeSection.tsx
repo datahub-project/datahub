@@ -12,6 +12,7 @@ import { YamlEditor } from '@app/ingestV2/source/multiStepBuilder/steps/step2Con
 import RecipeForm from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/RecipeForm';
 import { TestConnectionSection } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/components/TestConnection/TestConnectionSection';
 import { IngestionSourceFormStep, MultiStepSourceBuilderState } from '@app/ingestV2/source/multiStepBuilder/types';
+import { mapSourceTypeAliases } from '@app/ingestV2/source/utils';
 import { useMultiStepContext } from '@app/sharedV2/forms/multiStepForm/MultiStepFormContext';
 import { Tabs } from '@app/sharedV2/tabs/Tabs';
 
@@ -65,7 +66,8 @@ export function RecipeSection({ state, displayRecipe, sourceConfigs, setStagedRe
                 if (
                     parsedYaml &&
                     !!existingIngestionSource &&
-                    parsedYaml?.source?.type !== existingIngestionSource.type
+                    mapSourceTypeAliases(parsedYaml.source)?.type !==
+                        mapSourceTypeAliases(existingIngestionSource)?.type
                 ) {
                     throw new Error(t('multiStep.connection.cannotChangeSourceType'));
                 }
