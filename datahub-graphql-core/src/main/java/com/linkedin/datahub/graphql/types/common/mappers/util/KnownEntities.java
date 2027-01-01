@@ -161,6 +161,32 @@ public final class KnownEntities {
     return registry != null && !RetiredNames.ofRegistry(registry).getEntities().isEmpty();
   }
 
+  /**
+   * Whether reads may have left out every one of an item's references, so the non-null slot they
+   * fill can't be filled and the item is left out: always while unknown data is tolerated, and
+   * otherwise when the registry retired an entity type and each reference left is to a retired
+   * type, or nests one in its key. No reference left counts, since reads strip references to
+   * retired types. Strict handling keeps any other item, as before.
+   */
+  public static boolean mayHaveOmittedAll(
+      @Nullable final QueryContext context, @Nonnull final Collection<Urn> references) {
+    if (handling().toleratesUnknownEntityAspect()) {
+      return true;
+    }
+    return mayOmitReferences(context)
+        && references.stream().allMatch(urn -> toleratesUnknown(context, urn));
+  }
+
+  /**
+   * Whether a result is left out because it is handled as unknown data may be ({@link
+   * #toleratesUnknown}) and GraphQL can't return it ({@link #isReturnable}). With strict handling
+   * that is only a urn of a retired type, or nesting one in its key; any other urn is kept, as
+   * before.
+   */
+  public static boolean isOmitted(@Nullable final QueryContext context, @Nonnull final Urn urn) {
+    return toleratesUnknown(context, urn) && !isReturnable(context, urn);
+  }
+
   @Nullable
   private static EntityRegistry registry(@Nullable final QueryContext context) {
     return context == null || context.getOperationContext() == null

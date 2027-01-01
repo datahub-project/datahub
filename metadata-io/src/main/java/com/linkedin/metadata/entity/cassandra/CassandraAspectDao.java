@@ -40,6 +40,7 @@ import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
 import com.linkedin.metadata.entity.ebean.PartitionedStream;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs;
 import com.linkedin.metadata.entity.storage.PrimaryStorageResolver;
+import com.linkedin.metadata.models.registry.RetiredNames;
 import com.linkedin.metadata.query.ExtraInfo;
 import com.linkedin.metadata.query.ExtraInfoArray;
 import com.linkedin.metadata.query.ListResultMetadata;
@@ -48,6 +49,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -512,13 +514,9 @@ public class CassandraAspectDao implements AspectDao, AspectMigrationsDao {
       return deleteUrnKeeping(urn, keyAspectName, keptAspectNames);
     }
 
-    // Get all aspect names for this entity type
-    Set<String> allAspectNames =
-        opContext.getEntityRegistryContext().getEntityAspectNames(entityType);
-
     // Create list of non-key aspect names
     List<String> nonKeyAspectNames =
-        allAspectNames.stream()
+        storedAspectNames(opContext, entityType).stream()
             .filter(aspectName -> !aspectName.equals(keyAspectName))
             .filter(aspectName -> !keptAspectNames.contains(aspectName))
             .collect(Collectors.toList());
@@ -570,6 +568,23 @@ public class CassandraAspectDao implements AspectDao, AspectMigrationsDao {
    * names. With none kept, the urn's partition is deleted at once; otherwise the ranges of aspect
    * names around the kept ones and the key aspect, then the key aspect last, as by name.
    */
+  /**
+   * The aspect names an entity of the type may have rows for: the registry's, and those it retired
+   * from the type. A retired aspect's rows stay until the entity is deleted or the system-update
+   * cleanup removes them, so deleting only the registry's names would leave them behind.
+   */
+  @Nonnull
+  private static Set<String> storedAspectNames(
+      @Nonnull final OperationContext opContext, @Nonnull final String entityType) {
+    final Set<String> names =
+        new HashSet<>(opContext.getEntityRegistryContext().getEntityAspectNames(entityType));
+    final String typeKey = RetiredNames.key(entityType);
+    opContext.getEntityRegistry().getRetiredNames().getAspects().stream()
+        .filter(retired -> RetiredNames.key(retired.getEntity()).equals(typeKey))
+        .forEach(retired -> names.add(retired.getName()));
+    return names;
+  }
+
   private int deleteUrnKeeping(
       @Nonnull final String urn,
       @Nonnull final String keyAspectName,

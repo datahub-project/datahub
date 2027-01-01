@@ -100,7 +100,7 @@ public class IncidentMapper {
               "incident entity",
               "none of its entities can be represented",
               entityUrn);
-          if (omitWithoutEntity) {
+          if (omitWithoutEntity && KnownEntities.mayHaveOmittedAll(context, info.getEntities())) {
             return null;
           }
         }

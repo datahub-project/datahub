@@ -1,5 +1,7 @@
 package com.linkedin.datahub.graphql.types.mappers;
 
+import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
+
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.datahub.graphql.QueryContext;
@@ -32,7 +34,7 @@ public class UrnScrollResultsMapper<T extends RecordTemplate, E extends Entity> 
     result.setTotal(input.getNumEntities());
 
     final SearchResultMetadata searchResultMetadata = input.getMetadata();
-    if (KnownEntities.mayOmitReferences(context)) {
+    if (handling().toleratesUnknownEntityAspect()) {
       result.setSearchResults(UrnSearchResultsMapper.mapKnownResults(context, input.getEntities()));
     } else {
       final Set<Urn> unrepresentablePolicies =
@@ -40,6 +42,7 @@ public class UrnScrollResultsMapper<T extends RecordTemplate, E extends Entity> 
       result.setSearchResults(
           input.getEntities().stream()
               .filter(r -> !unrepresentablePolicies.contains(r.getEntity()))
+              .filter(r -> !KnownEntities.isOmitted(context, r.getEntity()))
               .map(r -> MapperUtils.mapResult(context, r))
               .collect(Collectors.toList()));
     }
