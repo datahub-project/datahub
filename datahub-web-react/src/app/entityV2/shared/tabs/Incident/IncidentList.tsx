@@ -1,5 +1,6 @@
 import { EmptyState } from '@components';
 import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
+import isEqual from 'lodash/isEqual';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router';
@@ -21,7 +22,7 @@ import { getFilteredTransformedIncidentData } from '@app/entityV2/shared/tabs/In
 import { useIsSeparateSiblingsMode } from '@app/entityV2/shared/useIsSeparateSiblingsMode';
 
 import { useGetEntityIncidentsQuery } from '@graphql/incident.generated';
-import { EntityPrivileges, Incident } from '@types';
+import { EntityPrivileges, Incident, IncidentState } from '@types';
 
 const ListEmptyState = styled(EmptyState)`
     padding: 48px 0;
@@ -126,7 +127,25 @@ export const IncidentList = () => {
                 />
             );
         }
-        return <ListEmptyState icon={Warning} title={t('list.empty')} size="sm" />;
+        if (error) {
+            return <ListEmptyState icon={Warning} title={t('entity.profile.tabs:entity.list.loadError')} size="sm" />;
+        }
+        // A full page may leave out older incidents, and one of those can still be active.
+        if (
+            isEqual(selectedFilters.filterCriteria.state, [IncidentState.Active]) &&
+            incidentsFromQuery.length < PAGE_SIZE &&
+            incidentsFromQuery.every(({ incidentStatus }) => incidentStatus?.state === IncidentState.Resolved)
+        ) {
+            return (
+                <ListEmptyState
+                    icon={Warning}
+                    title={t('summary.noActive')}
+                    description={t('list.resolvedCount', { count: incidentsFromQuery.length })}
+                    size="sm"
+                />
+            );
+        }
+        return <ListEmptyState icon={Warning} title={t('list.noneMatching')} size="sm" />;
     };
 
     // With no incidents at all, the empty state stands in for the header and carries the Create action.

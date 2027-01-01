@@ -136,6 +136,42 @@
   },
   {
     "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:kafka,incidents-resolved-only-v2,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+      "json": {
+        "removed": false
+      }
+    }
+  },
+  {
+    "entityType": "incident",
+    "entityUrn": "urn:li:incident:pw-incidents-v2-resolved-only",
+    "changeType": "UPSERT",
+    "aspectName": "incidentInfo",
+    "aspect": {
+      "json": {
+        "type": "OPERATIONAL",
+        "entities": [
+          "urn:li:dataset:(urn:li:dataPlatform:kafka,incidents-resolved-only-v2,PROD)"
+        ],
+        "status": {
+          "state": "RESOLVED",
+          "lastUpdated": {
+            "time": 0,
+            "actor": "urn:li:corpuser:admin"
+          }
+        },
+        "created": {
+          "time": 0,
+          "actor": "urn:li:corpuser:admin"
+        }
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
     "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:bigquery,cypress_project.jaffle_shop.customers,PROD)",
     "changeType": "UPSERT",
     "aspectName": "status",

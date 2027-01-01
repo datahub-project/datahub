@@ -4,6 +4,7 @@
  * Prerequisites (pre-seeded data required):
  *   - Kafka dataset `incidents-sample-dataset-v2` with an existing incident titled "test title"
  *   - BigQuery dataset `cypress_project.jaffle_shop.customers` with sibling datasets
+ *   - Kafka dataset `incidents-resolved-only-v2`, whose only incident is resolved
  *
  * ThemeV2 is enabled for every test via apiMock.setFeatureFlags, mirroring
  * the Cypress `cy.setIsThemeV2Enabled(true)` call in beforeEach.
@@ -65,6 +66,9 @@ test.describe('Incidents V2', { tag: [TestTag.P0, Requires.DockerFreeInvestigati
     const row = incidentsPage.getIncidentRow(EXISTING_INCIDENT_TITLE);
     await expect(row).toBeVisible();
     await expect(row).toContainText(EXISTING_INCIDENT_TITLE);
+
+    await incidentsPage.searchInput.fill('zzzz');
+    await incidentsPage.expectEmptyListText('No incidents match your current filters and search criteria');
   });
 
   test('create a v2 incident with all fields set', { tag: [DomainTag.Observe] }, async ({ page, logger, logDir }) => {
@@ -198,4 +202,13 @@ test.describe('Incidents V2', { tag: [TestTag.P0, Requires.DockerFreeInvestigati
       await incidentsPage.expectResolveButtonContains(siblingIncidentName, 'Resolve');
     },
   );
+
+  test('says how many incidents are resolved', { tag: [DomainTag.Observe] }, async ({ page, logger, logDir }) => {
+    const incidentsPage = new IncidentsPage(page, logger, logDir);
+    await incidentsPage.navigateToResolvedOnlyDatasetIncidents();
+
+    // The tab opens with the "Active" filter, which hides the only incident.
+    await incidentsPage.expectEmptyListText('There are no active incidents');
+    await incidentsPage.expectEmptyListText('1 resolved incident');
+  });
 });
