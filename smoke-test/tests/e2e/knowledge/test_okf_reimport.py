@@ -1,6 +1,6 @@
 import logging
 from collections import Counter
-from typing import List, Set
+from typing import List, Set, Union
 
 import pytest
 
@@ -109,7 +109,11 @@ def _assert_associations(
         expected_owners
     )
     assert Counter(tag.tag for tag in tags.tags) == Counter(expected_tags)
-    for association in [*ownership.owners, *tags.tags]:
+    associations: List[Union[OwnerClass, TagAssociationClass]] = [
+        *ownership.owners,
+        *tags.tags,
+    ]
+    for association in associations:
         # Backend audit stamping is allowed; manually added values must never
         # acquire OKF provenance through re-import.
         if (

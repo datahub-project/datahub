@@ -64,6 +64,21 @@ from tests.unit.azure_data_factory.conftest import (
 from tests.unit.conftest import log_titles
 
 
+def _fake(**attrs: Any) -> Any:
+    """Duck-typed stand-in for an Azure SDK model.
+
+    Typed ``Any`` so it can go wherever the source expects an SDK model
+    (``DatasetResource``, ``LinkedServiceResource``, ``Activity``...): with
+    azure-mgmt-datafactory installed, mypy would otherwise reject a bare
+    ``SimpleNamespace`` there.
+    """
+    return SimpleNamespace(**attrs)
+
+
+# _extract_table_name takes a linked service but never reads it.
+_UNUSED_LINKED_SERVICE: Any = None
+
+
 class TestLinkedServicePlatformMapping:
     """Tests for linked service to DataHub platform mapping.
 
@@ -193,9 +208,9 @@ class TestNestedActivityTraversal:
         BFS traversal forever - the visited-set guard should let it
         terminate and correctly report the activity as not found."""
         source = self._make_source()
-        cyclic_foreach = SimpleNamespace(name="LoopForever", type="ForEach")
+        cyclic_foreach = _fake(name="LoopForever", type="ForEach")
         cyclic_foreach.activities = [cyclic_foreach]  # self-reference
-        pipeline = SimpleNamespace(activities=[cyclic_foreach])
+        pipeline = _fake(activities=[cyclic_foreach])
 
         result = source._find_activity_by_name(pipeline, "DoesNotExist")
 
@@ -208,11 +223,11 @@ class TestNestedActivityTraversal:
         """Same as above, but for a two-container cycle (A contains B,
         B contains A) rather than direct self-reference."""
         source = self._make_source()
-        container_a = SimpleNamespace(name="ContainerA", type="ForEach")
-        container_b = SimpleNamespace(name="ContainerB", type="ForEach")
+        container_a = _fake(name="ContainerA", type="ForEach")
+        container_b = _fake(name="ContainerB", type="ForEach")
         container_a.activities = [container_b]
         container_b.activities = [container_a]
-        pipeline = SimpleNamespace(activities=[container_a])
+        pipeline = _fake(activities=[container_a])
 
         result = source._find_activity_by_name(pipeline, "DoesNotExist")
 
@@ -222,10 +237,10 @@ class TestNestedActivityTraversal:
         """Sanity check alongside the cycle tests: a genuinely nested
         (non-cyclic) activity must still be found."""
         source = self._make_source()
-        inner_copy = SimpleNamespace(name="InnerCopy", type="Copy")
-        foreach = SimpleNamespace(name="OuterLoop", type="ForEach")
+        inner_copy = _fake(name="InnerCopy", type="Copy")
+        foreach = _fake(name="OuterLoop", type="ForEach")
         foreach.activities = [inner_copy]
-        pipeline = SimpleNamespace(activities=[foreach])
+        pipeline = _fake(activities=[foreach])
 
         result = source._find_activity_by_name(pipeline, "InnerCopy")
 
@@ -299,9 +314,9 @@ class TestExpressionParameterResolution:
         table: Any = None,
         schema: Any = None,
         dataset_parameters: Optional[dict] = None,
-    ) -> SimpleNamespace:
-        return SimpleNamespace(
-            properties=SimpleNamespace(
+    ) -> Any:
+        return _fake(
+            properties=_fake(
                 table_name=table_name,
                 table=table,
                 schema_type_properties_schema=schema,
@@ -320,7 +335,7 @@ class TestExpressionParameterResolution:
         dataset = self._make_dataset(table="Customers", schema="dbo")
         result = source._extract_table_name(
             dataset,
-            linked_service=None,
+            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
         )
@@ -336,7 +351,7 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=None,
+            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
             activity_dataset_parameters={"table_name": "Orders"},
@@ -359,7 +374,7 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=None,
+            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
             activity_dataset_parameters={
@@ -374,13 +389,11 @@ class TestExpressionParameterResolution:
         source = self._make_source()
         dataset = self._make_dataset(
             table={"value": "@dataset().table_name", "type": "Expression"},
-            dataset_parameters={
-                "table_name": SimpleNamespace(default_value="DefaultOrders")
-            },
+            dataset_parameters={"table_name": _fake(default_value="DefaultOrders")},
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=None,
+            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
         )
@@ -396,14 +409,14 @@ class TestExpressionParameterResolution:
         dataset = self._make_dataset(
             table={"value": "@dataset().table_name", "type": "Expression"},
             dataset_parameters={
-                "table_name": SimpleNamespace(
+                "table_name": _fake(
                     default_value={"value": "DefaultOrders", "type": "Expression"}
                 )
             },
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=None,
+            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
         )
@@ -420,14 +433,14 @@ class TestExpressionParameterResolution:
         dataset = self._make_dataset(
             table={"value": "@dataset().table_name", "type": "Expression"},
             dataset_parameters={
-                "table_name": SimpleNamespace(
+                "table_name": _fake(
                     default_value="@pipeline().globalParameters.DefaultTable"
                 )
             },
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=None,
+            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
         )
@@ -445,7 +458,7 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=None,
+            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
             activity_dataset_parameters={"table_name": "@item().TableName"},
@@ -463,12 +476,12 @@ class TestExpressionParameterResolution:
         dataset = self._make_dataset(
             table={"value": "@dataset().table_name", "type": "Expression"},
             dataset_parameters={
-                "table_name": SimpleNamespace(default_value="NA"),
+                "table_name": _fake(default_value="NA"),
             },
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=None,
+            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
             activity_dataset_parameters={"table_name": "@item().TableName"},
@@ -493,7 +506,7 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=None,
+            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
             activity_dataset_parameters={
@@ -514,7 +527,7 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=None,
+            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
             activity_dataset_parameters={
@@ -534,7 +547,7 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=None,
+            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
             activity_dataset_parameters={
@@ -553,7 +566,7 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=None,
+            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
         )
@@ -569,12 +582,8 @@ class TestExpressionParameterResolution:
             table={"value": "@dataset().table_name", "type": "Expression"},
             schema="dbo",
         )
-        dataset.properties.linked_service_name = SimpleNamespace(
-            reference_name="MySqlLS"
-        )
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(type="AzureSqlDatabase")
-        )
+        dataset.properties.linked_service_name = _fake(reference_name="MySqlLS")
+        linked_service = _fake(properties=_fake(type="AzureSqlDatabase"))
         source._datasets_cache = {"rg/factory": {"MyDataset": dataset}}
         source._linked_services_cache = {"rg/factory": {"MySqlLS": linked_service}}
         source.config.platform_instance_map = {}
@@ -602,11 +611,9 @@ class TestExpressionParameterResolution:
         linked service declares a database."""
         source = self._make_source()
         dataset = self._make_dataset(table="Customers", schema="dbo")
-        dataset.properties.linked_service_name = SimpleNamespace(
-            reference_name="MySqlLS"
-        )
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
+        dataset.properties.linked_service_name = _fake(reference_name="MySqlLS")
+        linked_service = _fake(
+            properties=_fake(
                 type="AzureSqlDatabase",
                 connection_string="Server=tcp:myserver;Initial Catalog=SourceDB;",
             )
@@ -625,11 +632,9 @@ class TestExpressionParameterResolution:
         database prefix jammed onto the front of it."""
         source = self._make_source()
         dataset = self._make_dataset(table="SourceDB.dbo.Customers")
-        dataset.properties.linked_service_name = SimpleNamespace(
-            reference_name="MySqlLS"
-        )
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
+        dataset.properties.linked_service_name = _fake(reference_name="MySqlLS")
+        linked_service = _fake(
+            properties=_fake(
                 type="AzureSqlDatabase",
                 connection_string="Server=tcp:myserver;Initial Catalog=SourceDB;",
             )
@@ -650,8 +655,8 @@ class TestExpressionParameterResolution:
         lineage falls back to the generic ADF dataset name and never
         joins to DataHub's actual MongoDB source."""
         source = self._make_source()
-        dataset = SimpleNamespace(
-            properties=SimpleNamespace(
+        dataset = _fake(
+            properties=_fake(
                 table_name=None,
                 table=None,
                 collection="orders",
@@ -664,7 +669,7 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=None,
+            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
         )
@@ -680,22 +685,18 @@ class TestExpressionParameterResolution:
             table={"value": "@dataset().table_name", "type": "Expression"},
             schema="dbo",
         )
-        dataset.properties.linked_service_name = SimpleNamespace(
-            reference_name="MySqlLS"
-        )
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(type="AzureSqlDatabase")
-        )
+        dataset.properties.linked_service_name = _fake(reference_name="MySqlLS")
+        linked_service = _fake(properties=_fake(type="AzureSqlDatabase"))
         source._datasets_cache = {"rg/factory": {"MyDataset": dataset}}
         source._linked_services_cache = {"rg/factory": {"MySqlLS": linked_service}}
         source._data_flows_cache = {
             "rg/factory": {
-                "MyDataFlow": SimpleNamespace(
-                    properties=SimpleNamespace(
+                "MyDataFlow": _fake(
+                    properties=_fake(
                         sources=[
-                            SimpleNamespace(
+                            _fake(
                                 name="src1",
-                                dataset=SimpleNamespace(
+                                dataset=_fake(
                                     reference_name="MyDataset",
                                     parameters={"table_name": "Orders"},
                                 ),
@@ -706,9 +707,9 @@ class TestExpressionParameterResolution:
             }
         }
         source.config.platform_instance_map = {}
-        activity = SimpleNamespace(
+        activity = _fake(
             name="RunFlow",
-            data_flow=SimpleNamespace(reference_name="MyDataFlow"),
+            data_flow=_fake(reference_name="MyDataFlow"),
         )
 
         urns = source._extract_data_flow_sources(activity, "rg/factory")
@@ -722,9 +723,7 @@ class TestExpressionParameterResolution:
         but the legacy MongoDB linked service names the same field
         "database_name" instead."""
         source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(database_name="analytics")
-        )
+        linked_service = _fake(properties=_fake(database_name="analytics"))
         result = source._resolve_default_database(
             linked_service, "mongodb", "rg/factory"
         )
@@ -763,8 +762,8 @@ class TestExpressionParameterResolution:
         value to fall back on, the literal unevaluated text must never
         be used as a real database name."""
         source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
+        linked_service = _fake(
+            properties=_fake(
                 connection_string="Server=tcp:my-server;Initial Catalog=@{linkedService().target_database_param};"
             )
         )
@@ -780,13 +779,11 @@ class TestExpressionParameterResolution:
         already resolved) - it should be used to fully qualify the table
         name, with no config-file setting required."""
         source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
+        linked_service = _fake(
+            properties=_fake(
                 connection_string="Server=tcp:my-server;Initial Catalog=@{linkedService().target_database_param};",
                 parameters={
-                    "target_database_param": SimpleNamespace(
-                        default_value="WarehouseDB"
-                    )
+                    "target_database_param": _fake(default_value="WarehouseDB")
                 },
             )
         )
@@ -799,8 +796,8 @@ class TestExpressionParameterResolution:
         """Sanity check alongside the rejection test above: a genuinely
         literal "Initial Catalog=" value must still resolve normally."""
         source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
+        linked_service = _fake(
+            properties=_fake(
                 connection_string="Server=tcp:my-server;Initial Catalog=MyRealDatabase;"
             )
         )
@@ -816,8 +813,8 @@ class TestExpressionParameterResolution:
         before the "Initial Catalog=" regex scan, not skipped outright
         just because it isn't already a bare string."""
         source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
+        linked_service = _fake(
+            properties=_fake(
                 connection_string={
                     "value": "Server=tcp:my-server;Initial Catalog=MyRealDatabase;",
                     "type": "Expression",
@@ -836,8 +833,8 @@ class TestExpressionParameterResolution:
         property already does."""
         source = self._make_source()
         source._global_parameters_cache = {"rg/factory": {"DbName": "RealDatabase"}}
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(database="@pipeline().globalParameters.DbName")
+        linked_service = _fake(
+            properties=_fake(database="@pipeline().globalParameters.DbName")
         )
         result = source._resolve_default_database(linked_service, "mysql", "rg/factory")
         assert result == "RealDatabase"
@@ -849,10 +846,8 @@ class TestExpressionParameterResolution:
         arbitrary catalog name - guessing "hive_metastore" would often be
         wrong, so without explicit config nothing should be assumed."""
         source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
-                domain="https://my-workspace.azuredatabricks.net"
-            )
+        linked_service = _fake(
+            properties=_fake(domain="https://my-workspace.azuredatabricks.net")
         )
         result = source._resolve_default_database(
             linked_service, "databricks", "rg/factory"
@@ -864,10 +859,8 @@ class TestExpressionParameterResolution:
         explicit config override should still be honored."""
         source = self._make_source()
         source.config.databricks_default_catalog = "hive_metastore"
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
-                domain="https://my-workspace.azuredatabricks.net"
-            )
+        linked_service = _fake(
+            properties=_fake(domain="https://my-workspace.azuredatabricks.net")
         )
         result = source._resolve_default_database(
             linked_service, "databricks", "rg/factory"
@@ -883,7 +876,7 @@ class TestExpressionParameterResolution:
         source.config.databricks_catalog_map = {
             "MyDatabricksLS": DatabricksCatalogMapping(catalog="prod_catalog")
         }
-        linked_service = SimpleNamespace(properties=SimpleNamespace(domain=None))
+        linked_service = _fake(properties=_fake(domain=None))
         result = source._resolve_default_database(
             linked_service, "databricks", "rg/factory", ls_ref_name="MyDatabricksLS"
         )
@@ -906,7 +899,7 @@ class TestExpressionParameterResolution:
             )
         source = self._make_source()
         source.config.databricks_catalog_map = config.databricks_catalog_map
-        linked_service = SimpleNamespace(properties=SimpleNamespace(domain=None))
+        linked_service = _fake(properties=_fake(domain=None))
         result = source._resolve_default_database(
             linked_service, "databricks", "rg/factory", ls_ref_name="MyDatabricksLS"
         )
@@ -922,7 +915,7 @@ class TestExpressionParameterResolution:
         source.config.databricks_catalog_map = {
             "SomeOtherLS": DatabricksCatalogMapping(catalog="prod_catalog")
         }
-        linked_service = SimpleNamespace(properties=SimpleNamespace(domain=None))
+        linked_service = _fake(properties=_fake(domain=None))
         result = source._resolve_default_database(
             linked_service, "databricks", "rg/factory", ls_ref_name="MyDatabricksLS"
         )
@@ -940,17 +933,15 @@ class TestExpressionParameterResolution:
         dataset/linked-service pair is reused with a different literal
         database name per pipeline."""
         source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
+        linked_service = _fake(
+            properties=_fake(
                 connection_string="Initial Catalog=@{linkedService().db_param};",
-                parameters={
-                    "db_param": SimpleNamespace(default_value="GenericDefaultDb")
-                },
+                parameters={"db_param": _fake(default_value="GenericDefaultDb")},
             )
         )
-        dataset = SimpleNamespace(
-            properties=SimpleNamespace(
-                linked_service_name=SimpleNamespace(
+        dataset = _fake(
+            properties=_fake(
+                linked_service_name=_fake(
                     parameters={
                         "db_param": {
                             "value": "@dataset().database_name",
@@ -958,7 +949,7 @@ class TestExpressionParameterResolution:
                         }
                     }
                 ),
-                parameters={"database_name": SimpleNamespace(default_value=None)},
+                parameters={"database_name": _fake(default_value=None)},
             )
         )
         result = source._resolve_default_database(
@@ -977,17 +968,15 @@ class TestExpressionParameterResolution:
         parameter, the dataset's own declared default applies - not the
         unrelated linked service default."""
         source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
+        linked_service = _fake(
+            properties=_fake(
                 connection_string="Initial Catalog=@{linkedService().db_param};",
-                parameters={
-                    "db_param": SimpleNamespace(default_value="GenericDefaultDb")
-                },
+                parameters={"db_param": _fake(default_value="GenericDefaultDb")},
             )
         )
-        dataset = SimpleNamespace(
-            properties=SimpleNamespace(
-                linked_service_name=SimpleNamespace(
+        dataset = _fake(
+            properties=_fake(
+                linked_service_name=_fake(
                     parameters={
                         "db_param": {
                             "value": "@dataset().database_name",
@@ -996,9 +985,7 @@ class TestExpressionParameterResolution:
                     }
                 ),
                 parameters={
-                    "database_name": SimpleNamespace(
-                        default_value="DatasetOwnDefaultDb"
-                    )
+                    "database_name": _fake(default_value="DatasetOwnDefaultDb")
                 },
             )
         )
@@ -1019,17 +1006,15 @@ class TestExpressionParameterResolution:
         actually applies at connection time - the pre-existing
         behavior."""
         source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
+        linked_service = _fake(
+            properties=_fake(
                 connection_string="Initial Catalog=@{linkedService().db_param};",
-                parameters={
-                    "db_param": SimpleNamespace(default_value="GenericDefaultDb")
-                },
+                parameters={"db_param": _fake(default_value="GenericDefaultDb")},
             )
         )
-        dataset = SimpleNamespace(
-            properties=SimpleNamespace(
-                linked_service_name=SimpleNamespace(parameters={}),
+        dataset = _fake(
+            properties=_fake(
+                linked_service_name=_fake(parameters={}),
                 parameters={},
             )
         )
@@ -1046,17 +1031,15 @@ class TestExpressionParameterResolution:
         service's separate default must not be used as a guess - it may
         not even apply once the dataset explicitly overrides it."""
         source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
+        linked_service = _fake(
+            properties=_fake(
                 connection_string="Initial Catalog=@{linkedService().db_param};",
-                parameters={
-                    "db_param": SimpleNamespace(default_value="GenericDefaultDb")
-                },
+                parameters={"db_param": _fake(default_value="GenericDefaultDb")},
             )
         )
-        dataset = SimpleNamespace(
-            properties=SimpleNamespace(
-                linked_service_name=SimpleNamespace(
+        dataset = _fake(
+            properties=_fake(
+                linked_service_name=_fake(
                     parameters={
                         "db_param": {
                             "value": "@dataset().database_name",
@@ -1064,7 +1047,7 @@ class TestExpressionParameterResolution:
                         }
                     }
                 ),
-                parameters={"database_name": SimpleNamespace(default_value=None)},
+                parameters={"database_name": _fake(default_value=None)},
             )
         )
         result = source._resolve_default_database(
@@ -1081,8 +1064,8 @@ class TestExpressionParameterResolution:
         rather than embedding it in a connection string - a literal
         value there should resolve directly."""
         source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(connection_string=None, database="MyRealDb")
+        linked_service = _fake(
+            properties=_fake(connection_string=None, database="MyRealDb")
         )
         result = source._resolve_default_database(linked_service, "mysql", "rg/factory")
         assert result == "MyRealDb"
@@ -1093,14 +1076,12 @@ class TestExpressionParameterResolution:
         built from a linked service parameter with "service" in its
         name."""
         source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
+        linked_service = _fake(
+            properties=_fake(
                 connection_string=None,
                 database=None,
                 server="@{concat(linkedService().host_name,':',linkedService().port,'/',linkedService().service_name)}",
-                parameters={
-                    "service_name": SimpleNamespace(default_value="MyOracleService")
-                },
+                parameters={"service_name": _fake(default_value="MyOracleService")},
             )
         )
         result = source._resolve_default_database(
@@ -1113,17 +1094,15 @@ class TestExpressionParameterResolution:
         other linked-service property; the service-name hint must still
         be found inside it."""
         source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
+        linked_service = _fake(
+            properties=_fake(
                 connection_string=None,
                 database=None,
                 server={
                     "value": "@{concat(linkedService().host_name,'/',linkedService().service_name)}",
                     "type": "Expression",
                 },
-                parameters={
-                    "service_name": SimpleNamespace(default_value="MyOracleService")
-                },
+                parameters={"service_name": _fake(default_value="MyOracleService")},
             )
         )
         result = source._resolve_default_database(
@@ -1224,10 +1203,10 @@ class TestExpressionParameterResolution:
         shape adf_source.py's column-lineage skip-check needs to
         recognize, on top of the dict/typeProperties shapes already
         covered by TestCopyActivityColumnLineageExtractor."""
-        translator_obj = SimpleNamespace(
+        translator_obj = _fake(
             as_dict=lambda: {"type": "TabularTranslator", "columnMappings": {}}
         )
-        activity = SimpleNamespace(translator=translator_obj, type_properties={})
+        activity = _fake(translator=translator_obj, type_properties={})
         result = get_activity_translator_config(activity)
         assert result == {"type": "TabularTranslator", "columnMappings": {}}
 
@@ -1245,12 +1224,8 @@ class TestExpressionParameterResolution:
             table={"value": "@dataset().table_name", "type": "Expression"},
         )
         for dataset in (static_dataset, dynamic_dataset):
-            dataset.properties.linked_service_name = SimpleNamespace(
-                reference_name="MySqlLS"
-            )
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(type="AzureSqlDatabase")
-        )
+            dataset.properties.linked_service_name = _fake(reference_name="MySqlLS")
+        linked_service = _fake(properties=_fake(type="AzureSqlDatabase"))
         source._datasets_cache = {
             "rg/factory": {
                 "StaticDataset": static_dataset,
@@ -1260,8 +1235,8 @@ class TestExpressionParameterResolution:
         source._linked_services_cache = {"rg/factory": {"MySqlLS": linked_service}}
         source.config.platform_instance_map = {}
 
-        static_ref = SimpleNamespace(reference_name="StaticDataset", parameters=None)
-        dynamic_ref = SimpleNamespace(
+        static_ref = _fake(reference_name="StaticDataset", parameters=None)
+        dynamic_ref = _fake(
             reference_name="DynamicDataset",
             parameters={"table_name": "@pipeline().parameters.TargetTable"},
         )
@@ -2134,11 +2109,9 @@ class TestDynamicLineageFanOut:
         if stateful:
             config["stateful_ingestion"] = {"enabled": True}
         source.config = AzureDataFactoryConfig.model_validate(config)
-        activity = SimpleNamespace(
-            name="CopyActivity", type="Copy", description=description
-        )
+        activity = _fake(name="CopyActivity", type="Copy", description=description)
         source._pipelines_cache = {
-            self.FACTORY_KEY: {"TestPipeline": SimpleNamespace(activities=[activity])}
+            self.FACTORY_KEY: {"TestPipeline": _fake(activities=[activity])}
         }
         source._dataflow_cache = {
             (self.FACTORY_KEY, "TestPipeline"): DataFlow(
@@ -2183,7 +2156,7 @@ class TestDynamicLineageFanOut:
         ):
             workunits = list(
                 source._emit_dynamic_lineage_augmentation(
-                    SimpleNamespace(name="test-factory"), "test-rg"
+                    _fake(name="test-factory"), "test-rg"
                 )
             )
         return source, workunits
@@ -2420,11 +2393,11 @@ class TestDynamicLineageFanOut:
     def test_missing_dataflow_warns_and_emits_nothing(self) -> None:
         source = build_adf_source()
         source._dataflow_cache = {}
-        activity = SimpleNamespace(name="CopyActivity", type="Copy", description=None)
+        activity = _fake(name="CopyActivity", type="Copy", description=None)
 
         workunits = list(
             source._emit_fanout_dynamic_lineage(
-                factory=SimpleNamespace(name="test-factory"),
+                factory=_fake(name="test-factory"),
                 resource_group="test-rg",
                 factory_key=self.FACTORY_KEY,
                 pipeline_name="TestPipeline",
@@ -2461,8 +2434,8 @@ class TestDynamicLineageColumnRecompute:
         )
         return source
 
-    def _activity(self) -> SimpleNamespace:
-        return SimpleNamespace(
+    def _activity(self) -> Any:
+        return _fake(
             name="CopyActivity",
             type="Copy",
             description=None,
@@ -2564,7 +2537,7 @@ class TestSinkSchemaFromDataHub:
                 _table_urn("stg_orders"): ["ship_date", "region"],
             }
         )
-        activity = SimpleNamespace(name="CopyActivity", type="Copy", translator=None)
+        activity = _fake(name="CopyActivity", type="Copy", translator=None)
 
         lineages = source._extract_column_lineage(
             activity=activity,
@@ -2587,7 +2560,7 @@ class TestSinkSchemaFromDataHub:
                 _table_urn("stg_orders"): ["id"],
             }
         )
-        activity = SimpleNamespace(name="CopyActivity", type="Copy", translator=None)
+        activity = _fake(name="CopyActivity", type="Copy", translator=None)
 
         lineages = source._extract_column_lineage(
             activity=activity,
@@ -2607,11 +2580,11 @@ class TestSinkSchemaFromDataHub:
     def test_query_parsed_column_uses_sink_casing(self) -> None:
         sink_urn = "urn:li:dataset:(urn:li:dataPlatform:mssql,dest,PROD)"
         source = self._make_source({sink_urn: ["customer_name"]})
-        activity = SimpleNamespace(
+        activity = _fake(
             type="Copy",
-            inputs=[SimpleNamespace(reference_name="SrcDataset", parameters=None)],
+            inputs=[_fake(reference_name="SrcDataset", parameters=None)],
         )
-        activity_run = SimpleNamespace(
+        activity_run = _fake(
             input={"source": {"query": "SELECT Customer_Name FROM orders"}}
         )
 
@@ -2632,7 +2605,7 @@ class TestCopyExtractorSchemaLookups:
         resolver = MagicMock(return_value=None)
 
         lineages = CopyActivityColumnLineageExtractor().extract_column_lineage(
-            activity=SimpleNamespace(name="CopyActivity", translator=None),
+            activity=_fake(name="CopyActivity", translator=None),
             inlets=[_table_urn("orders")],
             outlets=[_table_urn("stg_orders")],
             schema_resolver=resolver,
@@ -2645,7 +2618,7 @@ class TestCopyExtractorSchemaLookups:
         resolver = MagicMock(return_value=None)
 
         lineages = CopyActivityColumnLineageExtractor().extract_column_lineage(
-            activity=SimpleNamespace(
+            activity=_fake(
                 name="CopyActivity",
                 translator={"type": "TabularTranslator", "columnMappings": {"a": "b"}},
             ),
