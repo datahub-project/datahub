@@ -137,6 +137,7 @@ connector methods builds an uninitialised instance with `__new__` and primes onl
 | `scoped_sql_param`  | the parameter carrying SQL, scope-checked first (see [Gated commands](#gated-commands-sql-and-api)) |
 | `scoped_path_param` | the parameter carrying an API path, allowlist-checked first                                         |
 | `shapes_own_result` | the method returns its own envelope and truncation flag (`sql`)                                     |
+| `stand_in_config`   | values for config fields the command never reads, used where the recipe leaves one missing or empty |
 
 Parameters are `str`, `int` or `bool` (or `Optional` of those), and the docstring is required. A
 declaration naming a parameter that does not exist raises at decoration time.
@@ -150,6 +151,13 @@ compared exactly; only the caller's `--kind` may differ in case.
 **Limits.** A method declaring `row_limit_param` receives one more than the caller's limit, so
 truncation shows. Return up to what it receives (`take(items, limit)` does); the framework drops
 the extra item and reports `truncated`.
+
+**Unfinished recipes.** The recipe is validated before a command runs, so a missing required field
+stops all of them. A command that exists to fill such a field in declares `stand_in_config`
+(`GoogleDriveMetadataProbe.browse_roots`). A value the recipe gives is kept and validated, and only
+that command is affected: ingestion still requires the field. A document source offers its starting
+points to a recipe form this way, by the `BrowsableRoots` contract in
+`source/documents/kit/browse.py`.
 
 The framework reads these provider attributes by name. `ProbeProviderBase` declares each with a
 default that reads as absent, and `test_probe_contract.py` refuses a near-miss name (`probe_reports`):

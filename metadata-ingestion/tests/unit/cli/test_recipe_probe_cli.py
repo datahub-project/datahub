@@ -3162,3 +3162,47 @@ def test_probe_filter_answers_the_same_recipe_once_the_project_is_named(tmp_path
             "excluded_by": None,
         }
     ]
+
+
+def test_a_secret_only_validation_produces_is_masked_on_an_unfinished_recipe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """The recipe does not validate as written, so the pass that collects secrets
+    before the command never sees the value the validator makes. ConfigModel
+    registers it when the command's own config validates."""
+
+    class _Config(ConfigModel):
+        roots: List[str]
+        key: SecretStr = SecretStr("raw")
+
+        @field_validator("key", mode="after")
+        @classmethod
+        def _expand(cls, _value: SecretStr) -> SecretStr:
+            return SecretStr("expanded-by-validator")
+
+    class _Provider:
+        @classmethod
+        def for_config(cls, config: _Config) -> "_Provider":
+            provider = cls()
+            provider.key = config.key.get_secret_value()
+            return provider
+
+        key = ""
+
+        def __enter__(self) -> "_Provider":
+            return self
+
+        def __exit__(self, *exc: object) -> None: ...
+
+        @probe_method(stand_in_config={"roots": ["any"]})
+        def browse(self) -> List[str]:
+            """Lists."""
+            self.warnings = {f"warned {self.key}"}
+            self.failures = [f"failed {self.key}"]
+            return [f"uses {self.key}"]
+
+    result = _invoke_probe_run(monkeypatch, tmp_path, _Provider, _Config, "browse")
+
+    for text in ("uses", "warned", "failed", "could not be completed"):
+        assert text in result.output
+    assert "expanded-by-validator" not in result.output
