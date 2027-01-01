@@ -32,8 +32,9 @@ principles shared by every module (value over coverage, anti-patterns to avoid):
   truthy, so `if report.failures:` passes vacuously.
 - No vacuous assertions (`[] == []`, a lone `is not None`). Assert the produced work units
   or aspects, or the report counters and `report.failures` / `report.warnings` entries.
-- Every behaviour change ships a failure-path test: a denied or capped listing must leave
-  `report.failures` non-empty; a dropped object must bump its counter.
+- Every behaviour change ships a failure-path test: a denied listing must leave a
+  `report.warnings` entry, and a capped one a `report.failures` entry; a dropped object must
+  bump its counter.
 - Assert on `title=` and counters, not exact message prose. Asserting on the `context`
   string alone passes even when `context=` is removed, because the exception text is
   appended to it.
