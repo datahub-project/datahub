@@ -3,6 +3,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Generic, Iterable, Optional, Type, TypeVar, cast
 
+from datahub.ingestion.api.control_workunit import SourceWorkUnit
 from datahub.ingestion.api.report import Report
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.utilities.type_annotations import get_class_from_annotation
@@ -115,5 +116,5 @@ class WorkunitProcessor(ABC, Generic[_ReportT]):
         return True
 
     @abstractmethod
-    def process(self, stream: Iterable[MetadataWorkUnit]) -> Iterable[MetadataWorkUnit]:
+    def process(self, stream: Iterable[MetadataWorkUnit]) -> Iterable[SourceWorkUnit]:
         """Transform a stream of metadata workunits."""
