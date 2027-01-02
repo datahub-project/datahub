@@ -2071,6 +2071,44 @@ systemUpdate:
     reprocess:
       enabled: ${SYSTEM_UPDATE_DELETE_ORPHANED_DOCUMENT_CHILDREN_REPROCESS:false}
     batchSize: ${SYSTEM_UPDATE_DELETE_ORPHANED_DOCUMENT_CHILDREN_BATCH_SIZE:1000}
+  deleteRetiredEntities:
+    # Deletes the data of entity types and aspects retired with a tombstone in entity-registry.yml,
+    # one release after the tombstone ships: only on an upgrade from a release (major.minor) that
+    # also had the tombstone. The SystemUpdate and SystemUpdateNonBlocking jobs record their release
+    # and tombstones first, and every upgrade saves a report for each tombstone it doesn't delete,
+    # whatever these settings say.
+    # Runs last in SystemUpdateNonBlocking, on every upgrade, and never fails the upgrade. The
+    # combined SystemUpdate job only reports, unless inCombinedJob lets it delete.
+    enabled: ${SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_ENABLED:false}
+    # Comma-separated tombstones only to report, case-insensitive: an entity type (constraint) or
+    # entity.aspect (dataset.oldAspect). An entry that matches no tombstone is logged as a warning.
+    pausedTombstones: ${SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_PAUSED_TOMBSTONES:}
+    # Comma-separated tombstones to delete in the release that ships them, without waiting a release.
+    # A rollback to the previous release then can't rely on its data. Use it only for small types.
+    immediateDeleteTombstones: ${SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_IMMEDIATE_DELETE_TOMBSTONES:}
+    # Comma-separated tombstones, or all, to scan in full even though they settled. Use it after a
+    # restore, a topology change, or a leftover found elsewhere.
+    forceRescanTombstones: ${SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_FORCE_RESCAN_TOMBSTONES:}
+    # On Kubernetes, nothing is deleted until the GMS, MCE consumer and MAE consumer Deployments have
+    # finished rolling out and none of their pods, terminating ones included, runs an older pod
+    # template. The job waits this long for that once per run; if it takes longer, nothing is deleted
+    # and the next upgrade tries again. Needs get and list on deployments and list on pods in the
+    # namespace.
+    rolloutWaitSeconds: ${SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_ROLLOUT_WAIT_SECONDS:600}
+    # Off Kubernetes the job can't see the old containers, so it deletes only when this is true, and
+    # then in the combined SystemUpdate job too. Set it only where that job starts after the previous
+    # version's containers are gone, as Docker Compose does. Ignored on Kubernetes.
+    inCombinedJob: ${SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_IN_COMBINED_JOB:false}
+    # Primary storage: a retired type's rows, every version, are deleted in batches of this many
+    # urns, each batch in its own transaction. A batch size that isn't positive uses 500.
+    primaryStorageBatchSize: ${SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_PRIMARY_STORAGE_BATCH_SIZE:500}
+    # Search cleanup: a retired entity type's documents are deleted from the indices it shares with
+    # other types (Search V3 entity indices, the graph index, system metadata) by delete-by-query
+    # tasks, then its own indices are dropped. Each task runs in slices, throttled, and carries on past
+    # version conflicts; while documents still match, another task runs, up to the retries.
+    searchDeleteBatchSize: ${SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_SEARCH_DELETE_BATCH_SIZE:1000}
+    # Documents deleted per second by one task, across its slices; 0 or less turns the throttle off.
+    searchDeleteRequestsPerSecond: ${SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_SEARCH_DELETE_REQUESTS_PER_SECOND:1000}
   lifecycleStagesDataContracts:
     # One-time: adds dataContract to the built-in Draft, In Review, Deprecated and Archived
     # lifecycle stages on instances bootstrapped before data contracts used them. A stage that

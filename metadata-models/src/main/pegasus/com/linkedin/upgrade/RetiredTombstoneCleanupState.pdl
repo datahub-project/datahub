@@ -1,0 +1,25 @@
+namespace com.linkedin.upgrade
+
+/**
+ * How far the retired-entity cleanup of one tombstone has come.
+ */
+record RetiredTombstoneCleanupState {
+
+  /**
+   * The release of the latest finished run that deleted the tombstone's data. A run that found
+   * nothing to delete keeps it, unless no delete was recorded yet.
+   */
+  deletedInRelease: optional string
+
+  /**
+   * The release in which a full scan, in an upgrade to a release later than the delete, found
+   * nothing left. Runs skip a settled tombstone unless a forced re-scan names it.
+   */
+  settledInRelease: optional string
+
+  /**
+   * The release in which a run that didn't delete last saved the tombstone's report. Such a run
+   * saves it once per release, so a rerun of the same release keeps the saved report.
+   */
+  reportedInRelease: optional string
+}

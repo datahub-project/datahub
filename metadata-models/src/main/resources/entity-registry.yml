@@ -594,6 +594,7 @@ entities:
     aspects:
       - dataHubUpgradeRequest
       - dataHubUpgradeResult
+      - retiredCleanupHistory
   - name: inviteToken
     category: internal
     keyAspect: inviteTokenKey

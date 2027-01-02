@@ -17,6 +17,7 @@ import co.elastic.clients.elasticsearch._types.SearchType;
 import co.elastic.clients.elasticsearch._types.ShardStatistics;
 import co.elastic.clients.elasticsearch._types.SlicedScroll;
 import co.elastic.clients.elasticsearch._types.Slices;
+import co.elastic.clients.elasticsearch._types.SlicesCalculation;
 import co.elastic.clients.elasticsearch._types.SortOptions;
 import co.elastic.clients.elasticsearch._types.Time;
 import co.elastic.clients.elasticsearch._types.aggregations.Aggregation;
@@ -229,6 +230,7 @@ import org.opensearch.core.common.bytes.BytesReference;
 import org.opensearch.core.index.Index;
 import org.opensearch.core.index.shard.ShardId;
 import org.opensearch.core.xcontent.MediaTypeRegistry;
+import org.opensearch.index.reindex.AbstractBulkByScrollRequest;
 import org.opensearch.index.reindex.BulkByScrollResponse;
 import org.opensearch.index.reindex.BulkByScrollTask;
 import org.opensearch.index.reindex.DeleteByQueryRequest;
@@ -1126,14 +1128,34 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
 
   private co.elastic.clients.elasticsearch.core.DeleteByQueryRequest convertDeleteByQueryRequest(
       DeleteByQueryRequest deleteByQueryRequest, boolean synchronous) throws IOException {
-    return new co.elastic.clients.elasticsearch.core.DeleteByQueryRequest.Builder()
-        .query(convertQuery(deleteByQueryRequest.getSearchRequest().source().query()))
-        .index(Arrays.asList(deleteByQueryRequest.indices()))
-        .timeout(new Time.Builder().time(deleteByQueryRequest.getTimeout().getStringRep()).build())
-        .refresh(deleteByQueryRequest.isRefresh())
-        .scrollSize((long) deleteByQueryRequest.getBatchSize())
-        .waitForCompletion(synchronous)
-        .build();
+    // Forward conflicts, slices and the throttle as the OpenSearch client does. The request's
+    // defaults (abort on conflict, one slice, no throttle) match the engine's, so callers that
+    // set none of them send the same request as before.
+    final co.elastic.clients.elasticsearch.core.DeleteByQueryRequest.Builder builder =
+        new co.elastic.clients.elasticsearch.core.DeleteByQueryRequest.Builder()
+            .query(convertQuery(deleteByQueryRequest.getSearchRequest().source().query()))
+            .index(Arrays.asList(deleteByQueryRequest.indices()))
+            .timeout(
+                new Time.Builder().time(deleteByQueryRequest.getTimeout().getStringRep()).build())
+            .refresh(deleteByQueryRequest.isRefresh())
+            .scrollSize((long) deleteByQueryRequest.getBatchSize())
+            .conflicts(convertConflicts(deleteByQueryRequest.isAbortOnVersionConflict()))
+            .slices(convertSlices(deleteByQueryRequest.getSlices()))
+            .waitForCompletion(synchronous);
+    if (Float.isFinite(deleteByQueryRequest.getRequestsPerSecond())) {
+      builder.requestsPerSecond(deleteByQueryRequest.getRequestsPerSecond());
+    }
+    return builder.build();
+  }
+
+  private static Conflicts convertConflicts(boolean abortOnVersionConflict) {
+    return abortOnVersionConflict ? Conflicts.Abort : Conflicts.Proceed;
+  }
+
+  private static Slices convertSlices(int slices) {
+    return slices == AbstractBulkByScrollRequest.AUTO_SLICES
+        ? new Slices.Builder().computed(SlicesCalculation.Auto).build()
+        : new Slices.Builder().value(slices).build();
   }
 
   // Index management operations
@@ -1833,14 +1855,9 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
       @Nonnull UpdateByQueryRequest updateByQueryRequest,
       @Nonnull RequestOptions options)
       throws IOException {
-    co.elastic.clients.elasticsearch.core.UpdateByQueryRequest esUpdateByQueryRequest =
-        new co.elastic.clients.elasticsearch.core.UpdateByQueryRequest.Builder()
-            .index(Arrays.asList(updateByQueryRequest.indices()))
-            .script(convertScript(updateByQueryRequest.getScript()))
-            .query(convertQuery(updateByQueryRequest.getSearchRequest().source().query()))
-            .build();
     UpdateByQueryResponse esUpdateByQueryResponse =
-        withTransportOptions(writeClient, options).updateByQuery(esUpdateByQueryRequest);
+        withTransportOptions(writeClient, options)
+            .updateByQuery(convertUpdateByQueryRequest(updateByQueryRequest, true));
     BulkByScrollTask.Status status =
         new BulkByScrollTask.Status(
             null,
@@ -1877,6 +1894,32 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
         Optional.ofNullable(esUpdateByQueryResponse.timedOut()).orElse(false));
   }
 
+  private co.elastic.clients.elasticsearch.core.UpdateByQueryRequest convertUpdateByQueryRequest(
+      UpdateByQueryRequest updateByQueryRequest, boolean synchronous) throws IOException {
+    // Forward the request's conflict and refresh settings: without them, callers that set
+    // abortOnVersionConflict(false) / refresh(true) silently get the ES8 defaults (conflicts=abort,
+    // refresh=false), and a single concurrent write would abort the entire update_by_query.
+    // Batch size, slices, the throttle and the timeout are forwarded as for delete-by-query; the
+    // request's defaults match the engine's, so callers that set none of them send the same
+    // request.
+    final co.elastic.clients.elasticsearch.core.UpdateByQueryRequest.Builder builder =
+        new co.elastic.clients.elasticsearch.core.UpdateByQueryRequest.Builder()
+            .index(Arrays.asList(updateByQueryRequest.indices()))
+            .script(convertScript(updateByQueryRequest.getScript()))
+            .query(convertQuery(updateByQueryRequest.getSearchRequest().source().query()))
+            .conflicts(convertConflicts(updateByQueryRequest.isAbortOnVersionConflict()))
+            .refresh(updateByQueryRequest.isRefresh())
+            .timeout(
+                new Time.Builder().time(updateByQueryRequest.getTimeout().getStringRep()).build())
+            .scrollSize((long) updateByQueryRequest.getBatchSize())
+            .slices(convertSlices(updateByQueryRequest.getSlices()))
+            .waitForCompletion(synchronous);
+    if (Float.isFinite(updateByQueryRequest.getRequestsPerSecond())) {
+      builder.requestsPerSecond(updateByQueryRequest.getRequestsPerSecond());
+    }
+    return builder.build();
+  }
+
   private Script convertScript(org.opensearch.script.Script script) {
     Script esScript = null;
     if (script != null) {
@@ -1907,6 +1950,19 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
         withTransportOptions(writeClient, options)
             .deleteByQuery(convertDeleteByQueryRequest(deleteByQueryRequest, false));
     return Optional.ofNullable(deleteByQueryResponse.task()).orElse(StringUtils.EMPTY);
+  }
+
+  @Nonnull
+  @Override
+  public String submitUpdateByQueryTask(
+      @Nonnull OperationFingerprint opContext,
+      @Nonnull UpdateByQueryRequest updateByQueryRequest,
+      @Nonnull RequestOptions options)
+      throws IOException {
+    UpdateByQueryResponse updateByQueryResponse =
+        withTransportOptions(writeClient, options)
+            .updateByQuery(convertUpdateByQueryRequest(updateByQueryRequest, false));
+    return Optional.ofNullable(updateByQueryResponse.task()).orElse(StringUtils.EMPTY);
   }
 
   @Nonnull

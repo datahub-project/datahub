@@ -877,6 +877,7 @@ repositoryProperties	/created/actor	URN	*	OPTIONAL	SCAN	STRIP	-
 repositoryProperties	/created/impersonator	URN	*	OPTIONAL	SCAN	STRIP	-
 repositoryProperties	/lastModified/actor	URN	*	OPTIONAL	SCAN	STRIP	-
 repositoryProperties	/lastModified/impersonator	URN	*	OPTIONAL	SCAN	STRIP	-
+retiredCleanupHistory	/tombstones/$key	URN	*	LIST	SCAN	NOT_A_REFERENCE	-
 roleMembership	/roles/*	URN	*	LIST	EDGE	STRIP	-
 roleProperties	/created/actor	URN	*	OPTIONAL	SCAN	STRIP	-
 roleProperties	/created/impersonator	URN	*	OPTIONAL	SCAN	STRIP	-

@@ -466,6 +466,16 @@ public class FaultInjectingSearchClientShim implements SearchClientShim<Object> 
 
   @Override
   @Nonnull
+  public String submitUpdateByQueryTask(
+      @Nonnull OperationFingerprint opContext,
+      @Nonnull UpdateByQueryRequest updateByQueryRequest,
+      @Nonnull RequestOptions options)
+      throws IOException {
+    return delegate.submitUpdateByQueryTask(opContext, updateByQueryRequest, options);
+  }
+
+  @Override
+  @Nonnull
   public String submitReindexTask(
       @Nonnull OperationFingerprint opContext,
       @Nonnull ReindexRequest reindexRequest,

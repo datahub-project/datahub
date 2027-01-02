@@ -5,141 +5,127 @@ import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 
 import com.linkedin.datahub.upgrade.UpgradeStep;
+import com.linkedin.datahub.upgrade.kubernetes.ScaleDownEvaluationStep;
+import com.linkedin.datahub.upgrade.system.FirstNonBlockingSystemUpgrade;
 import com.linkedin.datahub.upgrade.system.NonBlockingSystemUpgrade;
 import com.linkedin.datahub.upgrade.system.SystemUpdateNonBlocking;
 import com.linkedin.datahub.upgrade.system.bootstrapmcps.BootstrapMCP;
 import java.util.List;
-import org.springframework.boot.ApplicationArguments;
+import org.springframework.boot.DefaultApplicationArguments;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
+/**
+ * The filter is read from the command line exactly as the upgrade job receives it, so these tests
+ * build real {@link DefaultApplicationArguments} instead of mocking the parsed options.
+ */
 public class SystemUpdateConfigNonBlockingFilterTest {
+
+  private static final String UPGRADE_ID = "SystemUpdateNonBlocking";
+
+  @DataProvider(name = "singleUpgradeFilterArgs")
+  public Object[][] singleUpgradeFilterArgs() {
+    return new Object[][] {
+      {new String[] {"-u", UPGRADE_ID, "-n", "Upgrade2"}},
+      {new String[] {"-u", UPGRADE_ID, "--nonblocking-classname=Upgrade2"}},
+      {new String[] {"-u", UPGRADE_ID, "--nonblocking-classname", "Upgrade2"}},
+    };
+  }
+
+  @DataProvider(name = "blankFilterArgs")
+  public Object[][] blankFilterArgs() {
+    return new Object[][] {
+      {new String[] {"-u", UPGRADE_ID, "-n", ""}},
+      {new String[] {"-u", UPGRADE_ID, "-n", " "}},
+      {new String[] {"-u", UPGRADE_ID, "--nonblocking-classname="}},
+    };
+  }
 
   @Test
   public void testNoFilterRunsAllUpgrades() {
-    ApplicationArguments appArgs = mock(ApplicationArguments.class);
-    when(appArgs.getOptionValues("n")).thenReturn(null);
-    when(appArgs.getOptionValues("nonblocking-classname")).thenReturn(null);
-
-    NonBlockingSystemUpgrade upgrade1 = createMockUpgrade("Upgrade1");
-    NonBlockingSystemUpgrade upgrade2 = createMockUpgrade("Upgrade2");
-    BootstrapMCP bootstrapMCP = mock(BootstrapMCP.class);
-    when(bootstrapMCP.steps()).thenReturn(List.of());
-    when(bootstrapMCP.cleanupSteps()).thenReturn(List.of());
-
-    SystemUpdateConfig config = new SystemUpdateConfig();
-    SystemUpdateNonBlocking result =
-        config.systemUpdateNonBlocking(List.of(upgrade1, upgrade2), bootstrapMCP, appArgs);
-
-    // ScaleDownEvaluationStep (1) + 2 upgrades × 1 step each = 3
-    assertEquals(result.steps().size(), 3);
+    assertEquals(
+        nonBlockingStepIds(threeUpgrades(), "-u", UPGRADE_ID),
+        List.of("Upgrade1Step", "Upgrade2Step", "Upgrade3Step"));
   }
 
-  @Test
-  public void testFilterByShortOption() {
-    ApplicationArguments appArgs = mock(ApplicationArguments.class);
-    when(appArgs.getOptionValues("n")).thenReturn(List.of("Upgrade1"));
-    when(appArgs.getOptionValues("nonblocking-classname")).thenReturn(null);
-
-    NonBlockingSystemUpgrade upgrade1 = createMockUpgrade("Upgrade1");
-    NonBlockingSystemUpgrade upgrade2 = createMockUpgrade("Upgrade2");
-    BootstrapMCP bootstrapMCP = mock(BootstrapMCP.class);
-    when(bootstrapMCP.steps()).thenReturn(List.of());
-    when(bootstrapMCP.cleanupSteps()).thenReturn(List.of());
-
-    SystemUpdateConfig config = new SystemUpdateConfig();
-    SystemUpdateNonBlocking result =
-        config.systemUpdateNonBlocking(List.of(upgrade1, upgrade2), bootstrapMCP, appArgs);
-
-    // ScaleDownEvaluationStep (1) + 1 filtered upgrade = 2
-    assertEquals(result.steps().size(), 2);
+  @Test(dataProvider = "blankFilterArgs")
+  public void testBlankFilterRunsAllUpgrades(String[] args) {
+    assertEquals(
+        nonBlockingStepIds(threeUpgrades(), args),
+        List.of("Upgrade1Step", "Upgrade2Step", "Upgrade3Step"));
   }
 
-  @Test
-  public void testFilterByLongOption() {
-    ApplicationArguments appArgs = mock(ApplicationArguments.class);
-    when(appArgs.getOptionValues("n")).thenReturn(null);
-    when(appArgs.getOptionValues("nonblocking-classname")).thenReturn(List.of("Upgrade2"));
-
-    NonBlockingSystemUpgrade upgrade1 = createMockUpgrade("Upgrade1");
-    NonBlockingSystemUpgrade upgrade2 = createMockUpgrade("Upgrade2");
-    BootstrapMCP bootstrapMCP = mock(BootstrapMCP.class);
-    when(bootstrapMCP.steps()).thenReturn(List.of());
-    when(bootstrapMCP.cleanupSteps()).thenReturn(List.of());
-
-    SystemUpdateConfig config = new SystemUpdateConfig();
-    SystemUpdateNonBlocking result =
-        config.systemUpdateNonBlocking(List.of(upgrade1, upgrade2), bootstrapMCP, appArgs);
-
-    // ScaleDownEvaluationStep (1) + 1 filtered upgrade = 2
-    assertEquals(result.steps().size(), 2);
-  }
-
-  @Test
-  public void testFilterWithNoMatchReturnsEmpty() {
-    ApplicationArguments appArgs = mock(ApplicationArguments.class);
-    when(appArgs.getOptionValues("n")).thenReturn(List.of("NonExistentUpgrade"));
-    when(appArgs.getOptionValues("nonblocking-classname")).thenReturn(null);
-
-    NonBlockingSystemUpgrade upgrade1 = createMockUpgrade("Upgrade1");
-    NonBlockingSystemUpgrade upgrade2 = createMockUpgrade("Upgrade2");
-    BootstrapMCP bootstrapMCP = mock(BootstrapMCP.class);
-    when(bootstrapMCP.steps()).thenReturn(List.of());
-    when(bootstrapMCP.cleanupSteps()).thenReturn(List.of());
-
-    SystemUpdateConfig config = new SystemUpdateConfig();
-    SystemUpdateNonBlocking result =
-        config.systemUpdateNonBlocking(List.of(upgrade1, upgrade2), bootstrapMCP, appArgs);
-
-    // No matching upgrades; only ScaleDownEvaluationStep is present
-    assertEquals(result.steps().size(), 1);
+  @Test(dataProvider = "singleUpgradeFilterArgs")
+  public void testFilterRunsOnlyTheNamedUpgrade(String[] args) {
+    assertEquals(nonBlockingStepIds(threeUpgrades(), args), List.of("Upgrade2Step"));
   }
 
   @Test
   public void testFilterByCommaDelimitedList() {
-    ApplicationArguments appArgs = mock(ApplicationArguments.class);
-    when(appArgs.getOptionValues("n")).thenReturn(List.of("Upgrade1,Upgrade3"));
-    when(appArgs.getOptionValues("nonblocking-classname")).thenReturn(null);
-
-    NonBlockingSystemUpgrade upgrade1 = createMockUpgrade("Upgrade1");
-    NonBlockingSystemUpgrade upgrade2 = createMockUpgrade("Upgrade2");
-    NonBlockingSystemUpgrade upgrade3 = createMockUpgrade("Upgrade3");
-    BootstrapMCP bootstrapMCP = mock(BootstrapMCP.class);
-    when(bootstrapMCP.steps()).thenReturn(List.of());
-    when(bootstrapMCP.cleanupSteps()).thenReturn(List.of());
-
-    SystemUpdateConfig config = new SystemUpdateConfig();
-    SystemUpdateNonBlocking result =
-        config.systemUpdateNonBlocking(
-            List.of(upgrade1, upgrade2, upgrade3), bootstrapMCP, appArgs);
-
-    // ScaleDownEvaluationStep (1) + Upgrade1 + Upgrade3 = 3
-    assertEquals(result.steps().size(), 3);
+    assertEquals(
+        nonBlockingStepIds(threeUpgrades(), "-u", UPGRADE_ID, "-n", "Upgrade1,Upgrade3"),
+        List.of("Upgrade1Step", "Upgrade3Step"));
   }
 
   @Test
   public void testFilterByCommaDelimitedListWithSpaces() {
-    ApplicationArguments appArgs = mock(ApplicationArguments.class);
-    when(appArgs.getOptionValues("n")).thenReturn(List.of("Upgrade1 , Upgrade2"));
-    when(appArgs.getOptionValues("nonblocking-classname")).thenReturn(null);
+    assertEquals(
+        nonBlockingStepIds(threeUpgrades(), "-u", UPGRADE_ID, "-n", "Upgrade1 , Upgrade3"),
+        List.of("Upgrade1Step", "Upgrade3Step"));
+  }
 
-    NonBlockingSystemUpgrade upgrade1 = createMockUpgrade("Upgrade1");
-    NonBlockingSystemUpgrade upgrade2 = createMockUpgrade("Upgrade2");
-    NonBlockingSystemUpgrade upgrade3 = createMockUpgrade("Upgrade3");
+  @Test
+  public void testFilterWithNoMatchRunsNoUpgrades() {
+    assertEquals(
+        nonBlockingStepIds(threeUpgrades(), "-u", UPGRADE_ID, "-n", "NonExistentUpgrade"),
+        List.of());
+  }
+
+  @Test
+  public void testAFilterKeepsTheUpgradesThatRunFirst() {
+    List<NonBlockingSystemUpgrade> upgrades =
+        List.of(
+            mockUpgrade("Upgrade1", NonBlockingSystemUpgrade.class),
+            mockUpgrade("Upgrade2", NonBlockingSystemUpgrade.class),
+            mockUpgrade("RecordRelease", FirstNonBlockingSystemUpgrade.class));
+
+    assertEquals(
+        nonBlockingStepIds(upgrades, "-u", UPGRADE_ID, "-n", "Upgrade2"),
+        List.of("RecordReleaseStep", "Upgrade2Step"));
+    // A filter that matches nothing, or only part of its list, still records the release.
+    assertEquals(
+        nonBlockingStepIds(upgrades, "-u", UPGRADE_ID, "-n", "Typo"), List.of("RecordReleaseStep"));
+    assertEquals(
+        nonBlockingStepIds(upgrades, "-u", UPGRADE_ID, "-n", "Upgrade1,Typo"),
+        List.of("RecordReleaseStep", "Upgrade1Step"));
+  }
+
+  private static List<String> nonBlockingStepIds(
+      List<NonBlockingSystemUpgrade> upgrades, String... args) {
     BootstrapMCP bootstrapMCP = mock(BootstrapMCP.class);
     when(bootstrapMCP.steps()).thenReturn(List.of());
     when(bootstrapMCP.cleanupSteps()).thenReturn(List.of());
 
-    SystemUpdateConfig config = new SystemUpdateConfig();
     SystemUpdateNonBlocking result =
-        config.systemUpdateNonBlocking(
-            List.of(upgrade1, upgrade2, upgrade3), bootstrapMCP, appArgs);
+        new SystemUpdateConfig()
+            .systemUpdateNonBlocking(upgrades, bootstrapMCP, new DefaultApplicationArguments(args));
 
-    // ScaleDownEvaluationStep (1) + Upgrade1 + Upgrade2 = 3
-    assertEquals(result.steps().size(), 3);
+    return result.steps().stream()
+        .filter(step -> !(step instanceof ScaleDownEvaluationStep))
+        .map(UpgradeStep::id)
+        .toList();
   }
 
-  private NonBlockingSystemUpgrade createMockUpgrade(String id) {
-    NonBlockingSystemUpgrade upgrade = mock(NonBlockingSystemUpgrade.class);
+  private static List<NonBlockingSystemUpgrade> threeUpgrades() {
+    return List.of(
+        mockUpgrade("Upgrade1", NonBlockingSystemUpgrade.class),
+        mockUpgrade("Upgrade2", NonBlockingSystemUpgrade.class),
+        mockUpgrade("Upgrade3", NonBlockingSystemUpgrade.class));
+  }
+
+  private static NonBlockingSystemUpgrade mockUpgrade(
+      String id, Class<? extends NonBlockingSystemUpgrade> type) {
+    NonBlockingSystemUpgrade upgrade = mock(type);
     when(upgrade.id()).thenReturn(id);
     UpgradeStep step = mock(UpgradeStep.class);
     when(step.id()).thenReturn(id + "Step");

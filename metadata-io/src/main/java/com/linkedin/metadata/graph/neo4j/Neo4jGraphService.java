@@ -43,11 +43,14 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
+import java.util.TreeMap;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 import javax.annotation.Nonnull;
@@ -71,6 +74,14 @@ import org.neo4j.driver.types.Relationship;
 public class Neo4jGraphService implements GraphService {
 
   private static final int MAX_TRANSACTION_RETRY = 3;
+
+  /** A label that's safe between backticks in a query. */
+  private static final Pattern PLAIN_LABEL = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+
+  private static final String REVERSE_RELATIONSHIP_PREFIX = "r_";
+  private static final String NOT_REVERSE =
+      " AND NOT type(r) STARTS WITH '" + REVERSE_RELATIONSHIP_PREFIX + "'";
+
   private final LineageRegistry lineageRegistry;
   private final Driver driver;
   private final SessionConfig sessionConfig;
@@ -120,7 +131,7 @@ public class Neo4jGraphService implements GraphService {
     String startUrn = sourceUrn;
     // Extra relationship typename start with r_ for
     // direct-outgoing-downstream/indirect-incoming-upstream relationships
-    String reverseRelationshipType = "r_" + edge.getRelationshipType();
+    String reverseRelationshipType = REVERSE_RELATIONSHIP_PREFIX + edge.getRelationshipType();
 
     // Build parameterized query instead of string concatenation
     StringBuilder queryBuilder = new StringBuilder();
@@ -256,7 +267,7 @@ public class Neo4jGraphService implements GraphService {
     String startType = sourceType;
     String endUrn = destinationUrn;
     String endType = destinationType;
-    String reverseRelationshipType = "r_" + edge.getRelationshipType();
+    String reverseRelationshipType = REVERSE_RELATIONSHIP_PREFIX + edge.getRelationshipType();
 
     if (isSourceDestReversed(sourceType, edge.getRelationshipType())) {
       endUrn = sourceUrn;
@@ -776,6 +787,216 @@ public class Neo4jGraphService implements GraphService {
     final Map<String, Object> params = new HashMap<>();
 
     runQuery(buildStatement(statement, params)).consume();
+  }
+
+  /**
+   * The node labels equal to {@code name}, ignoring case. Labels are case-sensitive in Neo4j, while
+   * entity type names are unique ignoring case, so an entity type's nodes can carry its name in
+   * another case. Only plain identifiers, the kind {@link #addEdge} writes, are returned: a label
+   * can't be a query parameter, so the label methods below put it in the query between backticks.
+   */
+  @Nonnull
+  public List<String> findLabelsIgnoringCase(@Nonnull final String name) {
+    if (!PLAIN_LABEL.matcher(name).matches()) {
+      return List.of();
+    }
+    final List<String> labels;
+    try (final Session session = driver.session(sessionConfig)) {
+      labels =
+          session.executeRead(
+              tx ->
+                  tx.run("CALL db.labels() YIELD label RETURN label")
+                      .list(record -> record.get(0).asString()));
+    }
+    // Both sides are plain ASCII identifiers, so comparing them lower-cased is exact.
+    final String lowerName = name.toLowerCase(Locale.ROOT);
+    return labels.stream()
+        .filter(label -> PLAIN_LABEL.matcher(label).matches())
+        .filter(label -> label.toLowerCase(Locale.ROOT).equals(lowerName))
+        .sorted()
+        .toList();
+  }
+
+  /**
+   * Counts the nodes that have one of {@code labels}, and their relationships. A relationship
+   * between two such nodes is counted once.
+   *
+   * @throws IllegalArgumentException if a label isn't a plain identifier
+   */
+  @Nonnull
+  public LabelCounts countNodesWithLabels(@Nonnull final List<String> labels) {
+    if (labels.isEmpty()) {
+      return new LabelCounts(0, 0);
+    }
+    final String anyLabel = anyLabel("m", labels);
+    try (final Session session = driver.session(sessionConfig)) {
+      return session.executeRead(
+          tx -> {
+            long nodes = 0;
+            long relationships = 0;
+            for (final String label : labels) {
+              final String node = "(n:" + quoteLabel(label) + ")";
+              nodes += tx.run("MATCH " + node + " RETURN count(n)").single().get(0).asLong();
+              // Each relationship once, without collecting them: those that start at such a node,
+              // plus those that end at one and start at a node with none of the labels.
+              relationships +=
+                  tx.run("MATCH " + node + "-[r]->() RETURN count(r)").single().get(0).asLong();
+              relationships +=
+                  tx.run("MATCH (m)-[r]->" + node + " WHERE NOT " + anyLabel + " RETURN count(r)")
+                      .single()
+                      .get(0)
+                      .asLong();
+            }
+            return new LabelCounts(nodes, relationships);
+          });
+    }
+  }
+
+  /**
+   * Deletes the nodes that have {@code label}, with all their relationships, in transactions of at
+   * most {@code batchSize} nodes, until none is left. Nothing is deleted when the service is
+   * read-only.
+   *
+   * @param betweenBatches called after each batch that deleted nodes, outside its transaction; an
+   *     exception it throws stops the delete and propagates
+   * @return the nodes and relationships deleted
+   * @throws IllegalArgumentException if the label isn't a plain identifier
+   */
+  @Nonnull
+  public LabelCounts deleteNodesWithLabel(
+      @Nonnull final String label, final int batchSize, @Nonnull final Runnable betweenBatches) {
+    final String statement =
+        "MATCH (n:"
+            + quoteLabel(label)
+            + ") WITH n LIMIT $batchSize DETACH DELETE n RETURN count(*)";
+    if (batchSize <= 0) {
+      throw new IllegalArgumentException("The batch size must be positive, got " + batchSize);
+    }
+    if (!canWrite) {
+      log.warn(READ_ONLY_LOG);
+      return new LabelCounts(0, 0);
+    }
+    long nodes = 0;
+    long relationships = 0;
+    try (final Session session = driver.session(sessionConfig)) {
+      while (true) {
+        final LabelCounts batch =
+            session.executeWrite(
+                tx -> {
+                  final Result result = tx.run(statement, Map.of("batchSize", batchSize));
+                  final long deleted = result.single().get(0).asLong();
+                  return new LabelCounts(
+                      deleted, result.consume().counters().relationshipsDeleted());
+                });
+        if (batch.nodes() == 0) {
+          break;
+        }
+        nodes += batch.nodes();
+        relationships += batch.relationships();
+        log.debug("Deleted {} Neo4j node(s) labelled {}, {} so far", batch.nodes(), label, nodes);
+        betweenBatches.run();
+      }
+    }
+    return new LabelCounts(nodes, relationships);
+  }
+
+  /**
+   * The relationships into nodes that have one of {@code labels} from nodes that have none of them,
+   * and the relationships out of such nodes. Only the relationships an edge is written as count:
+   * the reverse copy {@link #addEdge} writes for each edge, whose type starts with {@value
+   * #REVERSE_RELATIONSHIP_PREFIX}, is left out. A relationship is also left out of the incoming
+   * ones when its start node has a label that {@code excluded} names and its type is one of that
+   * label's relationship types.
+   *
+   * @param sampleLimit how many incoming relationships to return, in order of start node urn and
+   *     relationship type
+   * @throws IllegalArgumentException if a label isn't a plain identifier
+   */
+  @Nonnull
+  public LabelRelationships findRelationshipsOfLabels(
+      @Nonnull final List<String> labels,
+      @Nonnull final Map<String, Set<String>> excluded,
+      final int sampleLimit) {
+    if (labels.isEmpty()) {
+      return new LabelRelationships(0, 0, List.of());
+    }
+    final String targetHasLabel = anyLabel("n", labels);
+    final StringBuilder incoming =
+        new StringBuilder("MATCH (m)-[r]->(n) WHERE ")
+            .append(targetHasLabel)
+            .append(" AND NOT ")
+            .append(anyLabel("m", labels))
+            .append(NOT_REVERSE);
+    final Map<String, Object> params = new HashMap<>();
+    int index = 0;
+    for (final Map.Entry<String, Set<String>> entry : new TreeMap<>(excluded).entrySet()) {
+      final String param = "excluded" + index++;
+      incoming
+          .append(" AND NOT (m:")
+          .append(quoteLabel(entry.getKey()))
+          .append(" AND type(r) IN $")
+          .append(param)
+          .append(")");
+      params.put(param, List.copyOf(entry.getValue()));
+    }
+    params.put("sampleLimit", sampleLimit);
+    try (final Session session = driver.session(sessionConfig)) {
+      return session.executeRead(
+          tx -> {
+            final long total =
+                tx.run(incoming + " RETURN count(r)", params).single().get(0).asLong();
+            final List<LabelRelationship> samples =
+                tx.run(
+                        incoming
+                            + " RETURN m.urn AS urn, head(labels(m)) AS label, type(r) AS type"
+                            + " ORDER BY urn, type LIMIT $sampleLimit",
+                        params)
+                    .list(
+                        record ->
+                            new LabelRelationship(
+                                record.get("urn").isNull() ? null : record.get("urn").asString(),
+                                record.get("label").isNull()
+                                    ? null
+                                    : record.get("label").asString(),
+                                record.get("type").asString()));
+            final long outgoing =
+                tx.run(
+                        "MATCH (n)-[r]->() WHERE "
+                            + targetHasLabel
+                            + NOT_REVERSE
+                            + " RETURN count(r)")
+                    .single()
+                    .get(0)
+                    .asLong();
+            return new LabelRelationships(total, outgoing, samples);
+          });
+    }
+  }
+
+  /** Relationships into and out of the nodes with some labels; see the method that returns it. */
+  public record LabelRelationships(
+      long incoming, long outgoing, @Nonnull List<LabelRelationship> incomingSamples) {}
+
+  /** One incoming relationship: its start node's urn and first label, and its type. */
+  public record LabelRelationship(
+      @Nullable String sourceUrn, @Nullable String sourceLabel, @Nonnull String type) {}
+
+  @Nonnull
+  private static String anyLabel(@Nonnull final String node, @Nonnull final List<String> labels) {
+    return labels.stream()
+        .map(label -> node + ":" + quoteLabel(label))
+        .collect(Collectors.joining(" OR ", "(", ")"));
+  }
+
+  /** Nodes with a label, and their relationships. */
+  public record LabelCounts(long nodes, long relationships) {}
+
+  @Nonnull
+  private static String quoteLabel(@Nonnull final String label) {
+    if (!PLAIN_LABEL.matcher(label).matches()) {
+      throw new IllegalArgumentException("Not a plain Neo4j label: '" + label + "'");
+    }
+    return "`" + label + "`";
   }
 
   @Override

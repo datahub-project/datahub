@@ -7,6 +7,7 @@ import com.linkedin.datahub.upgrade.kubernetes.ScaleDownEvaluationStep;
 import com.linkedin.datahub.upgrade.system.bootstrapmcps.BootstrapMCP;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.stream.Stream;
 import javax.annotation.Nullable;
 import lombok.Getter;
 import lombok.NonNull;
@@ -29,6 +30,14 @@ public class SystemUpdate implements Upgrade {
     steps = new LinkedList<>();
     cleanupSteps = new LinkedList<>();
 
+    // upgrades that must run before everything else, so a failing later step can't stop them
+    final List<NonBlockingSystemUpgrade> first =
+        nonBlockingSystemUpgrades.stream()
+            .filter(up -> up instanceof FirstNonBlockingSystemUpgrade)
+            .toList();
+    steps.addAll(first.stream().flatMap(up -> up.steps().stream()).toList());
+    cleanupSteps.addAll(first.stream().flatMap(up -> up.cleanupSteps().stream()).toList());
+
     // evaluate whether any blocking upgrade requires K8 scale-down, then run blocking steps
     steps.add(new ScaleDownEvaluationStep(blockingSystemUpgrades));
     steps.addAll(blockingSystemUpgrades.stream().flatMap(up -> up.steps().stream()).toList());
@@ -47,10 +56,20 @@ public class SystemUpdate implements Upgrade {
       cleanupSteps.addAll(bootstrapMCPNonBlocking.cleanupSteps());
     }
 
-    // add non-blocking upgrades last
-    steps.addAll(nonBlockingSystemUpgrades.stream().flatMap(up -> up.steps().stream()).toList());
+    // add non-blocking upgrades last, with the ones that must follow every other step at the end
+    final List<NonBlockingSystemUpgrade> orderedNonBlocking =
+        Stream.concat(
+                nonBlockingSystemUpgrades.stream()
+                    .filter(
+                        up ->
+                            !(up instanceof FirstNonBlockingSystemUpgrade)
+                                && !(up instanceof LastNonBlockingSystemUpgrade)),
+                nonBlockingSystemUpgrades.stream()
+                    .filter(up -> up instanceof LastNonBlockingSystemUpgrade))
+            .toList();
+    steps.addAll(orderedNonBlocking.stream().flatMap(up -> up.steps().stream()).toList());
     cleanupSteps.addAll(
-        nonBlockingSystemUpgrades.stream().flatMap(up -> up.cleanupSteps().stream()).toList());
+        orderedNonBlocking.stream().flatMap(up -> up.cleanupSteps().stream()).toList());
   }
 
   @Override

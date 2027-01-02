@@ -125,6 +125,7 @@ public class SearchClientShimPoolRoutingTest {
           "performLowLevelRequest",
           "updateByQuery",
           "submitDeleteByQueryTask",
+          "submitUpdateByQueryTask",
           "submitReindexTask",
           "addBulk",
           "createSemanticIndex",
@@ -333,6 +334,11 @@ public class SearchClientShimPoolRoutingTest {
             shim.submitDeleteByQueryTask(
                 OP, new DeleteByQueryRequest("idx"), RequestOptions.DEFAULT),
         "{\"task\":\"node1:1\"}");
+    assertOpenSearchUsesWrite(
+        shim ->
+            shim.submitUpdateByQueryTask(
+                OP, new UpdateByQueryRequest("idx"), RequestOptions.DEFAULT),
+        "{\"task\":\"node1:3\"}");
     assertOpenSearchUsesWrite(
         shim ->
             shim.submitReindexTask(

@@ -1,0 +1,26 @@
+namespace com.linkedin.upgrade
+
+/**
+ * What the retired-entity cleanup remembers across the upgrades of one deployment: which releases
+ * it ran, with which tombstones, and how far the cleanup of each tombstone has come. The cleanup
+ * deletes a tombstone's data only on an upgrade from a release that also had the tombstone, so it
+ * needs this history to decide. Kept on one fixed upgrade record.
+ */
+@Aspect = {
+  "name": "retiredCleanupHistory"
+}
+record RetiredCleanupHistory {
+
+  /**
+   * The versions this deployment ran, oldest first. A version is added when its system-update job
+   * starts, unless it is already the newest entry, so a rerun adds nothing. Older entries are
+   * dropped past a fixed cap.
+   */
+  releases: array[RetiredCleanupRelease] = []
+
+  /**
+   * The cleanup state of each tombstone, keyed by the tombstone key: the entity type, or
+   * entityType.aspectName for a retired aspect.
+   */
+  tombstones: map[string, RetiredTombstoneCleanupState] = {}
+}

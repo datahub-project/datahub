@@ -64,6 +64,7 @@ import org.opensearch.common.xcontent.XContentHelper;
 import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.common.xcontent.json.JsonXContent;
 import org.opensearch.index.query.QueryBuilders;
+import org.opensearch.index.reindex.AbstractBulkByScrollRequest;
 import org.opensearch.index.reindex.BulkByScrollResponse;
 import org.opensearch.index.reindex.DeleteByQueryRequest;
 import org.opensearch.index.reindex.ReindexRequest;
@@ -75,6 +76,7 @@ import org.opensearch.search.aggregations.bucket.terms.TermsAggregationBuilder;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.search.fetch.subphase.highlight.HighlightBuilder;
 import org.opensearch.search.sort.SortOrder;
+import org.opensearch.tasks.RawTaskStatus;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.annotation.DirtiesContext;
@@ -493,6 +495,61 @@ public class SearchClientShimElasticsearchIntegrationTest extends AbstractTestNG
         searchClientShim.updateByQuery(OP_CONTEXT, updateByQueryRequest, RequestOptions.DEFAULT);
     assertNotNull(response);
     assertEquals(response.getUpdated(), 3);
+  }
+
+  @Test
+  public void testSubmitUpdateByQueryTask() throws Exception {
+    String index = "test-shim-update-task-index";
+    try {
+      for (int i = 0; i < 3; i++) {
+        searchClientShim.indexDocument(
+            OP_CONTEXT,
+            new IndexRequest(index).id("doc-" + i).source("via", "queued", "value", i),
+            RequestOptions.DEFAULT);
+      }
+      searchClientShim.refreshIndex(
+          OperationFingerprint.EMPTY, new RefreshRequest(index), RequestOptions.DEFAULT);
+      UpdateByQueryRequest request = new UpdateByQueryRequest(index);
+      request.setQuery(QueryBuilders.termQuery("via", "queued"));
+      request.setScript(
+          new Script(
+              ScriptType.INLINE, "painless", "ctx._source.remove('via')", Collections.emptyMap()));
+      request.setSlices(AbstractBulkByScrollRequest.AUTO_SLICES);
+      request.setRequestsPerSecond(100f);
+      request.setAbortOnVersionConflict(false);
+      request.setBatchSize(2);
+      request.setRefresh(true);
+
+      String task =
+          searchClientShim.submitUpdateByQueryTask(OP_CONTEXT, request, RequestOptions.DEFAULT);
+
+      TaskId taskId = new TaskId(task);
+      GetTaskResponse finished = null;
+      for (int polls = 0; polls < 20 && finished == null; polls++) {
+        GetTaskResponse response =
+            searchClientShim
+                .getTask(
+                    new GetTaskRequest(taskId.getNodeId(), taskId.getId()), RequestOptions.DEFAULT)
+                .orElseThrow();
+        if (response.isCompleted()) {
+          finished = response;
+        } else {
+          Thread.sleep(250);
+        }
+      }
+      assertNotNull(finished, "task " + task + " didn't finish");
+      assertEquals(
+          ((Number) ((RawTaskStatus) finished.getTaskInfo().getStatus()).toMap().get("updated"))
+              .longValue(),
+          3L);
+      CountRequest stillQueued = new CountRequest(index);
+      stillQueued.query(QueryBuilders.termQuery("via", "queued"));
+      assertEquals(
+          searchClientShim.count(OP_CONTEXT, stillQueued, RequestOptions.DEFAULT).getCount(), 0);
+    } finally {
+      searchClientShim.deleteIndex(
+          OperationFingerprint.EMPTY, new DeleteIndexRequest(index), RequestOptions.DEFAULT);
+    }
   }
 
   @Test(dependsOnMethods = "testIndexOperations")

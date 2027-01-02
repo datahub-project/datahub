@@ -13,6 +13,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.List;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -139,9 +140,36 @@ public class DeleteIndexDocumentsFix implements ConsistencyFix {
    * @param entityType entity type for search index
    * @throws RuntimeException if all index deletions fail
    */
-  void deleteFromAllIndices(
+  public void deleteFromAllIndices(
       @Nonnull OperationContext opContext, @Nonnull Urn urn, @Nonnull String entityType) {
+    final IndexDeleteOutcome outcome = attemptIndexDeletes(opContext, urn, entityType);
+    // If all indices failed, throw so the URN is marked as failed
+    if (outcome.successCount() == 0 && outcome.lastException() != null) {
+      throw new RuntimeException(
+          "Failed to delete from all indices for " + urn, outcome.lastException());
+    }
+  }
 
+  /**
+   * Delete the entity from all indices, like {@link #deleteFromAllIndices}, but throw if any one of
+   * the deletes fails. For callers that delete the rows first and have nothing left to find the urn
+   * by, so a document left in one index would never be retried.
+   *
+   * @throws RuntimeException if any index deletion fails
+   */
+  public void deleteFromEveryIndex(
+      @Nonnull OperationContext opContext, @Nonnull Urn urn, @Nonnull String entityType) {
+    final IndexDeleteOutcome outcome = attemptIndexDeletes(opContext, urn, entityType);
+    if (outcome.lastException() != null) {
+      throw new RuntimeException(
+          "Failed to delete from every index for " + urn, outcome.lastException());
+    }
+  }
+
+  private record IndexDeleteOutcome(int successCount, @Nullable Exception lastException) {}
+
+  private IndexDeleteOutcome attemptIndexDeletes(
+      @Nonnull OperationContext opContext, @Nonnull Urn urn, @Nonnull String entityType) {
     String urnStr = urn.toString();
     String v2DocId = opContext.getSearchContext().getIndexConvention().getEntityDocumentId(urn);
     int successCount = 0;
@@ -204,10 +232,7 @@ public class DeleteIndexDocumentsFix implements ConsistencyFix {
       lastException = e;
     }
 
-    // If all indices failed, throw so the URN is marked as failed
-    if (successCount == 0 && lastException != null) {
-      throw new RuntimeException("Failed to delete from all indices for " + urnStr, lastException);
-    }
+    return new IndexDeleteOutcome(successCount, lastException);
   }
 
   /**

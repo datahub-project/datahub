@@ -6,6 +6,11 @@
             <class name="com.linkedin.metadata.entity.ebean.optimistic.EbeanOptimisticLockingMysqlIT"/>
         </classes>
     </test>
+    <test name="mysql-stored-rows">
+        <classes>
+            <class name="com.linkedin.metadata.entity.ebean.EbeanStoredRowsMysqlIT"/>
+        </classes>
+    </test>
     <test name="mysql-conditional-batch">
         <classes>
             <class name="com.linkedin.metadata.entity.ebean.EbeanAspectDaoConditionalBatchIT">

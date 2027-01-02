@@ -19,13 +19,21 @@ import com.linkedin.metadata.config.kubernetes.KubernetesScaleDownConfiguration;
 import io.fabric8.kubernetes.api.model.ConfigMap;
 import io.fabric8.kubernetes.api.model.ConfigMapBuilder;
 import io.fabric8.kubernetes.api.model.EnvVar;
+import io.fabric8.kubernetes.api.model.LabelSelector;
+import io.fabric8.kubernetes.api.model.LabelSelectorBuilder;
 import io.fabric8.kubernetes.api.model.ObjectMetaBuilder;
+import io.fabric8.kubernetes.api.model.Pod;
+import io.fabric8.kubernetes.api.model.PodBuilder;
+import io.fabric8.kubernetes.api.model.PodList;
 import io.fabric8.kubernetes.api.model.apps.Deployment;
 import io.fabric8.kubernetes.api.model.apps.DeploymentBuilder;
 import io.fabric8.kubernetes.api.model.apps.DeploymentList;
 import io.fabric8.kubernetes.client.KubernetesClient;
+import io.fabric8.kubernetes.client.KubernetesClientException;
 import io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL;
+import io.fabric8.kubernetes.client.dsl.FilterWatchListDeletable;
 import io.fabric8.kubernetes.client.dsl.MixedOperation;
+import io.fabric8.kubernetes.client.dsl.PodResource;
 import io.fabric8.kubernetes.client.dsl.Resource;
 import io.fabric8.kubernetes.client.dsl.RollableScalableResource;
 import io.fabric8.kubernetes.client.dsl.ScalableResource;
@@ -1559,5 +1567,37 @@ public class KubernetesApiAccessorTest {
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
     accessor.setDeploymentEnv("gms", NAMESPACE, Map.of("KEY", "value"));
     verify(resource).edit(any(UnaryOperator.class));
+  }
+
+  @Test
+  public void testListDeploymentsThrowsWhenTheApiCallFails() {
+    KubernetesClient client = mock(KubernetesClient.class);
+    when(mockDeployments(client).list(any()))
+        .thenThrow(new KubernetesClientException("deployments is forbidden", 403, null));
+    KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
+
+    // getDeploymentNameByLabel hides the failure as "no Deployment"; listDeployments must not.
+    assertNull(accessor.getDeploymentNameByLabel("app=gms", NAMESPACE));
+    assertThrows(
+        KubernetesClientException.class, () -> accessor.listDeployments("app=gms", NAMESPACE));
+  }
+
+  @Test
+  public void testListPodsListsByTheDeploymentSelector() {
+    LabelSelector selector =
+        new LabelSelectorBuilder().withMatchLabels(Map.of("app", "gms")).build();
+    Pod pod = new PodBuilder().withNewMetadata().withName("gms-1").endMetadata().build();
+    PodList list = new PodList();
+    list.setItems(List.of(pod));
+    KubernetesClient client = mock(KubernetesClient.class);
+    MixedOperation<Pod, PodList, PodResource> podsOp = mock(MixedOperation.class);
+    FilterWatchListDeletable<Pod, PodList, PodResource> selected =
+        mock(FilterWatchListDeletable.class);
+    when(client.pods()).thenReturn(podsOp);
+    when(podsOp.inNamespace(NAMESPACE)).thenReturn(podsOp);
+    when(podsOp.withLabelSelector(selector)).thenReturn(selected);
+    when(selected.list()).thenReturn(list);
+
+    assertEquals(new KubernetesApiAccessor(client).listPods(selector, NAMESPACE), List.of(pod));
   }
 }

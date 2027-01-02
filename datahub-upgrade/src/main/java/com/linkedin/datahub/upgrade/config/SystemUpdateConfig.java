@@ -1,8 +1,10 @@
 package com.linkedin.datahub.upgrade.config;
 
 import com.linkedin.datahub.graphql.featureflags.FeatureFlags;
+import com.linkedin.datahub.upgrade.UpgradeCliArgs;
 import com.linkedin.datahub.upgrade.conditions.SystemUpdateCondition;
 import com.linkedin.datahub.upgrade.system.BlockingSystemUpgrade;
+import com.linkedin.datahub.upgrade.system.FirstNonBlockingSystemUpgrade;
 import com.linkedin.datahub.upgrade.system.NonBlockingSystemUpgrade;
 import com.linkedin.datahub.upgrade.system.SystemUpdate;
 import com.linkedin.datahub.upgrade.system.SystemUpdateBlocking;
@@ -82,34 +84,42 @@ public class SystemUpdateConfig {
 
     List<NonBlockingSystemUpgrade> filteredUpgrades = nonBlockingSystemUpgrades;
 
-    // Filter by classname(s) if specified via -n or --nonblocking-classname (comma-delimited)
-    List<String> classnameValues = applicationArguments.getOptionValues("n");
-    if (classnameValues == null || classnameValues.isEmpty()) {
-      classnameValues = applicationArguments.getOptionValues("nonblocking-classname");
-    }
+    // Filter by classname(s) if specified via -n or --nonblocking-classname (comma-delimited). A
+    // blank value, such as a template's empty variable, is no filter, as in UpgradeCliArgs.
+    final String classnames =
+        UpgradeCliArgs.parse(applicationArguments.getSourceArgs()).getNonBlockingClassnames();
 
-    if (classnameValues != null && !classnameValues.isEmpty()) {
+    if (classnames != null && !classnames.isBlank()) {
       Set<String> targetClassnames =
-          Arrays.stream(classnameValues.get(0).split(","))
+          Arrays.stream(classnames.split(","))
               .map(String::trim)
               .filter(s -> !s.isEmpty())
               .collect(Collectors.toSet());
 
       log.info("Filtering non-blocking upgrades to run only: {}", targetClassnames);
 
-      filteredUpgrades =
+      final List<NonBlockingSystemUpgrade> selected =
           nonBlockingSystemUpgrades.stream()
               .filter(upgrade -> targetClassnames.contains(upgrade.id()))
               .toList();
+      // The upgrades that must run first stay, so every run records its release, whatever it
+      // selects.
+      filteredUpgrades =
+          nonBlockingSystemUpgrades.stream()
+              .filter(
+                  upgrade ->
+                      selected.contains(upgrade)
+                          || upgrade instanceof FirstNonBlockingSystemUpgrade)
+              .toList();
 
-      if (filteredUpgrades.isEmpty()) {
+      if (selected.isEmpty()) {
         log.warn(
             "No non-blocking upgrades found matching '{}'. Available upgrades: {}",
             targetClassnames,
             nonBlockingSystemUpgrades.stream().map(NonBlockingSystemUpgrade::id).toList());
-      } else if (filteredUpgrades.size() < targetClassnames.size()) {
+      } else if (selected.size() < targetClassnames.size()) {
         Set<String> foundIds =
-            filteredUpgrades.stream().map(NonBlockingSystemUpgrade::id).collect(Collectors.toSet());
+            selected.stream().map(NonBlockingSystemUpgrade::id).collect(Collectors.toSet());
         Set<String> notFound = new HashSet<>(targetClassnames);
         notFound.removeAll(foundIds);
         log.warn("Some requested upgrades were not found: {}", notFound);

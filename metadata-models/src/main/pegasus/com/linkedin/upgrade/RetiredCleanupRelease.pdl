@@ -1,0 +1,29 @@
+namespace com.linkedin.upgrade
+
+/**
+ * One version a deployment ran, as the retired-entity cleanup recorded it.
+ */
+record RetiredCleanupRelease {
+
+  /**
+   * The version as the system-update job read it, such as v2.5.3.
+   */
+  version: string
+
+  /**
+   * The release, major.minor of the version, such as 2.5. A hotfix belongs to the release it fixes.
+   * Absent when the version can't be read; such an entry never counts as the release a deployment
+   * came from, so the cleanup waits.
+   */
+  release: optional string
+
+  /**
+   * The tombstone keys this version has.
+   */
+  tombstones: array[string] = []
+
+  /**
+   * When the system-update job of this version recorded it, in epoch milliseconds.
+   */
+  recordedAtMs: long
+}

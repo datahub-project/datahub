@@ -70,7 +70,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -106,6 +108,8 @@ public class EbeanAspectDao implements AspectDao, AspectMigrationsDao {
   // Flag used to make sure the dao isn't writing aspects
   // while its storage is being migrated
   private boolean canWrite = true;
+  // Set once the lookup by urn prefix has logged that the urn column can't serve it as a range.
+  private final AtomicBoolean urnCollationWarned = new AtomicBoolean(false);
 
   // Why 375? From tuning, this seems to be about the largest size we can get without having ebean
   // batch issues.
@@ -1119,6 +1123,111 @@ public class EbeanAspectDao implements AspectDao, AspectMigrationsDao {
     return keptAspectNames.isEmpty()
         ? where
         : where.notIn(EbeanAspectV2.ASPECT_COLUMN, keptAspectNames);
+  }
+
+  @Nonnull
+  @Override
+  public OptionalLong countStoredRows(
+      @Nonnull OperationContext opContext,
+      @Nonnull final String entityType,
+      @Nullable final String aspectName) {
+    validateConnection();
+    return txnFactory.runInScope(
+        opContext,
+        () ->
+            UrnPrefixScan.count(
+                storedUrnOrder(opContext),
+                () ->
+                    storedRows(
+                            server.find(EbeanAspectV2.class).where(), entityType, aspectName, true)
+                        .findCount()));
+  }
+
+  @Nonnull
+  @Override
+  public List<String> listStoredUrns(
+      @Nonnull OperationContext opContext,
+      @Nonnull final String entityType,
+      @Nullable final String aspectName,
+      @Nullable final String afterUrn,
+      final int limit) {
+    validateConnection();
+    return txnFactory.runInScope(
+        opContext,
+        () -> {
+          final UrnPrefixScan.UrnOrder order = storedUrnOrder(opContext);
+          if (order == UrnPrefixScan.UrnOrder.NO_ROWS) {
+            return List.<String>of();
+          }
+          ExpressionList<EbeanAspectV2> where =
+              storedRows(
+                  server
+                      .find(EbeanAspectV2.class)
+                      .setDistinct(true)
+                      .select(EbeanAspectV2.URN_COLUMN)
+                      .where(),
+                  entityType,
+                  aspectName,
+                  order == UrnPrefixScan.UrnOrder.CODE_POINT);
+          // Keyset paging: the deletes between pages would shift an offset.
+          if (afterUrn != null) {
+            where = where.gt(EbeanAspectV2.URN_COLUMN, afterUrn);
+          }
+          return where
+              .orderBy()
+              .asc(EbeanAspectV2.URN_COLUMN)
+              .setMaxRows(limit)
+              .<String>findSingleAttributeList();
+        });
+  }
+
+  @Override
+  public int deleteStoredRows(
+      @Nonnull OperationContext opContext,
+      @Nonnull final Collection<String> urns,
+      @Nullable final String aspectName) {
+    validateConnection();
+    ensureWritableForOptimisticWrite();
+    if (urns.isEmpty()) {
+      return 0;
+    }
+    // One transaction per call, so an interrupted run leaves each urn with all its rows or none;
+    // the next run finds what is left by any row, not by the key aspect. No up-front FOR UPDATE in
+    // key order, unlike deleteUrn: nothing writes these urns any more, so there is no concurrent
+    // writer to deadlock with.
+    try (Transaction transaction = txnFactory.begin(opContext, TxScope.requiresNew())) {
+      ExpressionList<EbeanAspectV2> rows =
+          server.createQuery(EbeanAspectV2.class).where().in(EbeanAspectV2.URN_COLUMN, urns);
+      if (aspectName != null) {
+        rows = rows.eq(EbeanAspectV2.ASPECT_COLUMN, aspectName);
+      }
+      // Runs in the transaction begun above: it is the thread's current one.
+      final int deleted = rows.delete();
+      transaction.commit();
+      return deleted;
+    }
+  }
+
+  @Nonnull
+  private static <T> ExpressionList<T> storedRows(
+      @Nonnull final ExpressionList<T> where,
+      @Nonnull final String entityType,
+      @Nullable final String aspectName,
+      final boolean indexRange) {
+    final ExpressionList<T> rows =
+        UrnPrefixScan.matching(where, EbeanAspectV2.URN_COLUMN, entityType, indexRange);
+    return aspectName == null ? rows : rows.eq(EbeanAspectV2.ASPECT_COLUMN, aspectName);
+  }
+
+  /** Looks up how the urn column sorts, logging once when the prefix can't use an index range. */
+  @Nonnull
+  private UrnPrefixScan.UrnOrder storedUrnOrder(@Nonnull OperationContext opContext) {
+    return UrnPrefixScan.urnOrder(
+        server,
+        EbeanAspectV2.TABLE_NAME,
+        () -> tableResolver.aspectTable(opContext, EbeanAspectV2.TABLE_NAME),
+        EbeanAspectV2.URN_COLUMN,
+        urnCollationWarned);
   }
 
   @Override

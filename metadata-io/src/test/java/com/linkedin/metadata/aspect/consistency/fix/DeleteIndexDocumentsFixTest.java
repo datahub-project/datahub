@@ -706,4 +706,33 @@ public class DeleteIndexDocumentsFixTest {
     verify(mockEntitySearchService)
         .deleteDocumentBySearchGroup(eq(opContext), anyString(), anyString());
   }
+
+  @Test
+  public void testDeleteFromEveryIndexThrowsWhenOneIndexFails() {
+    Urn urn = UrnUtils.getUrn("urn:li:assertion:test");
+    doThrow(new RuntimeException("Graph delete failed"))
+        .when(mockGraphService)
+        .removeNode(any(), eq(urn));
+
+    assertThrows(
+        RuntimeException.class, () -> fix.deleteFromEveryIndex(mockOpContext, urn, "assertion"));
+
+    // The other indices are still attempted, system metadata last.
+    verify(mockEntitySearchService)
+        .deleteDocument(mockOpContext, "assertion", getExpectedDocId(urn));
+    verify(mockEsSystemMetadataDAO).deleteByUrn(any(OperationContext.class), eq(urn.toString()));
+  }
+
+  @Test
+  public void testDeleteFromEveryIndexSucceedsWhenEveryIndexSucceeds() {
+    Urn urn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,test,PROD)");
+    OperationContext opContext = TestOperationContexts.systemContextNoSearchAuthorization();
+
+    fix.deleteFromEveryIndex(opContext, urn, "dataset");
+
+    verify(mockEntitySearchService)
+        .deleteDocumentBySearchGroup(eq(opContext), anyString(), anyString());
+    verify(mockGraphService).removeNode(opContext, urn);
+    verify(mockEsSystemMetadataDAO).deleteByUrn(any(OperationContext.class), eq(urn.toString()));
+  }
 }

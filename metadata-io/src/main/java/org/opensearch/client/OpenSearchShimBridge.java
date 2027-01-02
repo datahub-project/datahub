@@ -129,6 +129,10 @@ public final class OpenSearchShimBridge {
     return RequestConverters.updateByQuery(request);
   }
 
+  public static Request submitUpdateByQuery(UpdateByQueryRequest request) throws IOException {
+    return RequestConverters.submitUpdateByQuery(request);
+  }
+
   public static Request reindex(ReindexRequest request) throws IOException {
     return RequestConverters.reindex(request);
   }
