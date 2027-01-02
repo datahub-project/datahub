@@ -53,7 +53,7 @@ class CSVEnricherConfig(ConfigModel):
                 "For PATCH semantics consider using the datahub-rest sink or "
                 "provide a datahub_api: configuration on your ingestion recipe"
             )
-        return write_semantics
+        return write_semantics.upper()
 
     @field_validator("array_delimiter", mode="after")
     @classmethod
