@@ -342,19 +342,7 @@ public class DeleteRetiredEntitiesStepReleasesTest {
   public void testAnUnreadableHistoryOnlyReports() {
     job("v1.1.0");
     job("v1.2.0");
-    store =
-        new RetiredCleanupHistoryStore() {
-          @Override
-          public RetiredCleanupHistory read(OperationContext opContext) {
-            throw new IllegalStateException("read failed");
-          }
-
-          @Override
-          public RetiredCleanupHistory update(
-              OperationContext opContext, UnaryOperator<RetiredCleanupHistory> change) {
-            return history.update(opContext, change);
-          }
-        };
+    store = unreadableHistory();
     rows = 3;
     RetiredTombstoneCleanupState before = state();
 
@@ -372,19 +360,7 @@ public class DeleteRetiredEntitiesStepReleasesTest {
   @Test
   public void testAnUnreadableHistoryKeepsTheImmediateDeleteOverrideFromDeleting() {
     immediate = "constraint";
-    store =
-        new RetiredCleanupHistoryStore() {
-          @Override
-          public RetiredCleanupHistory read(OperationContext opContext) {
-            throw new IllegalStateException("read failed");
-          }
-
-          @Override
-          public RetiredCleanupHistory update(
-              OperationContext opContext, UnaryOperator<RetiredCleanupHistory> change) {
-            return history.update(opContext, change);
-          }
-        };
+    store = unreadableHistory();
 
     job("v1.1.0");
 
@@ -433,7 +409,7 @@ public class DeleteRetiredEntitiesStepReleasesTest {
     job("v1.1.0");
     RetiredTombstoneCleanupState before = state();
 
-    job(RetiredRelease.UNKNOWN_VERSION);
+    job("0.0.0");
 
     Map<String, String> waiting = report();
     assertEquals(waiting.get(DeleteRetiredEntitiesStep.CLEANUP_STATUS_KEY), "WAITING");
@@ -570,5 +546,21 @@ public class DeleteRetiredEntitiesStepReleasesTest {
 
   private RetiredTombstoneCleanupState state() {
     return history.history().getTombstones().get(KEY);
+  }
+
+  /** A history store whose reads fail and whose updates go to {@link #history}. */
+  private RetiredCleanupHistoryStore unreadableHistory() {
+    return new RetiredCleanupHistoryStore() {
+      @Override
+      public RetiredCleanupHistory read(OperationContext opContext) {
+        throw new IllegalStateException("read failed");
+      }
+
+      @Override
+      public RetiredCleanupHistory update(
+          OperationContext opContext, UnaryOperator<RetiredCleanupHistory> change) {
+        return history.update(opContext, change);
+      }
+    };
   }
 }

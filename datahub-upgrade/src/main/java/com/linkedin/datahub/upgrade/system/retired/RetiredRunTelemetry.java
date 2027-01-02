@@ -149,18 +149,22 @@ final class RetiredRunTelemetry {
                         mode);
                   }
                 });
+      }
+      // Read from the record, not the stores: a report-only run that can't count the rows writes
+      // no count, so that store has no entry in the stores.
+      final String urnScanSuffix = "." + DeleteRetiredRowsHandler.URN_SCAN_KEY;
+      for (Map.Entry<String, String> entry : record.entrySet()) {
+        final String key = entry.getKey();
         if (metricUtils != null
-            && DeleteRetiredRowsHandler.FULL_TABLE_URN_SCAN.equals(
-                record.get(
-                    RetiredRecordKeys.detail(
-                        store.store(), DeleteRetiredRowsHandler.URN_SCAN_KEY)))) {
+            && key.endsWith(urnScanSuffix)
+            && DeleteRetiredRowsHandler.FULL_TABLE_URN_SCAN.equals(entry.getValue())) {
           metricUtils.incrementMicrometer(
               FULL_TABLE_SCANS_METRIC,
               1,
               "tombstone",
               tombstone,
               "store",
-              store.store(),
+              key.substring(0, key.length() - urnScanSuffix.length()),
               "mode",
               mode);
         }

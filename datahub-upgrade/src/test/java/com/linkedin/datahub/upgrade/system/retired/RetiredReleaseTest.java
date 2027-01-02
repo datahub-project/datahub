@@ -21,7 +21,8 @@ public class RetiredReleaseTest {
   public void testAVersionThatNamesNoReleaseCantBeRead() {
     assertTrue(RetiredRelease.ofVersion(null).isEmpty());
     assertTrue(RetiredRelease.ofVersion("").isEmpty());
-    assertTrue(RetiredRelease.ofVersion(RetiredRelease.UNKNOWN_VERSION).isEmpty());
+    assertTrue(RetiredRelease.ofVersion("0.0.0").isEmpty());
+    assertTrue(RetiredRelease.ofVersion("0.0.0-dev").isEmpty());
     assertTrue(RetiredRelease.ofVersion("head").isEmpty());
     assertTrue(RetiredRelease.ofVersion("v2").isEmpty());
     assertTrue(RetiredRelease.ofVersion("v2.5x").isEmpty());
@@ -30,7 +31,9 @@ public class RetiredReleaseTest {
   @Test
   public void testParsesOnlyARecordedRelease() {
     assertEquals(RetiredRelease.parse("2.5"), Optional.of(new RetiredRelease(2, 5)));
-    assertEquals(RetiredRelease.parse(new RetiredRelease(10, 0).toString()).get().major(), 10);
+    assertEquals(
+        RetiredRelease.parse(new RetiredRelease(10, 0).toString()),
+        Optional.of(new RetiredRelease(10, 0)));
     assertTrue(RetiredRelease.parse(null).isEmpty());
     assertTrue(RetiredRelease.parse("2.5.3").isEmpty());
     assertTrue(RetiredRelease.parse("garbage").isEmpty());

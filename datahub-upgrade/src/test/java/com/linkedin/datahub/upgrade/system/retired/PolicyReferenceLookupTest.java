@@ -17,6 +17,8 @@ import com.linkedin.policy.PolicyMatchCondition;
 import com.linkedin.policy.PolicyMatchCriterion;
 import com.linkedin.policy.PolicyMatchCriterionArray;
 import com.linkedin.policy.PolicyMatchFilter;
+import com.linkedin.policy.StructuredPropertyCriterionValue;
+import com.linkedin.policy.StructuredPropertyCriterionValueArray;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.ArrayList;
@@ -97,6 +99,18 @@ public class PolicyReferenceLookupTest {
             .setPrivilegeConstraints(
                 filter(criterion("URN", PolicyMatchCondition.EQUALS, "urn:li:oldThing:a"))),
         "resources.privilegeConstraints.criteria[0]: URN EQUALS urn:li:oldThing:a"
+      },
+      {
+        "structured property value",
+        resources().setFilter(filter(propertyCriterion("urn:li:dataset:x", "urn:li:oldThing:a"))),
+        "resources.filter.criteria[0]: STRUCTURED_PROPERTY EQUALS urn:li:oldThing:a"
+      },
+      {
+        "structured property value with the urn nested in another urn's key",
+        resources()
+            .setFilter(filter(propertyCriterion("urn:li:schemaField:(urn:li:oldThing:a,col)"))),
+        "resources.filter.criteria[0]: STRUCTURED_PROPERTY EQUALS"
+            + " urn:li:schemaField:(urn:li:oldThing:a,col)"
       },
       {"legacy resources.type", resources().setType("oldThing"), "resources.type: oldThing"},
       {
@@ -305,5 +319,16 @@ public class PolicyReferenceLookupTest {
         .setField(field)
         .setCondition(condition)
         .setValues(new StringArray(List.of(values)));
+  }
+
+  /** A structured property criterion: no plain values, the property's values to match. */
+  private static PolicyMatchCriterion propertyCriterion(String... propertyValues) {
+    return criterion("STRUCTURED_PROPERTY", PolicyMatchCondition.EQUALS)
+        .setStructuredPropertyValues(
+            new StructuredPropertyCriterionValueArray(
+                List.of(
+                    new StructuredPropertyCriterionValue()
+                        .setPropertyUrn(UrnUtils.getUrn("urn:li:structuredProperty:io.acryl.owner"))
+                        .setValues(new StringArray(List.of(propertyValues))))));
   }
 }

@@ -9,7 +9,9 @@ import javax.annotation.Nonnull;
  * again. A handler that must not go on in this run throws {@link RetiredTombstoneSkippedException},
  * which records the tombstone as skipped instead of failed. In report-only mode a handler records
  * what it would do and changes nothing. A handler that can run longer than the lock TTL calls
- * {@link RetiredTombstoneRun#renewLock()} between batches.
+ * {@link RetiredTombstoneRun#renewLock()} between batches. Losing the lock is not a tombstone
+ * failure: {@link RetiredEntitiesLockLostException} stops the whole run, and the tombstone's record
+ * is not saved.
  */
 public interface RetiredTombstoneHandler {
 

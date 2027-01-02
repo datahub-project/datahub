@@ -13,32 +13,30 @@ import javax.annotation.Nullable;
  */
 public record RetiredRelease(int major, int minor) implements Comparable<RetiredRelease> {
 
-  /**
-   * The version the build reports when {@code git describe} gave no version tag. It names no
-   * release, so a build that reports it never counts.
-   */
-  static final String UNKNOWN_VERSION = "0.0.0-dev";
-
   private static final Pattern VERSION = Pattern.compile("v?(\\d{1,9})\\.(\\d{1,9})(?:[.\\-].*)?");
 
   private static final Comparator<RetiredRelease> ORDER =
       Comparator.comparingInt(RetiredRelease::major).thenComparingInt(RetiredRelease::minor);
 
   /**
-   * The release of {@code version}, or empty when it can't be read: null, blank, the unknown
-   * version, or anything that doesn't start with major.minor.
+   * The release of {@code version}, or empty when it can't be read: null, blank, anything that
+   * doesn't start with major.minor, or release 0.0, which a build without a version tag reports
+   * (such as {@code 0.0.0-dev}) and which names no release.
    */
   @Nonnull
   public static Optional<RetiredRelease> ofVersion(@Nullable final String version) {
-    if (version == null || UNKNOWN_VERSION.equals(version.trim())) {
+    if (version == null) {
       return Optional.empty();
     }
     final Matcher matcher = VERSION.matcher(version.trim());
     if (!matcher.matches()) {
       return Optional.empty();
     }
-    return Optional.of(
-        new RetiredRelease(Integer.parseInt(matcher.group(1)), Integer.parseInt(matcher.group(2))));
+    final int major = Integer.parseInt(matcher.group(1));
+    final int minor = Integer.parseInt(matcher.group(2));
+    return major == 0 && minor == 0
+        ? Optional.empty()
+        : Optional.of(new RetiredRelease(major, minor));
   }
 
   /** The release a recorded {@link #toString()} names, or empty for null or anything else. */

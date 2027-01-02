@@ -58,7 +58,6 @@ the one you are on and the one you are moving to, not just the target.
 - **Schema catalog fields that no other lookup reads are checked too:** a field with a Stop rule skips the tombstone, with the page where an admin deletes the record, and the type's urns are removed from the other fields as each field's rule says.
 - **A retired aspect's data is deleted:** every version of its rows in primary storage on urns of its entity type; its search fields from the type's Search V2, semantic and Search V3 documents, reindex and rollback copies included, by update-by-query; the graph edges its relationships made with the Elasticsearch/OpenSearch graph; its system metadata; and its timeseries index. A search field or relationship name another aspect of the same type still declares is kept (`searchFields.sharedKept`, `graphEdges.sharedKept`). Before that, a stored search filter on one of the aspect's own search fields skips the tombstone: saved views, form assignment filters and home page module filters are read.
 - Record deletes and reference writes run on several writers at once, a page at a time, and every record is deleted before the first reference is removed. After the last batch, primary storage is counted again, and `count.rows.failed` holds the rows still there for the next run.
-- `SYSTEM_UPDATE_DELETE_RETIRED_IN_COMBINED_JOB` is renamed `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_IN_COMBINED_JOB`, like the other settings of the step.
 
 New settings (system-update):
 
@@ -66,7 +65,6 @@ New settings (system-update):
 
 **What to do:**
 
-- If you set `SYSTEM_UPDATE_DELETE_RETIRED_IN_COMBINED_JOB`, set `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_IN_COMBINED_JOB` instead.
 - Before turning deletes on, run a report-only upgrade and read each tombstone's record: references the step would remove are listed under `wouldRemove`, `wouldDeleteAspect` and `wouldDeleteEntity`, and references an admin has to fix under the `STOP` stores.
 
 ### System update: a step that deletes the data of retired entity types, off by default
