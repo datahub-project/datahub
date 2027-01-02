@@ -12,10 +12,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
 import org.testng.annotations.BeforeMethod;
@@ -163,6 +165,47 @@ public class RetiredWriterPoolTest {
   }
 
   @Test
+  public void testAWriterThatPausedDoesntWriteOnceAnotherStoppedThePass() throws Exception {
+    AtomicReference<RetiredWriterPool.Pass> pass = new AtomicReference<>();
+    CountDownLatch secondStarted = new CountDownLatch(1);
+    CountDownLatch paused = new CountDownLatch(1);
+    // The writer that wrote item 1 pauses before item 3, and waits there until the pass stops.
+    RetiredWriterPool pool =
+        new RetiredWriterPool(
+            2,
+            millis -> {
+              paused.countDown();
+              awaitStopped(pass.get());
+            },
+            now::get);
+    Set<Integer> written = ConcurrentHashMap.newKeySet();
+
+    try (RetiredWriterPool.Pass writes = pool.open(run(() -> true), 50)) {
+      pass.set(writes);
+      expectThrows(
+          IllegalStateException.class,
+          () ->
+              writes.writeAll(
+                  List.of(1, 2, 3),
+                  item -> {
+                    if (item == 1) {
+                      // Item 2 goes to the other writer.
+                      await(secondStarted);
+                    } else if (item == 2) {
+                      secondStarted.countDown();
+                      await(paused);
+                      throw new IllegalStateException("GMS is down");
+                    }
+                    written.add(item);
+                    return item;
+                  },
+                  (item, result) -> {}));
+    }
+
+    assertEquals(written, Set.of(1));
+  }
+
+  @Test
   public void testEachWriterPausesBetweenItsOwnWritesOnly() {
     RetiredWriterPool pool = pool(1);
 
@@ -183,6 +226,29 @@ public class RetiredWriterPoolTest {
     first.record(9, "nine");
 
     assertEquals(first.message(), "two");
+  }
+
+  private static void await(CountDownLatch latch) {
+    try {
+      assertTrue(latch.await(10, TimeUnit.SECONDS), "timed out");
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /** A stopped pass throws from its next batch before writing, even an empty one. */
+  private static void awaitStopped(RetiredWriterPool.Pass pass) throws InterruptedException {
+    final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (System.nanoTime() < deadline) {
+      try {
+        pass.writeAll(List.of(), item -> item, (item, result) -> {});
+      } catch (RuntimeException stopped) {
+        return;
+      }
+      Thread.sleep(5);
+    }
+    throw new AssertionError("the pass didn't stop");
   }
 
   private RetiredWriterPool pool(int writers) {

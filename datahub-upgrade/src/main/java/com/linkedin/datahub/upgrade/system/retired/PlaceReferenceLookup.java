@@ -12,8 +12,8 @@ import javax.annotation.Nonnull;
  * count is what the handler removes. Its id is the place's.
  *
  * <p>Counts each referrer once, the ones the last run that deleted couldn't remove first, and keeps
- * the ones the place leaves, such as one whose aspect can't be read, which stop the tombstone (see
- * {@link PlaceReferrers}).
+ * the ones the place leaves, such as one whose aspect can't be read, which are reported as Support
+ * references and don't stop the tombstone (see {@link PlaceReferrers}).
  */
 public class PlaceReferenceLookup implements RetiredReferenceLookup {
 

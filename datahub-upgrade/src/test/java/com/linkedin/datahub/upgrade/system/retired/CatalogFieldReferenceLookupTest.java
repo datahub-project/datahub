@@ -6,8 +6,6 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.models.registry.RegistryKnowledge;
@@ -121,22 +119,6 @@ public class CatalogFieldReferenceLookupTest {
   private static CatalogFieldReferenceLookup lookup(
       StoredRows stored, List<RetiredReferenceLookup> others) {
     return new CatalogFieldReferenceLookup(CATALOG, stored.aspectDao, () -> others);
-  }
-
-  /**
-   * JSON that holds {@code value} at a catalog path of names and {@code *}, arrays for {@code *}.
-   */
-  private static String jsonAt(String path, String value) {
-    Object node = value;
-    String[] segments = path.substring(1).split("/");
-    for (int i = segments.length - 1; i >= 0; i--) {
-      node = segments[i].equals("*") ? List.of(node) : Map.of(segments[i], node);
-    }
-    try {
-      return new ObjectMapper().writeValueAsString(node);
-    } catch (JsonProcessingException e) {
-      throw new IllegalStateException(e);
-    }
   }
 
   /** A view created by an admin on behalf of {@code impersonator}. */

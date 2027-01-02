@@ -103,40 +103,37 @@ public class UsageTopUserReferenceLookup implements RetiredReferenceLookup {
       }
       first = false;
       final long count;
-      final List<GenericTimeseriesDocument> documents;
       try {
         count =
             timeseriesAspectService.countByFilter(
                 opContext, usage.entityName(), usage.aspectName(), filter);
-        documents =
-            count == 0 || samples.size() >= RetiredRecordKeys.MAX_SAMPLES
-                ? List.of()
-                : timeseriesAspectService
-                    .scrollAspects(
-                        opContext,
-                        usage.entityName(),
-                        usage.aspectName(),
-                        filter,
-                        List.of(
-                            new SortCriterion()
-                                .setField(TIMESTAMP_FIELD)
-                                .setOrder(SortOrder.DESCENDING)),
-                        null,
-                        RetiredRecordKeys.MAX_SAMPLES,
-                        null,
-                        null)
-                    .getDocuments();
       } catch (RuntimeException e) {
-        log.warn(
-            "Couldn't count the top users of {} in {} {}",
-            run.getTombstone().key(),
-            usage.entityName(),
-            usage.aspectName(),
-            e);
-        run.report(
-            RetiredRecordKeys.detail(ID, usage.aspectName() + "." + RetiredRecordKeys.ERROR),
-            RetiredRecordKeys.cut(DeleteRetiredEntitiesStep.describe(e)));
+        reportError(run, usage, e);
         continue;
+      }
+      List<GenericTimeseriesDocument> documents = List.of();
+      if (count > 0 && samples.size() < RetiredRecordKeys.MAX_SAMPLES) {
+        // The count stands without its samples.
+        try {
+          documents =
+              timeseriesAspectService
+                  .scrollAspects(
+                      opContext,
+                      usage.entityName(),
+                      usage.aspectName(),
+                      filter,
+                      List.of(
+                          new SortCriterion()
+                              .setField(TIMESTAMP_FIELD)
+                              .setOrder(SortOrder.DESCENDING)),
+                      null,
+                      RetiredRecordKeys.MAX_SAMPLES,
+                      null,
+                      null)
+                  .getDocuments();
+        } catch (RuntimeException e) {
+          reportError(run, usage, e);
+        }
       }
       byAspect.merge(usage.aspectName(), count, Long::sum);
       total += count;
@@ -185,5 +182,20 @@ public class UsageTopUserReferenceLookup implements RetiredReferenceLookup {
   @Override
   public List<CoveredField> coveredFields() {
     return List.of();
+  }
+
+  private static void reportError(
+      @Nonnull final RetiredTombstoneRun run,
+      @Nonnull final UsageAspect usage,
+      @Nonnull final RuntimeException e) {
+    log.warn(
+        "Couldn't read the top users of {} in {} {}",
+        run.getTombstone().key(),
+        usage.entityName(),
+        usage.aspectName(),
+        e);
+    run.report(
+        RetiredRecordKeys.detail(ID, usage.aspectName() + "." + RetiredRecordKeys.ERROR),
+        RetiredRecordKeys.cut(DeleteRetiredEntitiesStep.describe(e)));
   }
 }

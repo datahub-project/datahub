@@ -365,11 +365,14 @@ public class RemoveRetiredReferencesHandler implements RetiredReferenceRemovingH
                     EntityService.DELETE_CONDITION_MAX_VERSION,
                     String.valueOf(Objects.requireNonNull(referrer.version()))),
                 true)
+            // A new value is an older version the delete made the latest: the aspect is stored.
+            .filter(result -> result.getNewValue() == null)
             .isPresent()) {
           counts.deletedAspects.increment();
         } else if (isStored(aspect)) {
-          // Written since the place read it, so the bounded delete matched nothing. As when every
-          // attempt of the writer meets a concurrent write, the next run reads it again.
+          // Written since the place read it, so the bounded delete matched nothing, or an older
+          // version is now the latest. As when every attempt of the writer meets a concurrent
+          // write, the next run reads it again.
           counts.conflicts.increment();
           failed(place, removing, RetiredReferenceRemover.Outcome.GAVE_UP.name(), counts, null);
           return false;

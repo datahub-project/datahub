@@ -117,18 +117,34 @@ public class OwnerTypesPlaceTest {
     assertEquals(findings.found(), 1);
     assertEquals(findings.samples(), List.of(new Sample(DATASET, "ownership.ownerTypes")));
     ArgumentCaptor<List<String>> entities = ArgumentCaptor.forClass(List.class);
+    ArgumentCaptor<Filter> filters = ArgumentCaptor.forClass(Filter.class);
     verify(searchService, times(2))
         .scrollAcrossEntities(
             any(),
             entities.capture(),
             eq("*"),
-            any(Filter.class),
+            filters.capture(),
             isNull(),
             isNull(),
             isNull(),
             anyInt());
     assertTrue(entities.getAllValues().get(0).containsAll(List.of("chart", "dataset")));
     assertEquals(entities.getAllValues().get(1), List.of(Constants.INGESTION_SOURCE_ENTITY_NAME));
+    // The search looks up the stored custom type's field too, for the type's urns.
+    List<Criterion> criteria =
+        filters.getAllValues().get(0).getOr().stream()
+            .map(ConjunctiveCriterion::getAnd)
+            .map(and -> and.get(0))
+            .toList();
+    assertTrue(
+        criteria.stream()
+            .map(Criterion::getField)
+            .toList()
+            .containsAll(
+                List.of(
+                    "ownerTypes." + TECHNICAL,
+                    "ownerTypes.urn:li:ownershipType:data%2Ecustodian")));
+    criteria.forEach(criterion -> assertEquals(criterion.getValues(), List.of("urn:li:oldThing:")));
   }
 
   @Test

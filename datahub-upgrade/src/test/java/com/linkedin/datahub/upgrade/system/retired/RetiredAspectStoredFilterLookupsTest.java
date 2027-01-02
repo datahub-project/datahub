@@ -132,33 +132,15 @@ public class RetiredAspectStoredFilterLookupsTest {
   /** A home page module's stored asset filter is a search filter too. */
   @Test
   public void testAPageModuleFilterOnTheRetiredAspectsFieldStopsTheTombstone() {
-    AuditStamp stamp = new AuditStamp().setTime(0L).setActor(UrnUtils.getUrn("urn:li:corpuser:a"));
-    DataHubPageModuleProperties module =
-        new DataHubPageModuleProperties()
-            .setName("module")
-            .setType(DataHubPageModuleType.ASSET_COLLECTION)
-            .setVisibility(new DataHubPageModuleVisibility().setScope(PageModuleScope.GLOBAL))
-            .setParams(
-                new DataHubPageModuleParams()
-                    .setAssetCollectionParams(
-                        new AssetCollectionModuleParams()
-                            .setAssetUrns(new UrnArray())
-                            .setDynamicFilterJson(
-                                """
-                                {"type":"logical","operator":"and","operands":[
-                                  {"type":"property","property":"platform","operator":"equals",
-                                   "values":["urn:li:dataPlatform:hive"]},
-                                  {"type":"logical","operator":"not","operands":[
-                                    {"type":"property","property":"oldField",
-                                     "operator":"exists"}]}]}
-                                """)))
-            .setCreated(stamp)
-            .setLastModified(stamp);
-    stored(
-        aspectDao,
-        "dataHubPageModule",
-        "dataHubPageModuleProperties",
-        row("urn:li:dataHubPageModule:m", "dataHubPageModuleProperties", module));
+    storedPageModule(
+        """
+        {"type":"logical","operator":"and","operands":[
+          {"type":"property","property":"platform","operator":"equals",
+           "values":["urn:li:dataPlatform:hive"]},
+          {"type":"logical","operator":"not","operands":[
+            {"type":"property","property":"oldField",
+             "operator":"exists"}]}]}
+        """);
     RetiredTombstoneRun run = run(OLD_ASPECT);
 
     Optional<String> reason =
@@ -174,6 +156,39 @@ public class RetiredAspectStoredFilterLookupsTest {
         PageModuleFilterReferenceLookup.ASSET_COLLECTION_FILTER
             + ".criteria[1]: oldField NOT EXISTS");
     assertFollowsTheConvention(run.getReport());
+  }
+
+  @Test
+  public void testAPageModuleFilterThatIsntJsonCountsAsFailed() {
+    storedPageModule("{not json");
+
+    RetiredReferenceFindings findings =
+        new PageModuleFilterReferenceLookup(aspectDao).find(run(OLD_ASPECT));
+
+    assertEquals(findings.failed(), 1);
+    assertEquals(findings.found(), 0);
+  }
+
+  private void storedPageModule(String dynamicFilterJson) {
+    AuditStamp stamp = new AuditStamp().setTime(0L).setActor(UrnUtils.getUrn("urn:li:corpuser:a"));
+    DataHubPageModuleProperties module =
+        new DataHubPageModuleProperties()
+            .setName("module")
+            .setType(DataHubPageModuleType.ASSET_COLLECTION)
+            .setVisibility(new DataHubPageModuleVisibility().setScope(PageModuleScope.GLOBAL))
+            .setParams(
+                new DataHubPageModuleParams()
+                    .setAssetCollectionParams(
+                        new AssetCollectionModuleParams()
+                            .setAssetUrns(new UrnArray())
+                            .setDynamicFilterJson(dynamicFilterJson)))
+            .setCreated(stamp)
+            .setLastModified(stamp);
+    stored(
+        aspectDao,
+        "dataHubPageModule",
+        "dataHubPageModuleProperties",
+        row("urn:li:dataHubPageModule:m", "dataHubPageModuleProperties", module));
   }
 
   /** An entity type tombstone: a module filter on the type or a urn of it stops it. */

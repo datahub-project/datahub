@@ -52,8 +52,8 @@ import lombok.extern.slf4j.Slf4j;
  * documents of the entity types it applies to, read from the stored definitions. Each candidate's
  * stored {@code structuredProperties} then decides, with the stored definitions of its properties
  * whose values hold the type. A candidate with a value that nests a urn of the type, such as a
- * schema field of it, is left, with the reason; the search looks for the type's urns only, so it
- * finds such a value only next to one of the type.
+ * schema field of it, is left, with the reason. The search looks for the type's urns and for schema
+ * field urns of it.
  */
 @Slf4j
 public class StructuredPropertyValuePlace extends StoredAspectPlace {
@@ -125,7 +125,10 @@ public class StructuredPropertyValuePlace extends StoredAspectPlace {
           entityNames,
           newFilter(
               buildCriterion(
-                  field, Condition.START_WITH, RetiredRecordLookup.urnPrefix(entityType))),
+                  field,
+                  Condition.START_WITH,
+                  RetiredRecordLookup.urnPrefix(entityType),
+                  RetiredRecordLookup.schemaFieldUrnPrefix(entityType))),
           urns -> consumer.accept(candidates(urns, STRUCTURED_PROPERTIES_ASPECT_NAME)));
     }
   }

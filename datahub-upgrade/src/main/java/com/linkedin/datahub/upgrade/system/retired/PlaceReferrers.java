@@ -16,9 +16,10 @@ import javax.annotation.Nonnull;
  *
  * <ul>
  *   <li>one the cleanup removes is found, as a Warn reference;
- *   <li>one the place leaves, and a pending entry that isn't {@code <urn> <aspect>}, is kept: it
- *       stops the tombstone, as a Stop reference does. Up to {@value RetiredRecordKeys#MAX_SAMPLES}
- *       reasons go into the record under {@code <id>Kept.reason.<i>};
+ *   <li>one the place leaves, and a pending entry that isn't {@code <urn> <aspect>}, is kept: it is
+ *       reported as a Support reference and doesn't stop the tombstone. Up to {@value
+ *       RetiredRecordKeys#MAX_SAMPLES} reasons go into the record under {@code
+ *       <id>Kept.reason.<i>};
  *   <li>one that no longer holds the type's urns, or isn't stored, is neither.
  * </ul>
  *

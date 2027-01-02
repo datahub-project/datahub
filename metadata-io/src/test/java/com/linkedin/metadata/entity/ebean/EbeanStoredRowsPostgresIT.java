@@ -19,6 +19,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.OptionalLong;
 import java.util.function.BiFunction;
+import javax.annotation.Nullable;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeClass;
@@ -115,14 +116,7 @@ public class EbeanStoredRowsPostgresIT {
 
   @Test(dataProvider = "collations")
   public void testDeletesTheTypeAndASecondRunFindsNothing(Store store, boolean codePoint) {
-    int deleted = 0;
-    for (List<String> page = store.dao().listStoredUrns(opContext, "foo", null, null, 3);
-        !page.isEmpty();
-        page = store.dao().listStoredUrns(opContext, "foo", null, page.get(page.size() - 1), 3)) {
-      deleted += store.dao().deleteStoredRows(opContext, page, null);
-    }
-
-    assertEquals(deleted, 12, store.name());
+    assertEquals(deleteThrough(store, null), 12, store.name());
     assertTrue(store.dao().listStoredUrns(opContext, "foo", null, null, 10).isEmpty());
     assertEquals(
         store.server().find(EbeanAspectV2.class).findCount(), OTHER_URNS.size(), store.name());
@@ -140,15 +134,7 @@ public class EbeanStoredRowsPostgresIT {
         codePoint ? OptionalLong.of(8) : OptionalLong.empty(),
         store.name());
 
-    int deleted = 0;
-    for (List<String> page = store.dao().listStoredUrns(opContext, "foo", "status", null, 3);
-        !page.isEmpty();
-        page =
-            store.dao().listStoredUrns(opContext, "foo", "status", page.get(page.size() - 1), 3)) {
-      deleted += store.dao().deleteStoredRows(opContext, page, "status");
-    }
-
-    assertEquals(deleted, 8, store.name());
+    assertEquals(deleteThrough(store, "status"), 8, store.name());
     assertTrue(store.dao().listStoredUrns(opContext, "foo", "status", null, 10).isEmpty());
     assertEquals(store.dao().listStoredUrns(opContext, "foo", null, null, 10).size(), 4);
     assertEquals(
@@ -160,6 +146,20 @@ public class EbeanStoredRowsPostgresIT {
             .findCount(),
         OTHER_URNS.size() + 1,
         store.name());
+  }
+
+  /**
+   * Deletes the type's rows a page of urns at a time, only {@code aspect}'s when it isn't null, and
+   * returns how many rows went.
+   */
+  private int deleteThrough(final Store store, @Nullable final String aspect) {
+    int deleted = 0;
+    for (List<String> page = store.dao().listStoredUrns(opContext, "foo", aspect, null, 3);
+        !page.isEmpty();
+        page = store.dao().listStoredUrns(opContext, "foo", aspect, page.get(page.size() - 1), 3)) {
+      deleted += store.dao().deleteStoredRows(opContext, page, aspect);
+    }
+    return deleted;
   }
 
   /** Lists every page, checking no urn comes twice, and returns how many urns there were. */

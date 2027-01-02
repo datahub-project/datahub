@@ -375,6 +375,28 @@ public class RemoveRetiredReferencesHandlerTest {
   }
 
   @Test
+  public void testAnAspectWhoseOlderVersionIsNowTheLatestIsLeftPending() {
+    RollbackResult restored = mock(RollbackResult.class);
+    when(restored.getNewValue()).thenReturn(new Status());
+    when(entityService.deleteAspect(any(), eq("urn:li:dataset:older"), any(), any(), eq(true)))
+        .thenReturn(Optional.of(restored));
+    when(entityService.getLatestSystemAspect(
+            any(), eq(UrnUtils.getUrn("urn:li:dataset:older")), eq("container")))
+        .thenReturn(Optional.of(mock(SystemAspect.class)));
+    FakePlace place =
+        new FakePlace("relationships")
+            .page(referrer("urn:li:dataset:older", "container", Removal.DELETE_ASPECT));
+    RetiredTombstoneRun run = run(false);
+
+    handler(List.of(place), writer()).handle(run);
+
+    Map<String, String> report = run.getReport();
+    assertEquals(report.get("relationships.deletedAspects"), "0");
+    assertEquals(report.get("relationships.conflicts"), "1");
+    assertEquals(pending(report), List.of("urn:li:dataset:older container"));
+  }
+
+  @Test
   public void testAPlaceThatCannotBeReadFailsTheTombstoneButKeepsItsCounts() {
     FakePlace place = new FakePlace("relationships").page(edit("urn:li:dataset:a", "ownership"));
     place.failAfterPages = 1;

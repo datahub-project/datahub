@@ -247,7 +247,9 @@ final class RetiredRunTelemetry {
     if (origins != null) {
       payload.put(
           DeleteRetiredEntitiesStep.ORIGINS_KEY,
-          List.of(origins.split(DeleteRetiredEntitiesStep.ORIGINS_SEPARATOR)));
+          List.of(
+              (full ? origins : RetiredRecordKeys.cut(origins))
+                  .split(DeleteRetiredEntitiesStep.ORIGINS_SEPARATOR)));
     }
     for (String key :
         List.of(
