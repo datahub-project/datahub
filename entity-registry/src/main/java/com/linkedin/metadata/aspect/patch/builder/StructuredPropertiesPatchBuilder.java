@@ -31,6 +31,7 @@ public class StructuredPropertiesPatchBuilder
   private static final String BASE_PATH = "/properties";
   private static final String URN_KEY = "propertyUrn";
   private static final String VALUES_KEY = "values";
+  private static final String CREATED_KEY = "created";
   private static final String LAST_MODIFIED_KEY = "lastModified";
   private static final String TIME_KEY = "time";
   private static final String ACTOR_KEY = "actor";
@@ -200,6 +201,14 @@ public class StructuredPropertiesPatchBuilder
       @Nonnull Urn propertyUrn,
       @Nonnull PrimitivePropertyValueArray propertyValues,
       @Nonnull AuditStamp lastModified) {
+    return setProperty(propertyUrn, propertyValues, null, lastModified);
+  }
+
+  public StructuredPropertiesPatchBuilder setProperty(
+      @Nonnull Urn propertyUrn,
+      @Nonnull PrimitivePropertyValueArray propertyValues,
+      @Nullable AuditStamp created,
+      @Nonnull AuditStamp lastModified) {
     ObjectNode newProperty = instance.objectNode();
     newProperty.put(URN_KEY, propertyUrn.toString());
 
@@ -216,10 +225,10 @@ public class StructuredPropertiesPatchBuilder
         });
     newProperty.set(VALUES_KEY, valuesNode);
 
-    ObjectNode lastModifiedValue = instance.objectNode();
-    lastModifiedValue.put(TIME_KEY, lastModified.getTime());
-    lastModifiedValue.put(ACTOR_KEY, lastModified.getActor().toString());
-    newProperty.set(LAST_MODIFIED_KEY, lastModifiedValue);
+    if (created != null) {
+      newProperty.set(CREATED_KEY, toNode(created));
+    }
+    newProperty.set(LAST_MODIFIED_KEY, toNode(lastModified));
 
     pathValues.add(
         ImmutableTriple.of(
@@ -227,6 +236,13 @@ public class StructuredPropertiesPatchBuilder
             BASE_PATH + "/" + encodeValueUrn(propertyUrn),
             newProperty));
     return this;
+  }
+
+  private static ObjectNode toNode(AuditStamp stamp) {
+    return instance
+        .objectNode()
+        .put(TIME_KEY, stamp.getTime())
+        .put(ACTOR_KEY, stamp.getActor().toString());
   }
 
   /**
