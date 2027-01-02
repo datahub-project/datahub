@@ -584,6 +584,17 @@ public class StructuredPropertyUtils {
       @Nonnull OperationFingerprint opContext,
       @Nonnull StructuredProperties structuredProperties,
       @Nonnull AspectRetriever aspectRetriever) {
+    return filterMissingPropertyDefinitions(
+        opContext, structuredProperties, aspectRetriever, Collections.emptySet());
+  }
+
+  /** Keep assignments whose definitions are being written in this same batch. */
+  @Nonnull
+  public static Pair<StructuredProperties, Set<Urn>> filterMissingPropertyDefinitions(
+      @Nonnull OperationFingerprint opContext,
+      @Nonnull StructuredProperties structuredProperties,
+      @Nonnull AspectRetriever aspectRetriever,
+      @Nonnull Set<Urn> batchDefinitions) {
     if (!structuredProperties.hasProperties() || structuredProperties.getProperties().isEmpty()) {
       return Pair.of(structuredProperties, Collections.emptySet());
     }
@@ -593,6 +604,7 @@ public class StructuredPropertyUtils {
             opContext,
             structuredProperties.getProperties().stream()
                 .map(StructuredPropertyValueAssignment::getPropertyUrn)
+                .filter(urn -> !batchDefinitions.contains(urn))
                 .collect(Collectors.toSet()),
             aspectRetriever);
 

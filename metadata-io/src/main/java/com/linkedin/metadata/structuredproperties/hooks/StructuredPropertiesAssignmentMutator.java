@@ -1,6 +1,7 @@
 package com.linkedin.metadata.structuredproperties.hooks;
 
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
 
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.urn.Urn;
@@ -11,6 +12,7 @@ import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MutationHook;
 import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.structured.StructuredProperties;
+import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import com.linkedin.util.Pair;
 import java.util.Collection;
@@ -43,6 +45,7 @@ public class StructuredPropertiesAssignmentMutator extends MutationHook {
       @Nonnull RetrieverContext retrieverContext) {
     Map<Urn, StructuredProperties> entityStructuredPropertiesMap =
         items.stream()
+            .filter(i -> STRUCTURED_PROPERTIES_ASPECT_NAME.equals(i.getAspectName()))
             .filter(i -> i.getRecordTemplate() != null)
             .map(i -> Pair.of(i.getUrn(), i.getAspect(StructuredProperties.class)))
             .collect(Collectors.toMap(Pair::getKey, Pair::getValue));
@@ -52,7 +55,12 @@ public class StructuredPropertiesAssignmentMutator extends MutationHook {
             operationContext, entityStructuredPropertiesMap, retrieverContext.getAspectRetriever());
 
     return items.stream()
-        .map(i -> Pair.of(i, mutatedEntityStructuredPropertiesMap.getOrDefault(i.getUrn(), false)));
+        .map(
+            i ->
+                Pair.of(
+                    i,
+                    STRUCTURED_PROPERTIES_ASPECT_NAME.equals(i.getAspectName())
+                        && mutatedEntityStructuredPropertiesMap.getOrDefault(i.getUrn(), false)));
   }
 
   @Override
@@ -64,18 +72,26 @@ public class StructuredPropertiesAssignmentMutator extends MutationHook {
       return changeMCPS.stream().map(i -> Pair.of(i, false));
     }
 
+    Set<Urn> batchDefinitions =
+        changeMCPS.stream()
+            .filter(i -> STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME.equals(i.getAspectName()))
+            .filter(i -> i.getRecordTemplate() instanceof StructuredPropertyDefinition)
+            .map(ChangeMCP::getUrn)
+            .collect(Collectors.toSet());
     return changeMCPS.stream()
         .map(
             item ->
                 Pair.of(
                     item,
-                    dropMissingPropertyAssignments(operationContext, item, retrieverContext)));
+                    dropMissingPropertyAssignments(
+                        operationContext, item, retrieverContext, batchDefinitions)));
   }
 
   private boolean dropMissingPropertyAssignments(
       @Nonnull OperationFingerprint operationContext,
       @Nonnull ChangeMCP item,
-      @Nonnull RetrieverContext retrieverContext) {
+      @Nonnull RetrieverContext retrieverContext,
+      @Nonnull Set<Urn> batchDefinitions) {
     if (!STRUCTURED_PROPERTIES_ASPECT_NAME.equals(item.getAspectName())
         || item.getRecordTemplate() == null) {
       return false;
@@ -90,7 +106,7 @@ public class StructuredPropertiesAssignmentMutator extends MutationHook {
 
     final Pair<StructuredProperties, Set<Urn>> filtered =
         StructuredPropertyUtils.filterMissingPropertyDefinitions(
-            operationContext, proposed, retrieverContext.getAspectRetriever());
+            operationContext, proposed, retrieverContext.getAspectRetriever(), batchDefinitions);
 
     if (filtered.getSecond().isEmpty()) {
       return false;
