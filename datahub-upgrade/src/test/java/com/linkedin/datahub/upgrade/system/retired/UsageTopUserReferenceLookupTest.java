@@ -143,10 +143,12 @@ public class UsageTopUserReferenceLookupTest {
         .thenThrow(new IllegalStateException("scroll timed out"));
     RetiredTombstoneRun run = StoredRows.run();
 
-    new RetiredReferenceLookupsCheck(
-            "referenceLookups", List.of(new UsageTopUserReferenceLookup(timeseries)), Set.of())
-        .skipReason(run);
+    Optional<String> skip =
+        new RetiredReferenceLookupsCheck(
+                "referenceLookups", List.of(new UsageTopUserReferenceLookup(timeseries)), Set.of())
+            .skipReason(run);
 
+    assertEquals(skip, Optional.empty());
     Map<String, String> report = run.getReport();
     assertEquals(report.get("count.usageTopUsers.skipped"), "3");
     assertTrue(report.get("usageTopUsers." + USAGE + ".error").contains("scroll timed out"));
