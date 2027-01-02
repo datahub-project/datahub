@@ -5,11 +5,12 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from datahub.executor.context.execution_context import ExecutionContext
+from datahub.executor.context.executor_context import ExecutorContext
 from datahub.executor.execution.default_executor import (
     DefaultExecutor,
     DefaultExecutorConfig,
 )
-from datahub.executor.execution.task import TaskConfig
+from datahub.executor.execution.task import Task, TaskConfig
 from datahub.executor.request.execution_request import ExecutionRequest
 from datahub.executor.result.execution_result import Type
 from datahub.secret.environment_secret_store import EnvironmentSecretStore
@@ -83,9 +84,7 @@ class TestSecretStoreResolution:
 
 
 class TestRunningContexts:
-    def test_a_run_context_is_reachable_by_exec_id_only_while_it_runs(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_run_context_is_reachable_by_exec_id_only_while_it_runs(self) -> None:
         executor = DefaultExecutor(DefaultExecutorConfig(id="test", task_configs=[]))
         found_while_running: List[bool] = []
 
@@ -96,8 +95,7 @@ class TestRunningContexts:
 
         task = Mock()
         task.execute = AsyncMock(side_effect=run)
-        # task_instances is shared by every executor, so put it back afterwards.
-        monkeypatch.setitem(executor.task_instances, "PROBE", task)
+        executor.task_instances["PROBE"] = task
 
         # Run it on its own thread, as the dispatcher does. execute() sets a new
         # event loop on the calling thread and closes it, so on pytest's thread it
@@ -111,3 +109,71 @@ class TestRunningContexts:
         assert result.type == Type.SUCCESS
         assert found_while_running == [True]
         assert "exec-1" not in executor.task_contexts
+
+
+class RecordingTask(Task):
+    """Records the executor it was created for, its runs and whether it was closed."""
+
+    def __init__(self, ctx: ExecutorContext) -> None:
+        self.ctx = ctx
+        self.exec_ids: List[str] = []
+        self.closed = False
+
+    @classmethod
+    def create(cls, config: dict, ctx: ExecutorContext) -> "RecordingTask":
+        return cls(ctx)
+
+    async def execute(self, args: dict, ctx: ExecutionContext) -> None:
+        self.exec_ids.append(ctx.get_execution_id())
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _build_recording_executor(executor_id: str) -> DefaultExecutor:
+    return DefaultExecutor(
+        DefaultExecutorConfig(
+            id=executor_id,
+            task_configs=[
+                TaskConfig(
+                    name="RECORD",
+                    type="tests.unit.executor.test_default_executor.RecordingTask",
+                    configs={},
+                )
+            ],
+            secret_stores=[SecretStoreConfig(type="env", config={})],
+        )
+    )
+
+
+def _recording_task(executor: DefaultExecutor) -> RecordingTask:
+    task = executor.task_instances["RECORD"]
+    assert isinstance(task, RecordingTask)
+    return task
+
+
+class TestTwoExecutorsInOneProcess:
+    def test_each_runs_its_own_task_with_its_own_secret_stores(self) -> None:
+        first = _build_recording_executor("first")
+        second = _build_recording_executor("second")
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(
+                first.execute,
+                ExecutionRequest(exec_id="exec-1", name="RECORD", args={}),
+            ).result()
+
+        assert result.type == Type.SUCCESS
+        assert _recording_task(first).exec_ids == ["exec-1"]
+        assert _recording_task(first).ctx.executor_id == "first"
+        assert _recording_task(first).ctx.get_secret_stores() is first.secret_stores
+        assert _recording_task(second).exec_ids == []
+
+    def test_shutdown_closes_only_its_own_tasks(self) -> None:
+        first = _build_recording_executor("first")
+        second = _build_recording_executor("second")
+
+        second.shutdown()
+
+        assert _recording_task(second).closed
+        assert not _recording_task(first).closed
