@@ -4777,6 +4777,117 @@ def test_pattern_cleanup_usage_statistics_user_3(
     assert output[0].record.aspect.userCounts == expectedUsageStatistics.userCounts
 
 
+@pytest.mark.parametrize(
+    "patterns, user_id, expected_user_id",
+    [
+        (["^IAM:", r"@example\.com$"], "IAM:user1@example.com", "user1"),
+        ([r"@example\.com$", "^IAM:"], "IAM:user1@example.com", "user1"),
+        # The example in docs/transformer/dataset_transformer.md
+        (["ABCDEF", r"(?<=_)(\w+)"], "ABCDEFteam_user1", "team_"),
+    ],
+)
+def test_pattern_cleanup_usage_statistics_user_multiple_patterns(
+    mock_datahub_graph_instance: DataHubGraph,
+    patterns: List[str],
+    user_id: str,
+    expected_user_id: str,
+) -> None:
+    pipeline_context: PipelineContext = PipelineContext(
+        run_id="test_pattern_cleanup_usage_statistics_user"
+    )
+    pipeline_context.graph = mock_datahub_graph_instance
+
+    output = run_dataset_transformer_pipeline(
+        transformer_type=PatternCleanupDatasetUsageUser,
+        aspect=models.DatasetUsageStatisticsClass(
+            timestampMillis=1672531200000,
+            userCounts=[
+                DatasetUserUsageCountsClass(
+                    user=builder.make_user_urn(user_id), count=1
+                ),
+            ],
+        ),
+        config={"pattern_for_cleanup": patterns},
+        pipeline_context=pipeline_context,
+    )
+
+    assert output[0].record.aspect.userCounts == [
+        DatasetUserUsageCountsClass(
+            user=builder.make_user_urn(expected_user_id), count=1
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "patterns, users, expected_users",
+    [
+        pytest.param(
+            ["^IAM:", r"@example\.com$"],
+            [
+                ("IAM:user1", 3, "first@example.com"),
+                ("user2", 1, None),
+                ("user1@example.com", 2, "second@example.com"),
+            ],
+            [("user1", 5, "first@example.com"), ("user2", 1, None)],
+            id="equal_after_two_patterns",
+        ),
+        pytest.param(
+            ["^IAM:"],
+            [("IAM:user1", 3, None), ("user2", 1, None), ("user1", 2, None)],
+            [("user1", 5, None), ("user2", 1, None)],
+            id="equal_after_one_pattern",
+        ),
+        pytest.param(
+            ["^IAM:"],
+            [("IAM:user2", 1, None), ("user1", 2, None), ("IAM:user3", 3, None)],
+            [("user2", 1, None), ("user1", 2, None), ("user3", 3, None)],
+            id="different_users_stay_separate",
+        ),
+        pytest.param(
+            ["^IAM:"],
+            [("IAM:user1", 3, None), ("user1", 2, "user1@example.com")],
+            [("user1", 5, "user1@example.com")],
+            id="email_only_on_second_entry",
+        ),
+    ],
+)
+def test_pattern_cleanup_usage_statistics_user_merges_equal_users(
+    mock_datahub_graph_instance: DataHubGraph,
+    patterns: List[str],
+    users: List[Tuple[str, int, Optional[str]]],
+    expected_users: List[Tuple[str, int, Optional[str]]],
+) -> None:
+    pipeline_context: PipelineContext = PipelineContext(
+        run_id="test_pattern_cleanup_usage_statistics_user"
+    )
+    pipeline_context.graph = mock_datahub_graph_instance
+
+    output = run_dataset_transformer_pipeline(
+        transformer_type=PatternCleanupDatasetUsageUser,
+        aspect=models.DatasetUsageStatisticsClass(
+            timestampMillis=1672531200000,
+            uniqueUserCount=len(users),
+            userCounts=[
+                DatasetUserUsageCountsClass(
+                    user=builder.make_user_urn(user_id), count=count, userEmail=email
+                )
+                for user_id, count, email in users
+            ],
+        ),
+        config={"pattern_for_cleanup": patterns},
+        pipeline_context=pipeline_context,
+    )
+
+    aspect = output[0].record.aspect
+    assert aspect.userCounts == [
+        DatasetUserUsageCountsClass(
+            user=builder.make_user_urn(user_id), count=count, userEmail=email
+        )
+        for user_id, count, email in expected_users
+    ]
+    assert aspect.uniqueUserCount == len(users)
+
+
 def test_domain_mapping_based_on_tags_with_valid_tags(mock_datahub_graph_instance):
     acryl_domain = builder.make_domain_urn("acryl.io")
     server_domain = builder.make_domain_urn("test.io")

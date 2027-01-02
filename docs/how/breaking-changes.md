@@ -242,6 +242,10 @@ and EventBridge Pipes region containers they share, under each container's own p
 `is_primary_source=False` must write their `browsePathsV2` itself, or they move to the "Default"
 folder. The ingestion report counts these entities in `num_fallback_skipped_non_primary`.
 
+### Usage user cleanup transformer applies every pattern and combines equal users ([#22520](https://github.com/datahub-project/datahub/pull/22520))
+
+- **(Ingestion)** `pattern_cleanup_dataset_usage_user` now applies every entry in `pattern_for_cleanup`, in order, instead of only the last one. Users who clean up to the same id, also with a single pattern, are now combined into one entry with their counts added. **Action:** if you use this transformer, check that your patterns give the user ids you want and don't make different people share one id.
+
 ### Invite links now expire ([#22306](https://github.com/datahub-project/datahub/pull/22306))
 
 **Affected:** anyone who shares invite links (Settings > Users & Groups > Invite Users).
