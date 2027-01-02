@@ -1892,19 +1892,7 @@ public class SpringStandardPluginConfiguration {
 
   @Bean
   public AspectPayloadValidator logicalParentFieldPathValidator() {
-    return new LogicalParentFieldPathValidator()
-        .setConfig(
-            AspectPluginConfig.builder()
-                .className(LogicalParentFieldPathValidator.class.getName())
-                .enabled(true)
-                .supportedOperations(List.of(CREATE, CREATE_ENTITY, UPSERT, UPDATE, PATCH))
-                .supportedEntityAspectNames(
-                    List.of(
-                        AspectPluginConfig.EntityAspectName.builder()
-                            .entityName(SCHEMA_FIELD_ENTITY_NAME)
-                            .aspectName(LOGICAL_PARENT_ASPECT_NAME)
-                            .build()))
-                .build());
+    return LogicalParentFieldPathValidator.create();
   }
 
   @Bean
