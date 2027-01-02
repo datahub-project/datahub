@@ -50,6 +50,7 @@ import com.linkedin.test.metadata.aspect.batch.TestMCP;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
@@ -147,7 +148,7 @@ public class RetiredEntityTypeNameValidatorTest {
   @Test
   public void testStoredPolicyNamesKept() {
     DataHubPolicyInfo stored = everyPolicyField(RETIRED_TYPE);
-    DataHubPolicyInfo written = everyPolicyField(RETIRED_TYPE.toUpperCase());
+    DataHubPolicyInfo written = everyPolicyField(RETIRED_TYPE.toUpperCase(Locale.ROOT));
     written.setDescription("updated");
 
     assertEquals(preCommit(stored, written).size(), 0);
@@ -264,7 +265,8 @@ public class RetiredEntityTypeNameValidatorTest {
         preCommitJson(
                 "lifecycleStageTypeInfo",
                 String.format(stage, "\"document\""),
-                String.format(stage, "\"document\",\"" + RETIRED_TYPE.toUpperCase() + "\""))
+                String.format(
+                    stage, "\"document\",\"" + RETIRED_TYPE.toUpperCase(Locale.ROOT) + "\""))
             .size(),
         1);
     assertEquals(

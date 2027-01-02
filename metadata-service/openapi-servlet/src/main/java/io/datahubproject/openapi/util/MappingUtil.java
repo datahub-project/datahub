@@ -485,7 +485,7 @@ public class MappingUtil {
           ValidationApiUtils.findRetired(entityRegistry, proposal);
       if (retired.isPresent()) {
         throw ChangeType.DELETE.equals(proposal.getChangeType())
-            ? new ValidationException(retired.get().getDeleteMessage())
+            ? retired.get().forDelete()
             : retired.get();
       }
     }
@@ -517,7 +517,7 @@ public class MappingUtil {
     final Optional<RetiredNameException> retired =
         ValidationApiUtils.findRetiredForUrn(entityRegistry, urn, aspectName);
     if (retired.isPresent()) {
-      throw new ValidationException(retired.get().getDeleteMessage());
+      throw retired.get().forDelete();
     }
   }
 

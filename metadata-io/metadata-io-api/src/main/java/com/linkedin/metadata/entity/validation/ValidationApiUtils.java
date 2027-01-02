@@ -490,6 +490,9 @@ public class ValidationApiUtils {
     } else {
       entitySpec = validateEntity(entityRegistry, mcp.getEntityType());
       urn = EntityKeyUtils.getUrnFromProposal(mcp, entitySpec.getKeyAspectSpec());
+      // The builders checked the proposal before its urn existed; a key that nests a retired type
+      // is rejected as retired, not as unknown by the checks below.
+      validateNotRetired(entityRegistry, urn, mcp.getAspectName());
       mcp.setEntityUrn(urn);
     }
 

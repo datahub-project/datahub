@@ -129,8 +129,9 @@ public class UrnSearchResultsMapper<T extends RecordTemplate, E extends Entity> 
    * unknown enum values are tolerated, policies with a match condition this version doesn't know
    * are left out too, as listPolicies does (their non-null PolicyMatchCriterion.condition would be
    * unset); that reads the page's policy hits' info once. Totals stay the backend hit count, as
-   * with authorization post-filtering. When unknown data isn't tolerated, only hits GraphQL doesn't
-   * model are left out, without a registry check or a read.
+   * with authorization post-filtering. When unknown data isn't tolerated and the registry retires
+   * no entity type, only hits GraphQL doesn't model are left out, without a registry check or a
+   * read. Hits of a retired entity type, or that nest one in their key, are left out in every mode.
    */
   static List<SearchResult> mapKnownResults(
       @Nullable final QueryContext context, @Nonnull final List<SearchEntity> hits) {

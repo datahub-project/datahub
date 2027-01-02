@@ -91,8 +91,8 @@ import org.testng.annotations.Test;
 
 /**
  * The v2 and v3 entity APIs with a registry that retired an entity type and an aspect: a write of
- * either is rejected with a 400, a read is answered 404 and a delete is a no-op, whatever
- * unknown-data tolerance says.
+ * either is rejected with a 400, a read is answered 404, and a delete is rejected with a 400 that
+ * names the cleanup setting, whatever unknown-data tolerance says.
  */
 @SpringBootTest(classes = {SpringWebConfig.class})
 @Import({
