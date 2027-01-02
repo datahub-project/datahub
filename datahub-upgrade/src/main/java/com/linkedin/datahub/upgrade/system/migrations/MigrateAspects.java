@@ -1,7 +1,5 @@
 package com.linkedin.datahub.upgrade.system.migrations;
 
-import static com.linkedin.metadata.Constants.DEFAULT_SCHEMA_VERSION;
-
 import com.google.common.collect.ImmutableList;
 import com.linkedin.datahub.upgrade.UpgradeStep;
 import com.linkedin.datahub.upgrade.system.NonBlockingSystemUpgrade;
@@ -9,10 +7,11 @@ import com.linkedin.metadata.aspect.hooks.AspectMigrationMutator;
 import com.linkedin.metadata.aspect.hooks.AspectMigrationMutatorChain;
 import com.linkedin.metadata.entity.AspectDao;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.models.AspectSpec;
 import io.datahubproject.metadata.context.OperationContext;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import lombok.extern.slf4j.Slf4j;
 
@@ -56,17 +55,25 @@ public class MigrateAspects implements NonBlockingSystemUpgrade {
       return;
     }
 
-    // Build aspectName → maxTargetVersion from the mutator chain.
-    Map<String, Long> aspectTargetVersions =
-        chainByAspect.entrySet().stream()
-            .collect(
-                Collectors.toMap(
-                    Map.Entry::getKey,
-                    e ->
-                        e.getValue().stream()
-                            .mapToLong(AspectMigrationMutator::getTargetVersion)
-                            .max()
-                            .orElse(DEFAULT_SCHEMA_VERSION)));
+    // The mutators decide which aspects to sweep. The target is the version every write is stamped
+    // with, so that migrated rows are not selected again.
+    final Map<String, AspectSpec> aspectSpecs = opContext.getEntityRegistry().getAspectSpecs();
+    Map<String, Long> aspectTargetVersions = new HashMap<>();
+    for (String aspectName : chainByAspect.keySet()) {
+      final AspectSpec aspectSpec = aspectSpecs.get(aspectName);
+      if (aspectSpec == null) {
+        log.warn(
+            "MigrateAspects: aspect '{}' has a mutator but is not in the entity registry — skipping it.",
+            aspectName);
+        continue;
+      }
+      aspectTargetVersions.put(aspectName, aspectSpec.getSchemaVersion());
+    }
+    if (aspectTargetVersions.isEmpty()) {
+      log.info("MigrateAspects: no registered aspects to migrate.");
+      _steps = ImmutableList.of();
+      return;
+    }
 
     _steps =
         ImmutableList.of(
