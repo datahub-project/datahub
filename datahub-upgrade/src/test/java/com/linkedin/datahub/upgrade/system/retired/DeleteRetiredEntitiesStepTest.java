@@ -503,14 +503,16 @@ public class DeleteRetiredEntitiesStepTest {
           }
         };
 
-    step(
-            opContext -> List.of(CONSTRAINT, OLD_ASPECT),
-            List.of(longLookup),
-            List.of(recordingHandler("delete")),
-            false)
-        .executable()
-        .apply(context);
+    UpgradeStepResult result =
+        step(
+                opContext -> List.of(CONSTRAINT, OLD_ASPECT),
+                List.of(longLookup),
+                List.of(recordingHandler("delete")),
+                false)
+            .executable()
+            .apply(context);
 
+    assertEquals(result.result(), DataHubUpgradeState.FAILED);
     assertTrue(calls.isEmpty());
     assertTrue(records.isEmpty());
     verify(lock).release(OP_CONTEXT, RUN_ID);

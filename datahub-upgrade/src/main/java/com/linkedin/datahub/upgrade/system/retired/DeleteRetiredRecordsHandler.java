@@ -120,6 +120,7 @@ public class DeleteRetiredRecordsHandler implements RetiredTombstoneHandler {
             for (Candidate candidate : page) {
               if (candidate.decision() == Decision.UNREADABLE) {
                 failed.increment();
+                firstError.record(nextOrder.getAndIncrement(), candidate.urn() + ": unreadable");
               } else if (candidate.decision() == Decision.DELETE) {
                 deletes.add(new Deleting(candidate.urn(), nextOrder.getAndIncrement()));
               }

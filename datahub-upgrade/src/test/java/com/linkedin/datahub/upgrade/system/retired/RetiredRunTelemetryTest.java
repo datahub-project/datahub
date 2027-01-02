@@ -84,6 +84,30 @@ public class RetiredRunTelemetryTest {
   }
 
   @Test
+  public void testAFullTableScanIsCountedForAStoreWithNoCount() {
+    // A report-only run that can't count the rows writes only why, and no count.
+    RetiredRunTelemetry telemetry = telemetry(false);
+
+    telemetry.tombstoneFinished(
+        finished(
+            CONSTRAINT,
+            "REPORTED",
+            Map.of(
+                "rows.notCountedReason",
+                "the urn column's collation",
+                "rows.urnScan",
+                DeleteRetiredRowsHandler.FULL_TABLE_URN_SCAN)));
+
+    assertEquals(
+        registry
+            .get(RetiredRunTelemetry.FULL_TABLE_SCANS_METRIC)
+            .tags("tombstone", "constraint", "store", "rows", "mode", "delete")
+            .counter()
+            .count(),
+        1.0);
+  }
+
+  @Test
   public void testFullTableUrnScansAreCountedPerStore() {
     RetiredRunTelemetry telemetry = telemetry(false);
 

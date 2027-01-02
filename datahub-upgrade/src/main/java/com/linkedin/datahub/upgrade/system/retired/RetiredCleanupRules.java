@@ -6,6 +6,7 @@ import com.linkedin.upgrade.RetiredCleanupRelease;
 import com.linkedin.upgrade.RetiredCleanupReleaseArray;
 import com.linkedin.upgrade.RetiredTombstoneCleanupState;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -113,7 +114,7 @@ final class RetiredCleanupRules {
       return waiting(
           "not an upgrade: came from the later release " + cameFrom.get(), release, cameFrom.get());
     }
-    if (!cameFromEntry.getTombstones().contains(tombstone.key())) {
+    if (cameFromEntry.getTombstones().stream().noneMatch(tombstone.key()::equalsIgnoreCase)) {
       return waiting(
           "came from release " + cameFrom.get() + ", which didn't have the tombstone",
           release,
@@ -147,5 +148,20 @@ final class RetiredCleanupRules {
       @Nullable final RetiredRelease release,
       @Nullable final RetiredRelease cameFrom) {
     return new Decision(false, reason, release, cameFrom, release);
+  }
+
+  /**
+   * The key {@code tombstone}'s state is stored under in {@code states}: the stored key that names
+   * it without regard to case, as the registry matches retired names, or else its own key. So a
+   * release that respells a tombstone's case keeps its state.
+   */
+  @Nonnull
+  static String stateKey(
+      @Nonnull final Map<String, ?> states, @Nonnull final RetiredTombstone tombstone) {
+    final String key = tombstone.key();
+    if (states.containsKey(key)) {
+      return key;
+    }
+    return states.keySet().stream().filter(key::equalsIgnoreCase).findFirst().orElse(key);
   }
 }

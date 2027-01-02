@@ -180,8 +180,12 @@ public class RetiredReferenceLookupsCheckTest {
 
     check(lookup("savedViews", Level.STOP, r -> collector.build())).skipReason(run);
 
-    assertTrue(run.getReport().get("savedViews.sample.0").length() < 600);
-    assertTrue(run.getReport().get("savedViews.sample.0.field").length() < 600);
+    assertEquals(
+        run.getReport().get("savedViews.sample.0").length(),
+        RetiredRecordKeys.MAX_VALUE_LENGTH + 3);
+    assertEquals(
+        run.getReport().get("savedViews.sample.0.field").length(),
+        RetiredRecordKeys.MAX_VALUE_LENGTH + 3);
   }
 
   @Test
@@ -387,6 +391,11 @@ public class RetiredReferenceLookupsCheckTest {
         () -> check(lookup("IncomingEdges", Level.WARN, r -> found(0))));
     expectThrows(
         IllegalArgumentException.class, () -> check(lookup("rows", Level.DELETE, r -> found(0))));
+    // Every store a handler or the edge lookup writes is taken, and count is not a store.
+    for (String taken : List.of("graphNodes", "graphVia", "outgoingEdges", "count")) {
+      expectThrows(
+          IllegalArgumentException.class, () -> check(lookup(taken, Level.WARN, r -> found(0))));
+    }
     expectThrows(
         IllegalArgumentException.class,
         () ->

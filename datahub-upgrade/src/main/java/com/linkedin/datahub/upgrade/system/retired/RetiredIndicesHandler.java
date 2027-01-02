@@ -55,9 +55,6 @@ public class RetiredIndicesHandler implements RetiredTombstoneHandler {
   @Override
   public void handle(@Nonnull final RetiredTombstoneRun run) {
     final RetiredTombstone tombstone = run.getTombstone();
-    if (!run.isReportOnly()) {
-      rolloutFinishedCheck.requireStillFinished(run);
-    }
     final OperationContext opContext = run.getOpContext();
     final RetiredEntityTypeIndices.Found found =
         tombstone.isAspect()
@@ -73,6 +70,7 @@ public class RetiredIndicesHandler implements RetiredTombstoneHandler {
       run.report(detail(INDICES, "wouldDrop"), names);
       return;
     }
+    rolloutFinishedCheck.requireStillFinished(run);
     final RetiredEntityTypeIndices.Dropped dropped = indices.drop(opContext, found.indices());
     run.report(count(INDICES, DELETED), String.valueOf(dropped.dropped().size()));
     run.report(count(INDICES, FAILED), String.valueOf(dropped.failed().size()));

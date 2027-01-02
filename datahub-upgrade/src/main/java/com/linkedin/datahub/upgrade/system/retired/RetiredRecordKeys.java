@@ -19,13 +19,13 @@ import javax.annotation.Nullable;
  *       lowerCamel word fixed in code, never a urn, index or other open-ended value, because it
  *       becomes a metric tag. {@code <outcome>} is one of {@link Outcome}.
  *   <li>{@code <store>.<name>}: anything else about the store, such as {@code policies.skipReason}.
- *   <li>{@code <store>.level}: {@code STOP}, {@code DELETE} or {@code WARN}, for a store that holds
- *       references.
+ *   <li>{@code <store>.level}: {@code STOP}, {@code SUPPORT}, {@code DELETE} or {@code WARN}, for a
+ *       store that holds references.
  *   <li>{@code <store>.sample.<i>}, {@code <i>} from 0 to {@value #MAX_SAMPLES} - 1: a referrer
  *       urn; for a policy, the policy urn. {@code <store>.sample.<i>.field}: where in the referrer
  *       the reference sits, as {@code <aspect>.<field>} or a policy criterion, when known. Only
- *       {@code STOP} stores keep samples, since those are what an admin has to fix; a record holds
- *       at most {@value #MAX_RECORD_SAMPLES} samples across its stores.
+ *       {@code STOP} and {@code SUPPORT} stores keep samples, since those are what someone has to
+ *       act on; a record holds at most {@value #MAX_RECORD_SAMPLES} samples across its stores.
  *   <li>{@code <store>.pending.<i>}, {@code <i>} from 0 to {@value #MAX_PENDING} - 1: a referrer
  *       the cleanup hasn't removed yet, as {@code <urn> <aspect>}. The next run reads them back,
  *       since a reference whose graph edge was deleted can't be found again.
@@ -62,11 +62,22 @@ public final class RetiredRecordKeys {
   static final String FIX = "fix";
 
   /**
-   * Stores the type-data deletes write. A check or lookup that used one of these names would mix
-   * its counts with theirs.
+   * Stores the cleanup's handlers, and the graph edge lookup besides its own, write. A check or
+   * lookup that used one of these names would mix its counts with theirs.
    */
   static final Set<String> DATA_STORES =
-      Set.of("rows", "searchDocuments", "graphEdges", "systemMetadata", "indices");
+      Set.of(
+          RetiredAspectRows.STORE,
+          RetiredSearchRecordKeys.SEARCH_DOCUMENTS,
+          RetiredSearchRecordKeys.GRAPH_EDGES,
+          RetiredSearchRecordKeys.GRAPH_VIA,
+          RetiredSearchRecordKeys.GRAPH_NODES,
+          RetiredSearchRecordKeys.SYSTEM_METADATA,
+          RetiredSearchRecordKeys.INDICES,
+          GraphEdgeReferenceLookup.OUTGOING_STORE);
+
+  /** Not a store: every {@code count.} key is read as a count. */
+  private static final String COUNT_WORD = "count";
 
   static final String PENDING = "pending";
 
@@ -156,10 +167,10 @@ public final class RetiredRecordKeys {
 
   /**
    * Whether {@code store} can name a store: one lowerCamel word of letters and digits, with no
-   * dots.
+   * dots, other than {@code count}.
    */
   public static boolean isStore(@Nonnull final String store) {
-    return STORE.matcher(store).matches();
+    return STORE.matcher(store).matches() && !COUNT_WORD.equals(store);
   }
 
   /**
