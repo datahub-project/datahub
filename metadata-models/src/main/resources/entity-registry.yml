@@ -595,6 +595,7 @@ entities:
       - dataHubUpgradeRequest
       - dataHubUpgradeResult
       - retiredCleanupHistory
+      - retiredCleanupReport
   - name: inviteToken
     category: internal
     keyAspect: inviteTokenKey

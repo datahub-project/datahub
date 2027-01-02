@@ -12,6 +12,7 @@ import com.linkedin.datahub.upgrade.system.SystemUpdateBlocking;
 import com.linkedin.datahub.upgrade.system.SystemUpdateNonBlocking;
 import com.linkedin.datahub.upgrade.system.cron.SystemUpdateCron;
 import com.linkedin.datahub.upgrade.system.elasticsearch.ReindexDebug;
+import com.linkedin.datahub.upgrade.system.retired.PreUpgradeCleanupAnalysis;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import io.datahubproject.metadata.context.OperationContext;
 import jakarta.inject.Named;
@@ -73,6 +74,10 @@ public class UpgradeCli implements CommandLineRunner {
   @Autowired(required = false)
   @Named("cleanup")
   private Cleanup cleanup;
+
+  @Autowired(required = false)
+  @Named("preUpgradeCleanupAnalysis")
+  private PreUpgradeCleanupAnalysis preUpgradeCleanupAnalysis;
 
   @Override
   public void run(String... cmdLineArgs) {
@@ -141,6 +146,12 @@ public class UpgradeCli implements CommandLineRunner {
       _upgradeManager.register(cleanup);
     } else {
       log.info("Cleanup upgrade not available - bean not found");
+    }
+
+    if (preUpgradeCleanupAnalysis != null) {
+      _upgradeManager.register(preUpgradeCleanupAnalysis);
+    } else {
+      log.info("PreUpgradeCleanupAnalysis upgrade not available - bean not found");
     }
 
     final UpgradeCliArgs args = UpgradeCliArgs.parse(cmdLineArgs);

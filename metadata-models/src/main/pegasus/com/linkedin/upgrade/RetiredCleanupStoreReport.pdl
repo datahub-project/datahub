@@ -1,0 +1,52 @@
+namespace com.linkedin.upgrade
+
+/**
+ * What one run of the retired-entity cleanup counted in one store for one tombstone.
+ */
+record RetiredCleanupStoreReport {
+
+  /**
+   * The store's name, as the run's record names it.
+   */
+  store: string
+
+  /**
+   * The store's level: DELETE, WARN, STOP or SUPPORT. Not set for the tombstone's own data.
+   */
+  level: optional string
+
+  /**
+   * For a STOP store, the page in the DataHub UI where an admin deletes the records it found.
+   */
+  fix: optional string
+
+  /**
+   * What was found.
+   */
+  found: long = 0
+
+  /**
+   * What was deleted.
+   */
+  deleted: long = 0
+
+  /**
+   * What was left on purpose.
+   */
+  skipped: long = 0
+
+  /**
+   * What couldn't be read or deleted.
+   */
+  failed: long = 0
+
+  /**
+   * Why the store wasn't read, when it wasn't.
+   */
+  skipReason: optional string
+
+  /**
+   * Why the store couldn't be read, when it couldn't.
+   */
+  error: optional string
+}

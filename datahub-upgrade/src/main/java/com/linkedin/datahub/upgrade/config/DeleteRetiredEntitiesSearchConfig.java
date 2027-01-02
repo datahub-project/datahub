@@ -3,7 +3,7 @@ package com.linkedin.datahub.upgrade.config;
 import static com.linkedin.datahub.upgrade.config.DeleteRetiredEntitiesConfig.SETTINGS;
 import static com.linkedin.datahub.upgrade.config.DeleteRetiredEntitiesConfig.atLeast;
 
-import com.linkedin.datahub.upgrade.conditions.SystemUpdateCondition;
+import com.linkedin.datahub.upgrade.conditions.PreUpgradeCleanupAnalysisCondition;
 import com.linkedin.datahub.upgrade.system.retired.RetiredAspectStoreHandler;
 import com.linkedin.datahub.upgrade.system.retired.RetiredIndicesHandler;
 import com.linkedin.datahub.upgrade.system.retired.RetiredNeo4jGraphHandler;
@@ -44,7 +44,7 @@ import org.springframework.core.annotation.Order;
  */
 @Slf4j
 @Configuration
-@Conditional(SystemUpdateCondition.NonBlockingSystemUpdateCondition.class)
+@Conditional(PreUpgradeCleanupAnalysisCondition.RetiredCleanupBeansCondition.class)
 public class DeleteRetiredEntitiesSearchConfig {
 
   /** The graph store the ES graph service uses. */

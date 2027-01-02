@@ -1,0 +1,90 @@
+namespace com.linkedin.upgrade
+
+/**
+ * The report of the last run of the retired-entity cleanup for one tombstone. Kept on the
+ * tombstone's upgrade record, next to the run's result map, and replaced by each run that saves the
+ * record: one for runs that delete, one for runs that only report.
+ */
+@Aspect = {
+  "name": "retiredCleanupReport"
+}
+record RetiredCleanupReport {
+
+  /**
+   * The tombstone: the entity type, or entityType.aspectName for a retired aspect.
+   */
+  tombstone: string
+
+  /**
+   * Where the tombstone's cleanup stands after the run.
+   */
+  status: RetiredCleanupStatus
+
+  /**
+   * How the run ended for the tombstone: DONE, REPORTED, REFERENCES_LEFT, SKIPPED or FAILED, or
+   * DELETING when the run stopped while deleting.
+   */
+  runResult: string
+
+  /**
+   * Whether the run only reported, changing nothing.
+   */
+  reportOnly: boolean
+
+  /**
+   * The release the run ran in, as major.minor. Not set when the current version can't be read.
+   */
+  release: optional string
+
+  /**
+   * The release the deployment was upgraded from.
+   */
+  cameFromRelease: optional string
+
+  /**
+   * The release after which the tombstone's data may be deleted.
+   */
+  deleteAfterRelease: optional string
+
+  /**
+   * Why the run didn't delete, when it didn't.
+   */
+  notDeletedReason: optional string
+
+  /**
+   * Why a check or handler stopped the tombstone, when one did.
+   */
+  reason: optional string
+
+  /**
+   * The error that failed the tombstone, when one did.
+   */
+  error: optional string
+
+  /**
+   * Where the tombstone came from, such as the entity registry.
+   */
+  origins: array[string] = []
+
+  /**
+   * The references an admin must remove before the delete, by deleting their records in the UI.
+   */
+  needsAdmin: long = 0
+
+  /**
+   * The references the cleanup can't remove safely and that no UI deletes. They are left in place
+   * and don't stop the delete; support can tidy them through the API.
+   */
+  needsSupport: long = 0
+
+  /**
+   * Usage statistics' top users of the type. The cleanup leaves them to expire with the usage
+   * retention, so they never stop the delete.
+   */
+  leftToExpire: long = 0
+
+  /**
+   * The counts of each store the run read, in the order the run reported them.
+   */
+  stores: array[RetiredCleanupStoreReport] = []
+}

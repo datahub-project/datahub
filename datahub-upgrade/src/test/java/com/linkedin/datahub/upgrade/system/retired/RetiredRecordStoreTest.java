@@ -113,12 +113,10 @@ public class RetiredRecordStoreTest {
   public void testFoundNothingIgnoresWhatSupportStoresFound() {
     assertTrue(
         RetiredRecordStore.foundNothing(
-            stores(
-                Map.of("count.actionWorkflows.found", "4", "actionWorkflows.level", "SUPPORT"))));
+            stores(Map.of("count.supportOnly.found", "4", "supportOnly.level", "SUPPORT"))));
     assertFalse(
         RetiredRecordStore.foundNothing(
-            stores(
-                Map.of("count.actionWorkflows.failed", "1", "actionWorkflows.level", "SUPPORT"))));
+            stores(Map.of("count.supportOnly.failed", "1", "supportOnly.level", "SUPPORT"))));
     assertFalse(
         RetiredRecordStore.foundNothing(
             stores(Map.of("count.views.found", "2", "views.level", "STOP"))));
@@ -129,16 +127,16 @@ public class RetiredRecordStoreTest {
     Map<String, String> record = new LinkedHashMap<>();
     record.put("count.views.found", "2");
     record.put("views.level", "STOP");
-    record.put("count.actionWorkflows.found", "4");
-    record.put("actionWorkflows.level", "SUPPORT");
+    record.put("count.supportOnly.found", "4");
+    record.put("supportOnly.level", "SUPPORT");
     record.put("count.forms.found", "3");
     record.put("forms.level", "WARN");
     record.put("count.edges.found", "50");
     record.put("edges.level", "DELETE");
     record.put("count.rows.found", "9");
 
-    // The cleanup removes what the Warn store found, deletes what the Delete store found and only
-    // reports what the Support store found.
+    // Support is only reported, the cleanup removes what the Warn store found, and it deletes what
+    // the Delete store found.
     assertEquals(RetiredRecordStore.blockers(stores(record)), 2L);
   }
 

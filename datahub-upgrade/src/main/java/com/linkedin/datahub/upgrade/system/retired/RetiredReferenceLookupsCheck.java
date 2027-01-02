@@ -207,8 +207,13 @@ public class RetiredReferenceLookupsCheck implements RetiredTombstoneCheck {
       throw new IllegalStateException(
           "Couldn't read every place a reference can sit: " + String.join(", ", unreadable));
     }
-    if (!run.isReportOnly() && !notLooked.isEmpty()) {
-      return Optional.of("couldn't look for references: " + String.join(", ", notLooked));
+    if (!notLooked.isEmpty()) {
+      final String reason = "couldn't look for references: " + String.join(", ", notLooked);
+      if (!run.isReportOnly()) {
+        return Optional.of(reason);
+      }
+      // A report-only run goes on to count the rest, but records that a deleting run skips here.
+      run.recordOutcome(DeleteRetiredEntitiesStep.REASON_KEY, id() + ": " + reason);
     }
     return Optional.empty();
   }

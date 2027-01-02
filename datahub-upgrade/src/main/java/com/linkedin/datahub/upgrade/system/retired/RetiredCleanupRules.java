@@ -33,8 +33,8 @@ final class RetiredCleanupRules {
    * @param release the current release, or null when its version can't be read
    * @param cameFrom the release the deployment came from, or null when there is none or it can't be
    *     read
-   * @param deleteAfter the earliest release on whose upgrade the tombstone can be deleted, or null
-   *     when unknown
+   * @param deleteAfter the release after which an upgrade can delete the tombstone: an upgrade from
+   *     it, or from a later release, deletes. Null when unknown
    */
   record Decision(
       boolean passes,

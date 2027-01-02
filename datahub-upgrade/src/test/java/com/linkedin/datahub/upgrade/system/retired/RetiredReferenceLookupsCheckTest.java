@@ -11,6 +11,7 @@ import com.linkedin.metadata.utils.retired.ReferenceFix;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -248,7 +249,12 @@ public class RetiredReferenceLookupsCheckTest {
     assertTrue(check.skipReason(real).isPresent());
     assertEquals(check.skipReason(reportOnly), Optional.empty());
 
-    assertEquals(reportOnly.getReport(), real.getReport());
+    // The report-only run also records that a deleting run skips the tombstone.
+    Map<String, String> reported = new HashMap<>(reportOnly.getReport());
+    assertEquals(
+        reported.remove(DeleteRetiredEntitiesStep.REASON_KEY),
+        check.id() + ": couldn't look for references: incomingEdges (neo4j)");
+    assertEquals(reported, real.getReport());
   }
 
   @Test

@@ -15,6 +15,33 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### System update: a read-only analysis of what the retired-entity cleanup will delete, and a typed cleanup report
+
+**Affected:** operators who upgrade to a release that retires an entity type or aspect, and anyone who reads the retired-entity cleanup's records, metrics or log lines.
+
+**Before:** the only way to see what the cleanup would delete was a report-only `SystemUpdateNonBlocking` run of the new release, and each tombstone's outcome was saved only as the untyped `dataHubUpgradeResult` map.
+
+**Now:**
+
+- **`datahub-upgrade` gains an upgrade, `PreUpgradeCleanupAnalysis`.** Run it from the image of the release you are about to install, against the environment as it is before the upgrade: `datahub-upgrade -u PreUpgradeCleanupAnalysis`.
+  - It runs the cleanup's checks and lookups for every entity type and aspect the new release retires, and deletes nothing. It takes no lock and saves no record, and it runs while the previous release keeps serving. It reads the record the last deleting cleanup run saved, so referrers that run couldn't remove are counted too; if a record can't be read, the report is incomplete.
+  - It logs one JSON line per retired name (`"event":"pre-upgrade-cleanup-analysis.tombstone"`) and one for the run (`"event":"pre-upgrade-cleanup-analysis.run"`). Each line sorts what it found: `safeToDelete.ownData` (the type's or aspect's own rows, search documents, graph edges and system metadata), `safeToDelete.dependentRecords` (records that exist only for entities of the type, such as an incident on one), `safeToDelete.editedReferences` (references the cleanup removes itself, such as a browse path entry), `needsAdmin` (references that stop the cleanup until someone removes them, such as a policy or a saved view that names the type, each with its urn and field), `needsSupport` (references the cleanup can't remove safely and no UI deletes; they are left in place, don't stop the delete, and can be tidied through the API) and `notLookedUp` (places that weren't read, with the reason).
+  - It reads the cleanup history and decides each retired name as the upgrade will. A tombstone that already settled gets a line with `verdict` `SETTLED` and is not scanned again, unless `forceRescanTombstones` names it. Otherwise a tombstone's `verdict` is the first that applies: `NEEDS_ADMIN` (something is listed under `needsAdmin`), `INCOMPLETE` (a check or lookup couldn't finish or skipped the tombstone, or the history couldn't be read, so the counts may be short), `WAITING` (the upgrade doesn't delete it yet; `waitReason` says why and `deleteAfterRelease` names the release after which an upgrade can, so an upgrade from that release deletes it) or `SAFE_TO_DELETE` (nothing stops the delete; the upgrade deletes it when the cleanup is on and the name isn't paused).
+  - The run's `verdict` is `NEEDS_ADMIN`, then `INCOMPLETE`, then `SAFE_TO_DELETE`. It also counts `tombstonesWaiting` and `tombstonesSettled`.
+  - Only places under `needsAdmin` and `needsSupport` list records: up to 20 each and 500 per tombstone. Every place has `found`, the full count.
+  - On Kubernetes the run line is also the container's termination message, so a caller reads the verdict from the pod status (`.status.containerStatuses[].state.terminated.message`) without parsing the log. Where `/dev/termination-log` doesn't exist, nothing is written.
+  - The job exits 1 when the report is incomplete, for example because search couldn't be read, and on any other failure.
+  - It doesn't need `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_ENABLED`, and it needs no access to the Kubernetes API.
+- **Each tombstone's record gets a typed report, the `retiredCleanupReport` aspect**, on the same `dataHubUpgrade` urn. Each run that saves the record replaces it. It holds `tombstone`, `status` (the `cleanupStatus`), `runResult` (the record's `status`), `reportOnly`, `release`, `cameFromRelease`, `deleteAfterRelease`, `notDeletedReason`, `reason`, `error`, `origins`, `needsAdmin` (the count of references found by `STOP` lookups), `needsSupport` (the count of references it leaves in place that no UI deletes, including the referrers it keeps), `leftToExpire` (the count of usage statistics' top users of the type, which the cleanup leaves to expire with the usage retention) and `stores`, the counts of each store with its `level`, `skipReason` and `error`. Unlike the analysis's log lines, it lists no records. Like any `dataHubUpgrade` aspect, reading it through OpenAPI or Rest.li needs the Manage System Operations privilege.
+- **`cleanupStatus` gains `DELETING`.** While a run deletes, the record and its typed report say `DELETING`; a record that keeps it means that run stopped while deleting.
+- **The `datahub.system_update.delete_retired_entities.tombstones` counter** can also have status `REFERENCES_LEFT`, and is tagged `cleanupStatus` (`WAITING`, `NEEDS_ADMIN`, `READY`, `DELETED` or `SETTLED`).
+- **A third log line, `"event": "delete-retired-entities.report"`**, follows each tombstone's line, with `runId` and the fields of its `retiredCleanupReport`.
+
+**What to do:**
+
+- Before an upgrade to a release that retires a name, run `PreUpgradeCleanupAnalysis` from the new image and remove what it lists under `needsAdmin`.
+- If you parse the cleanup's log lines by `event`, expect the new `delete-retired-entities.report` line.
+
 ### System update: the retired-entity cleanup removes references and deletes retired aspects' data, off by default
 
 **Affected:** operators of `SystemUpdateNonBlocking` with `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_ENABLED=true`, and of the combined `SystemUpdate` job when `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_IN_COMBINED_JOB=true` too (the Docker Compose quickstart sets it), and entity registry plugins that retire names. Nothing changes until a release retires an entity type or aspect.
@@ -31,7 +58,6 @@ the one you are on and the one you are moving to, not just the target.
 - **Schema catalog fields that no other lookup reads are checked too:** a field with a Stop rule skips the tombstone, with the page where an admin deletes the record, and the type's urns are removed from the other fields as each field's rule says.
 - **A retired aspect's data is deleted:** every version of its rows in primary storage on urns of its entity type; its search fields from the type's Search V2, semantic and Search V3 documents, reindex and rollback copies included, by update-by-query; the graph edges its relationships made with the Elasticsearch/OpenSearch graph; its system metadata; and its timeseries index. A search field or relationship name another aspect of the same type still declares is kept (`searchFields.sharedKept`, `graphEdges.sharedKept`). Before that, a stored search filter on one of the aspect's own search fields skips the tombstone: saved views, form assignment filters and home page module filters are read.
 - Record deletes and reference writes run on several writers at once, a page at a time, and every record is deleted before the first reference is removed. After the last batch, primary storage is counted again, and `count.rows.failed` holds the rows still there for the next run.
-- `SYSTEM_UPDATE_DELETE_RETIRED_IN_COMBINED_JOB` is renamed `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_IN_COMBINED_JOB`, like the other settings of the step.
 
 New settings (system-update):
 
@@ -39,7 +65,6 @@ New settings (system-update):
 
 **What to do:**
 
-- If you set `SYSTEM_UPDATE_DELETE_RETIRED_IN_COMBINED_JOB`, set `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_IN_COMBINED_JOB` instead.
 - Before turning deletes on, run a report-only upgrade and read each tombstone's record: references the step would remove are listed under `wouldRemove`, `wouldDeleteAspect` and `wouldDeleteEntity`, and references an admin has to fix under the `STOP` stores.
 
 ### System update: a step that deletes the data of retired entity types, off by default

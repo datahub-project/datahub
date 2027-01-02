@@ -59,6 +59,7 @@ public class DeleteRetiredEntitiesStepReleasesTest {
   private String immediate;
   private String forceRescan;
   private boolean failRecordWrites;
+  private boolean failCopyWrites;
   private List<RetiredTombstoneCheck> checks;
 
   @BeforeMethod
@@ -79,6 +80,7 @@ public class DeleteRetiredEntitiesStepReleasesTest {
     immediate = null;
     forceRescan = null;
     failRecordWrites = false;
+    failCopyWrites = false;
     checks = List.of();
     when(context.opContext()).thenReturn(OP_CONTEXT);
     when(context.upgrade()).thenReturn(upgrade);
@@ -92,10 +94,13 @@ public class DeleteRetiredEntitiesStepReleasesTest {
             anyBoolean()))
         .thenAnswer(
             invocation -> {
-              if (failRecordWrites) {
+              MetadataChangeProposal mcp = invocation.getArgument(1);
+              if (failRecordWrites
+                  || (failCopyWrites
+                      && mcp.getEntityUrn()
+                          .equals(DeleteRetiredEntitiesStep.recordUrn(CONSTRAINT, true)))) {
                 throw new IllegalStateException("write failed");
               }
-              MetadataChangeProposal mcp = invocation.getArgument(1);
               records.put(
                   mcp.getEntityUrn(),
                   GenericRecordUtils.deserializeAspect(
@@ -303,6 +308,16 @@ public class DeleteRetiredEntitiesStepReleasesTest {
   }
 
   @Test
+  public void testSupportReferencesNeedNoAdmin() {
+    extraReport.put("count.supportOnly.found", "3");
+    extraReport.put("supportOnly.level", "SUPPORT");
+
+    job("v1.1.0");
+
+    assertEquals(report().get(DeleteRetiredEntitiesStep.CLEANUP_STATUS_KEY), "WAITING");
+  }
+
+  @Test
   public void testReferencesThatBlockTheDeleteNeedAnAdmin() {
     extraReport.put("count.views.found", "2");
     extraReport.put("views.level", "STOP");
@@ -314,8 +329,8 @@ public class DeleteRetiredEntitiesStepReleasesTest {
 
   @Test
   public void testSupportReferencesNeitherNeedAnAdminNorKeepTheTombstoneFromSettling() {
-    extraReport.put("count.actionWorkflows.found", "3");
-    extraReport.put("actionWorkflows.level", "SUPPORT");
+    extraReport.put("count.supportOnly.found", "3");
+    extraReport.put("supportOnly.level", "SUPPORT");
 
     job("v1.1.0");
     assertEquals(report().get(DeleteRetiredEntitiesStep.CLEANUP_STATUS_KEY), "WAITING");
@@ -463,6 +478,41 @@ public class DeleteRetiredEntitiesStepReleasesTest {
     pending = List.of();
     job("v1.3.0");
     assertEquals(deleted().get(DeleteRetiredEntitiesStep.CLEANUP_STATUS_KEY), "SETTLED");
+  }
+
+  @Test
+  public void testAScanWhoseRecordCantBeSavedDoesNotSettle() {
+    job("v1.1.0");
+    job("v1.2.0");
+    failRecordWrites = true;
+
+    // The record is only logged as unsaved; the run itself succeeds.
+    assertEquals(job("v1.3.0"), DataHubUpgradeState.SUCCEEDED);
+
+    // A settled tombstone is skipped, so its report would never be written.
+    assertFalse(state().hasSettledInRelease());
+
+    failRecordWrites = false;
+    job("v1.3.0");
+    assertEquals(deleted().get(DeleteRetiredEntitiesStep.CLEANUP_STATUS_KEY), "SETTLED");
+    assertEquals(state().getSettledInRelease(), "1.3");
+  }
+
+  @Test
+  public void testAScanWhoseCopyCantBeSavedDoesNotSettle() {
+    job("v1.1.0");
+    job("v1.2.0");
+    failCopyWrites = true;
+
+    job("v1.3.0");
+
+    // The copy would keep the previous report once later runs skip the tombstone.
+    assertFalse(state().hasSettledInRelease());
+
+    failCopyWrites = false;
+    job("v1.3.0");
+    assertEquals(report().get(DeleteRetiredEntitiesStep.CLEANUP_STATUS_KEY), "SETTLED");
+    assertEquals(state().getSettledInRelease(), "1.3");
   }
 
   /** One job of {@code version}: records the release, then runs the cleanup step. */
