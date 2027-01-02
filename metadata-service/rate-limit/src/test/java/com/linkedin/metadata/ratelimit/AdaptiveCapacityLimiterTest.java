@@ -6,6 +6,8 @@ import static org.testng.Assert.assertTrue;
 
 import com.linkedin.metadata.config.ratelimit.CapacityLimitConfig;
 import com.netflix.concurrency.limits.Limiter;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import org.testng.annotations.Test;
 
@@ -47,6 +49,24 @@ public class AdaptiveCapacityLimiterTest {
     assertEquals(limiter.getInflight("rule-a"), 0);
     assertEquals(limiter.getLimit("missing"), -1);
     assertEquals(limiter.getInflight("missing"), -1);
+  }
+
+  @Test
+  public void testSingleRequestsDoNotMoveTheLimit() {
+    CapacityLimitConfig config = new CapacityLimitConfig();
+    config.setInitialLimit(10);
+    config.setMinLimit(1);
+    config.setMaxLimit(100);
+
+    AdaptiveCapacityLimiter limiter = new AdaptiveCapacityLimiter(Map.of("rule-a", config));
+
+    List<Limiter.Listener> listeners = new ArrayList<>();
+    for (int i = 0; i < 10; i++) {
+      listeners.add(limiter.tryAcquire("rule-a").orElseThrow());
+    }
+    listeners.forEach(listener -> limiter.release(listener, true));
+
+    assertEquals(limiter.getLimit("rule-a"), 10);
   }
 
   @Test
