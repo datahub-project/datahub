@@ -825,6 +825,47 @@ public class DeleteRetiredEntitiesStepTest {
   }
 
   @Test
+  public void testAFailedCopyOfTheEarlySaveStillDeletes() {
+    Urn copy = DeleteRetiredEntitiesStep.recordUrn(CONSTRAINT, true);
+    when(entityService.ingestProposal(
+            any(OperationContext.class),
+            any(MetadataChangeProposal.class),
+            any(AuditStamp.class),
+            anyBoolean()))
+        .thenAnswer(
+            invocation -> {
+              MetadataChangeProposal mcp = invocation.getArgument(1);
+              if (mcp.getEntityUrn().equals(copy)) {
+                throw new IllegalStateException("DB is down");
+              }
+              records.put(
+                  mcp.getEntityUrn(),
+                  GenericRecordUtils.deserializeAspect(
+                      mcp.getAspect().getValue(),
+                      mcp.getAspect().getContentType(),
+                      DataHubUpgradeResult.class));
+              return null;
+            });
+    RetiredTombstoneHandler removeReferences =
+        removingHandler(
+            run -> run.setPending("relationships", List.of("urn:li:dataset:a ownership")));
+
+    step(
+            opContext -> List.of(CONSTRAINT),
+            List.of(),
+            List.of(removeReferences, recordingHandler("deleteEdges")),
+            false)
+        .executable()
+        .apply(context);
+
+    // Later runs read the pending referrers from the run's own record.
+    assertEquals(calls, List.of("deleteEdges:constraint"));
+    assertEquals(
+        record(CONSTRAINT, false).getResult().get("relationships.pending.0"),
+        "urn:li:dataset:a ownership");
+  }
+
+  @Test
   public void testAFailedEarlySaveWithNothingPendingStillDeletes() {
     when(entityService.ingestProposal(
             any(OperationContext.class),

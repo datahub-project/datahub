@@ -277,7 +277,8 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
   /**
    * How one tombstone ended in this run.
    *
-   * @param recordSaved whether its record was written, so the report it holds can be kept
+   * @param recordSaved whether its record was written under every urn, so the report it holds can
+   *     be kept
    * @param report the typed report saved with the record
    */
   private record Outcome(
@@ -599,7 +600,8 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
   /**
    * Saves the record under the run's own urn. A deleting run also saves it under the report-only
    * urn, so that urn always shows the latest run of either kind, while a report-only run never
-   * replaces a deleting run's record. Returns whether the run's own record was written.
+   * replaces a deleting run's record. Returns whether every record was written, so a tombstone
+   * settles, and later runs skip it, only once neither urn keeps an older report.
    */
   private boolean saveRecord(
       @Nonnull final RetiredTombstoneRun run,
@@ -622,6 +624,7 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
           id(),
           run.getTombstone().key(),
           e);
+      return false;
     }
     return true;
   }
@@ -653,7 +656,7 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
    * delete the type's own data run, so its pending referrers outlive them. The record and the typed
    * report say {@value #STATUS_DELETING} until the final save replaces them, so a run that stops
    * while deleting doesn't leave the previous run's report in place. Returns whether the run's own
-   * record was written; a report that can't be written is only logged.
+   * record was written; a copy or a report that can't be written is only logged.
    */
   private boolean saveBeforeDeleting(@Nonnull final RetiredTombstoneRun run) {
     // The cleanup status shares the run status's value: both say the delete has started.
@@ -665,33 +668,7 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
             RetiredRecordStore.readAll(run.getReport(), run.getTombstone().key()),
             false);
     try {
-      for (boolean reportOnlyUrn : List.of(false, true)) {
-        final Urn urn = recordUrn(run.getTombstone(), reportOnlyUrn);
-        BootstrapStep.setUpgradeResult(
-            run.getOpContext(),
-            urn,
-            entityService,
-            DataHubUpgradeState.IN_PROGRESS,
-            run.getReport());
-        final RuntimeException failed =
-            RetiredUpgradeAspects.write(
-                entityService,
-                run.getOpContext(),
-                urn,
-                REPORT_ASPECT_NAME,
-                report,
-                ChangeType.UPSERT,
-                null,
-                System.currentTimeMillis());
-        if (failed != null) {
-          log.warn(
-              "{}: failed to save the in-progress report for tombstone {}",
-              id(),
-              run.getTombstone().key(),
-              failed);
-        }
-      }
-      return true;
+      saveInProgress(run, recordUrn(run.getTombstone(), false), report);
     } catch (RuntimeException e) {
       log.warn(
           "{}: failed to save the in-progress record for tombstone {}",
@@ -699,6 +676,47 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
           run.getTombstone().key(),
           e);
       return false;
+    }
+    // Later runs read the pending referrers from the run's own record, so a copy that can't be
+    // written doesn't stop the delete.
+    try {
+      saveInProgress(run, recordUrn(run.getTombstone(), true), report);
+    } catch (RuntimeException e) {
+      log.warn(
+          "{}: failed to save the latest-run copy of the in-progress record for tombstone {}",
+          id(),
+          run.getTombstone().key(),
+          e);
+    }
+    return true;
+  }
+
+  /**
+   * Writes the in-progress record to {@code urn}, throwing if it fails, then its typed report,
+   * which is only logged if it fails.
+   */
+  private void saveInProgress(
+      @Nonnull final RetiredTombstoneRun run,
+      @Nonnull final Urn urn,
+      @Nonnull final RetiredCleanupReport report) {
+    BootstrapStep.setUpgradeResult(
+        run.getOpContext(), urn, entityService, DataHubUpgradeState.IN_PROGRESS, run.getReport());
+    final RuntimeException failed =
+        RetiredUpgradeAspects.write(
+            entityService,
+            run.getOpContext(),
+            urn,
+            REPORT_ASPECT_NAME,
+            report,
+            ChangeType.UPSERT,
+            null,
+            System.currentTimeMillis());
+    if (failed != null) {
+      log.warn(
+          "{}: failed to save the in-progress report for tombstone {}",
+          id(),
+          run.getTombstone().key(),
+          failed);
     }
   }
 

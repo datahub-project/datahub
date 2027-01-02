@@ -59,6 +59,7 @@ public class DeleteRetiredEntitiesStepReleasesTest {
   private String immediate;
   private String forceRescan;
   private boolean failRecordWrites;
+  private boolean failCopyWrites;
   private List<RetiredTombstoneCheck> checks;
 
   @BeforeMethod
@@ -79,6 +80,7 @@ public class DeleteRetiredEntitiesStepReleasesTest {
     immediate = null;
     forceRescan = null;
     failRecordWrites = false;
+    failCopyWrites = false;
     checks = List.of();
     when(context.opContext()).thenReturn(OP_CONTEXT);
     when(context.upgrade()).thenReturn(upgrade);
@@ -92,10 +94,13 @@ public class DeleteRetiredEntitiesStepReleasesTest {
             anyBoolean()))
         .thenAnswer(
             invocation -> {
-              if (failRecordWrites) {
+              MetadataChangeProposal mcp = invocation.getArgument(1);
+              if (failRecordWrites
+                  || (failCopyWrites
+                      && mcp.getEntityUrn()
+                          .equals(DeleteRetiredEntitiesStep.recordUrn(CONSTRAINT, true)))) {
                 throw new IllegalStateException("write failed");
               }
-              MetadataChangeProposal mcp = invocation.getArgument(1);
               records.put(
                   mcp.getEntityUrn(),
                   GenericRecordUtils.deserializeAspect(
@@ -489,6 +494,23 @@ public class DeleteRetiredEntitiesStepReleasesTest {
     failRecordWrites = false;
     job("v1.3.0");
     assertEquals(deleted().get(DeleteRetiredEntitiesStep.CLEANUP_STATUS_KEY), "SETTLED");
+    assertEquals(state().getSettledInRelease(), "1.3");
+  }
+
+  @Test
+  public void testAScanWhoseCopyCantBeSavedDoesNotSettle() {
+    job("v1.1.0");
+    job("v1.2.0");
+    failCopyWrites = true;
+
+    job("v1.3.0");
+
+    // The copy would keep the previous report once later runs skip the tombstone.
+    assertFalse(state().hasSettledInRelease());
+
+    failCopyWrites = false;
+    job("v1.3.0");
+    assertEquals(report().get(DeleteRetiredEntitiesStep.CLEANUP_STATUS_KEY), "SETTLED");
     assertEquals(state().getSettledInRelease(), "1.3");
   }
 
