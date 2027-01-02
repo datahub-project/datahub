@@ -1,5 +1,5 @@
 import json
-from typing import Dict, List, Optional, Set, Union
+from typing import Annotated, Dict, List, Optional, Set, Union
 
 from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
@@ -193,6 +193,16 @@ class DremioDatasetColumn(BaseModel):
             return int(v)
         except (ValueError, TypeError):
             return 0
+
+
+class DremioViewParent(BaseModel):
+    path: List[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
+
+
+class DremioViewGraph(BaseModel):
+    # A denied graph request can return a JSON error object without parents.
+    # Only an explicit empty list means the view has no parents.
+    parents: List[DremioViewParent]
 
 
 class DremioDatasetResponse(BaseModel):
