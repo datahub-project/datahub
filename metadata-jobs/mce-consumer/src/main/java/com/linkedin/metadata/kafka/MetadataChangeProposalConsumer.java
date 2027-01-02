@@ -10,10 +10,13 @@ import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.EventUtils;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
+import com.linkedin.metadata.entity.validation.RetiredNameException;
+import com.linkedin.metadata.entity.validation.ValidationApiUtils;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.kafka.config.MetadataChangeProposalProcessorCondition;
 import com.linkedin.metadata.kafka.context.inbound.InboundContextResolver;
 import com.linkedin.metadata.kafka.usage.UsageQueueIngestRecorder;
+import com.linkedin.metadata.utils.UnknownDataGuard;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import io.datahubproject.metadata.context.OperationContext;
@@ -36,6 +39,10 @@ import org.springframework.stereotype.Component;
 @Conditional(MetadataChangeProposalProcessorCondition.class)
 @RequiredArgsConstructor
 public class MetadataChangeProposalConsumer {
+
+  private static final UnknownDataGuard RETIRED =
+      UnknownDataGuard.forSite(
+          MetadataChangeProposalConsumer.class, "MCP of a retired name (dropped)");
 
   private final OperationContext systemOperationContext;
   private final SystemEntityClient entityClient;
@@ -117,10 +124,23 @@ public class MetadataChangeProposalConsumer {
               if (usageQueueIngestRecorder != null) {
                 usageQueueIngestRecorder.recordIfNeeded(envelope, eventContext, event);
               }
+              // Checked here as well as when the write's item is built, so that a DELETE, which
+              // the batch drops as a no-op without failing, is counted like a write.
+              final Optional<RetiredNameException> retired =
+                  ValidationApiUtils.findRetired(eventContext.getEntityRegistry(), event);
+              if (retired.isPresent()) {
+                skipRetired(eventContext, event, retired.get());
+                return;
+              }
               entityClient.ingestProposal(eventContext, event, false);
 
               log.info("Successfully processed MCP event urn: {}", event.getEntityUrn());
             } catch (Throwable throwable) {
+              final Optional<RetiredNameException> retired = RetiredNameException.findIn(throwable);
+              if (retired.isPresent()) {
+                skipRetired(eventContext, event, retired.get());
+                return;
+              }
               // Read raw values: the typed getters throw on a malformed field, which would skip the
               // failure topic below.
               log.error(
@@ -143,5 +163,21 @@ public class MetadataChangeProposalConsumer {
     } catch (IOException e) {
       log.error("Unrecoverable message deserialization error. Cannot forward to failure topic.", e);
     }
+  }
+
+  /**
+   * Drops a proposal that names a retired name, without sending it to the failure topic: the
+   * cleanup step deletes that name's data, and writing it again, or replaying it from the failure
+   * topic, could bring that data back.
+   */
+  private static void skipRetired(
+      @Nonnull OperationContext eventContext,
+      @Nonnull final MetadataChangeProposal event,
+      @Nonnull final RetiredNameException retired) {
+    RETIRED.skippedRetired(
+        eventContext.getMetricUtils(),
+        retired.getRetiredName(),
+        retired.getMessage(),
+        UnknownDataGuard.urnOrNull(event::getEntityUrn));
   }
 }

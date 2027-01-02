@@ -108,25 +108,44 @@ public final class RegistryKnowledge {
       @Nonnull final Predicate<String> newerVersionType) {
     return registry
         .findEntitySpec(urn.getEntityType())
-        .map(entitySpec -> nestsUnknownEntityType(registry, urn, entitySpec, newerVersionType))
+        .map(
+            entitySpec ->
+                nestedUnknownEntityType(registry, urn, entitySpec, newerVersionType).isPresent())
         .orElse(true);
   }
 
-  private static boolean nestsUnknownEntityType(
+  /**
+   * The first entity type a urn-typed field of the urn's key holds, at any depth, that the registry
+   * doesn't know and {@code accepted} accepts (e.g. {@code constraint} for {@code
+   * urn:li:schemaField:(urn:li:constraint:c1,col)} when that type is retired). Empty when there is
+   * none, or when the urn's own entity type isn't in the registry, so its key can't be read.
+   */
+  @Nonnull
+  public static Optional<String> nestedUnknownEntityType(
+      @Nonnull final EntityRegistry registry,
+      @Nonnull final Urn urn,
+      @Nonnull final Predicate<String> accepted) {
+    return registry
+        .findEntitySpec(urn.getEntityType())
+        .flatMap(entitySpec -> nestedUnknownEntityType(registry, urn, entitySpec, accepted));
+  }
+
+  @Nonnull
+  private static Optional<String> nestedUnknownEntityType(
       @Nonnull final EntityRegistry registry,
       @Nonnull final Urn urn,
       @Nonnull final EntitySpec entitySpec,
-      @Nonnull final Predicate<String> newerVersionType) {
+      @Nonnull final Predicate<String> accepted) {
     final AspectSpec keyAspectSpec = entitySpec.getKeyAspectSpec();
     // Without a key schema there are no urn-typed key fields to hold a reference.
     if (keyAspectSpec == null) {
-      return false;
+      return Optional.empty();
     }
     final List<RecordDataSchema.Field> keyFields = keyAspectSpec.getPegasusSchema().getFields();
     final List<String> parts = urn.getEntityKey().getParts();
     // A key that doesn't match its schema is malformed; validation reports it.
     if (parts.size() != keyFields.size()) {
-      return false;
+      return Optional.empty();
     }
     for (int i = 0; i < parts.size(); i++) {
       if (!isUrnTyped(keyFields.get(i)) || !parts.get(i).startsWith(URN_PREFIX)) {
@@ -140,13 +159,15 @@ public final class RegistryKnowledge {
         continue;
       }
       final Optional<EntitySpec> nestedSpec = registry.findEntitySpec(nested.getEntityType());
-      if (nestedSpec.isEmpty()
-          ? newerVersionType.test(nested.getEntityType())
-          : nestsUnknownEntityType(registry, nested, nestedSpec.get(), newerVersionType)) {
-        return true;
+      final Optional<String> found =
+          nestedSpec.isEmpty()
+              ? Optional.of(nested.getEntityType()).filter(accepted)
+              : nestedUnknownEntityType(registry, nested, nestedSpec.get(), accepted);
+      if (found.isPresent()) {
+        return found;
       }
     }
-    return false;
+    return Optional.empty();
   }
 
   /**

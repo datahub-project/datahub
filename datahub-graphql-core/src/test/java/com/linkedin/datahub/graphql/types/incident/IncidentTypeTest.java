@@ -26,6 +26,8 @@ import com.linkedin.incident.IncidentStatus;
 import com.linkedin.incident.IncidentType;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.key.IncidentKey;
+import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.r2.RemoteInvocationException;
 import graphql.execution.DataFetcherResult;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
@@ -155,6 +157,55 @@ public class IncidentTypeTest {
 
     // Assert second element is null.
     assertNull(result.get(1));
+  }
+
+  @Test
+  public void testBatchLoadLeavesOutAnIncidentWithoutRepresentableEntity() throws Exception {
+    // Reads strip references to retired or unknown entity types, which can leave an incident with
+    // no entity. It loads as missing; the other incidents still load.
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+    try {
+      EntityClient client = Mockito.mock(EntityClient.class);
+      Urn incidentUrn1 = Urn.createFromString(TEST_INCIDENT_URN);
+      Urn incidentUrn2 = Urn.createFromString(TEST_INCIDENT_URN_2);
+      IncidentInfo withoutEntity = TEST_INCIDENT_INFO.copy().setEntities(new UrnArray());
+      Mockito.when(
+              client.batchGetV2(
+                  any(),
+                  Mockito.eq(Constants.INCIDENT_ENTITY_NAME),
+                  Mockito.anySet(),
+                  Mockito.anySet()))
+          .thenReturn(
+              ImmutableMap.of(
+                  incidentUrn1, incidentResponse(incidentUrn1, TEST_INCIDENT_INFO),
+                  incidentUrn2, incidentResponse(incidentUrn2, withoutEntity)));
+      QueryContext mockContext = Mockito.mock(QueryContext.class);
+      Mockito.when(mockContext.getAuthentication()).thenReturn(Mockito.mock(Authentication.class));
+      Mockito.when(mockContext.getOperationContext())
+          .thenReturn(TestOperationContexts.systemContextNoSearchAuthorization());
+
+      List<DataFetcherResult<Incident>> result =
+          new com.linkedin.datahub.graphql.types.incident.IncidentType(client)
+              .batchLoad(ImmutableList.of(TEST_INCIDENT_URN, TEST_INCIDENT_URN_2), mockContext);
+
+      assertEquals(result.size(), 2);
+      assertEquals(result.get(0).getData().getUrn(), TEST_INCIDENT_URN);
+      assertEquals(result.get(0).getData().getEntity().getUrn(), testDatasetUrn.toString());
+      assertNull(result.get(1));
+    } finally {
+      UnknownDataHandlingsForTests.reset();
+    }
+  }
+
+  private static EntityResponse incidentResponse(Urn urn, IncidentInfo info) {
+    Map<String, EnvelopedAspect> aspects = new HashMap<>();
+    aspects.put(
+        Constants.INCIDENT_INFO_ASPECT_NAME,
+        new EnvelopedAspect().setValue(new Aspect(info.data())));
+    return new EntityResponse()
+        .setEntityName(Constants.INCIDENT_ENTITY_NAME)
+        .setUrn(urn)
+        .setAspects(new EnvelopedAspectMap(aspects));
   }
 
   @Test

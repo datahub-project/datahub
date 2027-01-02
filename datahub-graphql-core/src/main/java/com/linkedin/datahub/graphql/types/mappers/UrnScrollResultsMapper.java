@@ -7,6 +7,7 @@ import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.Entity;
 import com.linkedin.datahub.graphql.generated.ScrollResults;
+import com.linkedin.datahub.graphql.types.common.mappers.util.KnownEntities;
 import com.linkedin.metadata.search.SearchResultMetadata;
 import java.util.ArrayList;
 import java.util.Set;
@@ -41,6 +42,7 @@ public class UrnScrollResultsMapper<T extends RecordTemplate, E extends Entity> 
       result.setSearchResults(
           input.getEntities().stream()
               .filter(r -> !unrepresentablePolicies.contains(r.getEntity()))
+              .filter(r -> !KnownEntities.isOmitted(context, r.getEntity()))
               .map(r -> MapperUtils.mapResult(context, r))
               .collect(Collectors.toList()));
     }

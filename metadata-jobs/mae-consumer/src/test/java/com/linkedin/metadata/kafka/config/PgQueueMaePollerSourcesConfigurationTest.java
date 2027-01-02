@@ -3,9 +3,11 @@ package com.linkedin.metadata.kafka.config;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
@@ -28,6 +30,8 @@ import com.linkedin.metadata.config.postgres.PostgresSqlSetupProperties;
 import com.linkedin.metadata.kafka.DataHubUsageEventsProcessor;
 import com.linkedin.metadata.kafka.context.inbound.InboundContextResolver;
 import com.linkedin.metadata.kafka.hook.MetadataChangeLogHook;
+import com.linkedin.metadata.kafka.listener.mcl.MCLKafkaListener;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.pgqueue.PgQueueBatchPolicy;
 import com.linkedin.metadata.pgqueue.PgQueuePollContext;
 import com.linkedin.metadata.pgqueue.PgQueuePollerRegistration;
@@ -36,10 +40,16 @@ import com.linkedin.metadata.queue.MetadataQueueStore;
 import com.linkedin.metadata.queue.PgQueuePayloadCompression;
 import com.linkedin.metadata.queue.QueueMessageHandle;
 import com.linkedin.metadata.queue.QueueReceivedMessage;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
+import com.linkedin.metadata.utils.UnknownDataGuard;
+import com.linkedin.metadata.utils.UnknownDataHandlingModes;
+import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
+import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.mxe.Topics;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
@@ -48,6 +58,7 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 import org.apache.avro.generic.GenericRecord;
 import org.apache.kafka.common.serialization.Deserializer;
+import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -71,6 +82,11 @@ public class PgQueueMaePollerSourcesConfigurationTest {
     postgresSqlSetupProperties = samplePostgresPollConfig();
     configuration =
         new PgQueueMaePollerSourcesConfiguration(configurationProvider, postgresSqlSetupProperties);
+  }
+
+  @AfterMethod(alwaysRun = true)
+  public void resetUnknownDataHandling() {
+    UnknownDataHandlingsForTests.reset();
   }
 
   @Test
@@ -225,7 +241,7 @@ public class PgQueueMaePollerSourcesConfigurationTest {
             .pgQueueMclHookSources(
                 List.of(hook),
                 new ObjectMapper(),
-                mock(OperationContext.class),
+                TestOperationContexts.systemContextNoValidate(),
                 new InboundContextResolver(Collections.emptyList()),
                 "mae-batch",
                 Topics.METADATA_CHANGE_LOG_VERSIONED,
@@ -242,6 +258,74 @@ public class PgQueueMaePollerSourcesConfigurationTest {
       reg.flushHandler().flush(Topics.METADATA_CHANGE_LOG_VERSIONED, List.of(msg), ctx);
     }
     return new BatchFlush(store, msg);
+  }
+
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void pgQueueMclHookSources_batchFlushSkipsRetiredNamesAndCommits(
+      UnknownDataHandlingModes.Mode mode) throws Exception {
+    mode.use();
+    MetadataChangeLogHook hook = mock(MetadataChangeLogHook.class);
+    when(hook.isEnabled()).thenReturn(true);
+    when(hook.getConsumerGroupSuffix()).thenReturn("");
+    when(hook.executionOrder()).thenReturn(0);
+    stubMclConfiguration(
+        true,
+        MetadataChangeLogConfig.BatchConfig.builder()
+            .enabled(true)
+            .maxMessages(500)
+            .size(1048576)
+            .maxAgeMs(1000L)
+            .build());
+
+    MetadataQueueStore store = mock(MetadataQueueStore.class);
+    @SuppressWarnings("unchecked")
+    Deserializer<GenericRecord> deserializer = mock(Deserializer.class);
+    when(deserializer.deserialize(anyString(), any(byte[].class)))
+        .thenReturn(mock(GenericRecord.class));
+    MetricUtils metricUtils = mock(MetricUtils.class);
+    EntityRegistry registry = spy(TestOperationContexts.defaultEntityRegistry());
+    doReturn(RetiredNamesForTests.TOMBSTONE).when(registry).getRetiredNames();
+    OperationContext systemContext =
+        spy(
+            TestOperationContexts.Builder.builder()
+                .entityRegistrySupplier(() -> registry)
+                .buildSystemContext());
+    when(systemContext.getMetricUtils()).thenReturn(Optional.of(metricUtils));
+
+    PgQueuePollerRegistration reg =
+        configuration
+            .pgQueueMclHookSources(
+                List.of(hook),
+                new ObjectMapper(),
+                systemContext,
+                new InboundContextResolver(Collections.emptyList()),
+                "mae-batch",
+                Topics.METADATA_CHANGE_LOG_VERSIONED,
+                Topics.METADATA_CHANGE_LOG_TIMESERIES)
+            .registrations()
+            .findFirst()
+            .orElseThrow();
+
+    MetadataChangeLog retired = new MetadataChangeLog();
+    retired.setEntityType(RetiredNamesForTests.RETIRED_ASPECT_ENTITY_TYPE);
+    retired.setAspectName(RetiredNamesForTests.RETIRED_ASPECT);
+    retired.setChangeType(ChangeType.UPSERT);
+    retired.setEntityUrn(Urn.createFromString(RetiredNamesForTests.DATASET_URN));
+    retired.setSystemMetadata(new SystemMetadata());
+    QueueReceivedMessage msg = sampleMessage();
+    PgQueuePollContext ctx =
+        new PgQueuePollContext(store, "mae-batch", Duration.ofSeconds(30), deserializer);
+
+    try (var eventUtils = mockStatic(EventUtils.class)) {
+      eventUtils.when(() -> EventUtils.avroToPegasusMCL(any())).thenReturn(retired);
+      reg.flushHandler().flush(Topics.METADATA_CHANGE_LOG_VERSIONED, List.of(msg), ctx);
+    }
+
+    verify(hook, never()).invokeBatch(any(OperationContext.class), any());
+    verify(store).commitForGroup(eq("mae-batch"), eq(List.of(msg.handle())), eq(true));
+    verify(metricUtils).increment(MCLKafkaListener.class, UnknownDataGuard.SKIPPED_METRIC, 1);
   }
 
   @Test

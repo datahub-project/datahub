@@ -91,9 +91,13 @@ import com.linkedin.metadata.graph.cache.service.EntityGraphSyncInvalidationSupp
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.RelationshipFieldSpec;
+import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.models.registry.RegistryKnowledge;
+import com.linkedin.metadata.models.registry.RetiredNames;
 import com.linkedin.metadata.query.ListUrnsResult;
 import com.linkedin.metadata.run.AspectRowSummary;
 import com.linkedin.metadata.snapshot.Snapshot;
+import com.linkedin.metadata.structuredproperties.util.RetiredUrnValues;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.metadata.utils.EntityApiUtils;
 import com.linkedin.metadata.utils.EntityKeyUtils;
@@ -111,6 +115,8 @@ import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.r2.RemoteInvocationException;
+import com.linkedin.structured.StructuredProperties;
+import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ReadPreference;
@@ -397,6 +403,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                 ? Optional::empty
                 : Suppliers.memoize(latestAspect::getDatabaseAspect);
         mergeStoredReferences(opContext, changeMCP, storedRow);
+        keepRetiredPropertyValues(opContext, changeMCP, storedRow);
         mergeStoredFields(opContext, changeMCP, storedRow);
       }
 
@@ -616,7 +623,8 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
         .mergeStoredReferences(
             surviving.getRecordTemplate(),
             () -> surviving.getDatabaseAspect().map(SystemAspect::getRecordTemplate).orElse(null),
-            opContext.getEntityRegistry());
+            opContext.getEntityRegistry(),
+            false);
   }
 
   /**
@@ -624,6 +632,10 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
    * version before a rollback), which reads drop, in the aspect being written, and rejects a write
    * that adds one; a typo stays a client error. Compared with the stored row as written, not the
    * in-memory latest aspect, so applying it again changes nothing.
+   *
+   * <p>A system context with {@link OperationContext#withRetiredReferenceRemoval()}, which the
+   * cleanup of retired entity types writes with (see {@link RetiredReferenceRemover}), removes the
+   * stored references to retired entity types its request left out; every other one is kept.
    */
   private static void mergeStoredReferences(
       @Nonnull final OperationContext opContext,
@@ -635,12 +647,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
             .mergeStoredReferences(
                 changeMCP.getRecordTemplate(),
                 () -> storedRow.get().map(SystemAspect::getRecordTemplate).orElse(null),
-                opContext.getEntityRegistry());
+                opContext.getEntityRegistry(),
+                opContext.removesRetiredReferences());
     if (!result.added().isEmpty()) {
       throw new UnknownReferenceAddedException(
-          String.format(
-              "Aspect %s of %s references entity types this version doesn't know: %s",
-              changeMCP.getAspectName(), changeMCP.getUrn(), result.added()),
+          addedReferencesMessage(opContext.getEntityRegistry(), changeMCP, result.added()),
           changeMCP.getUrn(),
           changeMCP.getAspectName(),
           changeMCP.getMetadataChangeProposal());
@@ -653,6 +664,99 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
           result.preserved()
               + " stored references to entity types this version doesn't know in "
               + changeMCP.getAspectName(),
+          changeMCP.getUrn());
+    }
+  }
+
+  /**
+   * Why a write that adds references is rejected. A retired type is named as retired, as {@code
+   * RetiredEntityReferenceValidator} names it, rather than as a type this version doesn't know.
+   */
+  @Nonnull
+  private static String addedReferencesMessage(
+      @Nonnull final EntityRegistry registry,
+      @Nonnull final ChangeMCP changeMCP,
+      @Nonnull final Set<String> added) {
+    final RetiredNames retiredNames = registry.getRetiredNames();
+    final Map<Boolean, List<String>> byRetired =
+        added.stream()
+            .sorted()
+            .collect(
+                Collectors.partitioningBy(
+                    urn -> referencesRetiredEntityType(registry, retiredNames, urn)));
+    final List<String> reasons = new ArrayList<>();
+    if (!byRetired.get(true).isEmpty()) {
+      reasons.add(
+          "adds references to retired entity types: "
+              + byRetired.get(true)
+              + ". A write can keep or remove a reference the stored aspect holds, not add one");
+    }
+    if (!byRetired.get(false).isEmpty()) {
+      reasons.add("references entity types this version doesn't know: " + byRetired.get(false));
+    }
+    return String.format(
+        "Aspect %s of %s %s",
+        changeMCP.getAspectName(), changeMCP.getUrn(), String.join("; it ", reasons));
+  }
+
+  private static boolean referencesRetiredEntityType(
+      @Nonnull final EntityRegistry registry,
+      @Nonnull final RetiredNames retiredNames,
+      @Nonnull final String urn) {
+    if (retiredNames.getEntities().isEmpty()) {
+      return false;
+    }
+    final Urn parsed = UrnUtils.getUrn(urn);
+    return retiredNames.isRetired(parsed.getEntityType())
+        || (registry.findEntitySpec(parsed.getEntityType()).isPresent()
+            && RegistryKnowledge.referencesUnknownEntityType(
+                registry, parsed, retiredNames::isRetired));
+  }
+
+  /**
+   * Keeps the stored structured property values that reference a retired entity type, which reads
+   * hide, in the aspect being written (see {@link RetiredUrnValues#keep}). They are plain strings,
+   * so {@link #mergeStoredReferences} doesn't see them: only the property's definition makes one a
+   * urn. The cleanup's writes ({@link OperationContext#withRetiredReferenceRemoval()}) keep none.
+   */
+  private static void keepRetiredPropertyValues(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final ChangeMCP changeMCP,
+      @Nonnull final Supplier<Optional<SystemAspect>> storedRow) {
+    final EntityRegistry registry = opContext.getEntityRegistry();
+    if (!STRUCTURED_PROPERTIES_ASPECT_NAME.equals(changeMCP.getAspectName())
+        || registry.getRetiredNames().getEntities().isEmpty()
+        || opContext.removesRetiredReferences()) {
+      return;
+    }
+    final RecordTemplate storedAspect =
+        storedRow.get().map(SystemAspect::getRecordTemplate).orElse(null);
+    if (storedAspect == null) {
+      return;
+    }
+    final StructuredProperties stored = new StructuredProperties(storedAspect.data());
+    final Set<Urn> properties = RetiredUrnValues.candidateProperties(List.of(stored), registry);
+    if (properties.isEmpty()) {
+      return;
+    }
+    final Map<Urn, StructuredPropertyDefinition> definitions =
+        RetiredUrnValues.definitions(
+            opContext
+                .getAspectRetriever()
+                .getLatestAspectObjects(
+                    opContext, properties, Set.of(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME)));
+    final int kept =
+        RetiredUrnValues.keep(
+            new StructuredProperties(changeMCP.getRecordTemplate().data()),
+            stored,
+            definitions,
+            registry);
+    if (kept > 0) {
+      KEPT_REFERENCES.kept(
+          opContext.getMetricUtils(),
+          changeMCP.getAspectName(),
+          kept,
+          kept + " stored structured property values referencing retired entity types",
           changeMCP.getUrn());
     }
   }
@@ -2899,7 +3003,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                   .filter(
                       result -> { // only versioned MCLs
                         MetadataChangeLog mcl = result.getMetadataChangeLog();
-                        if (!handling().toleratesUnknownEntityAspect()) {
+                        if (!handling()
+                            .toleratesUnknown(
+                                opContext.getEntityRegistry(),
+                                mcl.getEntityType(),
+                                mcl.getAspectName())) {
                           // Strict handling throws for an unknown entity type, as before.
                           return !handling()
                               .entitySpecForData(opContext.getEntityRegistry(), mcl.getEntityType())
@@ -3939,7 +4047,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     return mcls.stream()
         .map(
             mcl -> {
-              if (!handling().toleratesUnknownEntityAspect()) {
+              if (!handling()
+                  .toleratesUnknown(
+                      opContext.getEntityRegistry(), mcl.getEntityType(), mcl.getAspectName())) {
                 Urn entityUrn = mcl.getEntityUrn();
                 // Strict handling throws for an unknown entity type, as before.
                 AspectSpec aspectSpec =
@@ -4340,7 +4450,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                     // Strict handling keeps the original lookup, which logs and skips an unknown
                     // aspect below instead of throwing.
                     Optional<AspectSpec> aspectSpec =
-                        handling().toleratesUnknownEntityAspect()
+                        handling()
+                                .toleratesUnknown(
+                                    opContext.getEntityRegistry(),
+                                    result.entityName,
+                                    result.aspectName)
                             ? handling()
                                 .aspectSpecForData(
                                     opContext.getEntityRegistry(),
@@ -4428,7 +4542,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     Integer rowsDeletedFromEntityDeletion = 0;
 
     final EntitySpec spec =
-        handling().toleratesUnknownEntityAspect()
+        handling()
+                .toleratesUnknown(
+                    opContext.getEntityRegistry(), PegasusUtils.urnToEntityName(urn), null)
             ? opContext
                 .getEntityRegistry()
                 .findEntitySpec(PegasusUtils.urnToEntityName(urn))
@@ -5383,7 +5499,8 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                 row ->
                     row.getValue().getSystemMetadata() != null
                         && runId.equals(row.getValue().getSystemMetadata().getRunId(GetMode.NULL)));
-    if (!registryRowsOwned || !handling().toleratesUnknownEntityAspect()) {
+    if (!registryRowsOwned
+        || !handling().toleratesUnknown(opContext.getEntityRegistry(), urn.getEntityType(), null)) {
       return registryRowsOwned;
     }
     // A newer version (read after a rollback) can store aspects this registry doesn't know; the

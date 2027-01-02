@@ -124,7 +124,8 @@ public final class StrictHandling implements UnknownDataHandling {
   public UnknownReferenceMerger.MergeResult mergeStoredReferences(
       @Nonnull final RecordTemplate request,
       @Nonnull final Supplier<RecordTemplate> stored,
-      @Nonnull final EntityRegistry registry) {
+      @Nonnull final EntityRegistry registry,
+      final boolean removesRetiredReferences) {
     return UnknownReferenceMerger.MergeResult.NONE;
   }
 
@@ -164,6 +165,15 @@ public final class StrictHandling implements UnknownDataHandling {
 
   @Override
   public boolean toleratesUnknownEntityAspect() {
+    return false;
+  }
+
+  /** Nothing: an unknown name fails where it is resolved. A retired name is the wrapper's. */
+  @Override
+  public boolean toleratesUnknown(
+      @Nonnull final EntityRegistry registry,
+      @Nullable final String entityType,
+      @Nullable final String aspectName) {
     return false;
   }
 

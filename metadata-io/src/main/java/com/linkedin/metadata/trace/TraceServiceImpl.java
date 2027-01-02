@@ -144,7 +144,7 @@ public class TraceServiceImpl implements TraceService {
 
     for (Map.Entry<Urn, List<String>> entry : aspectNames.entrySet()) {
       Urn urn = entry.getKey();
-      if (!handling().toleratesUnknownEntityAspect()) {
+      if (!handling().toleratesUnknown(entityRegistry, urn.getEntityType(), null)) {
         // As before tolerance: throws for an entity type the registry doesn't know.
         handling().entitySpecForData(entityRegistry, urn.getEntityType());
       } else if (!handling()
@@ -383,7 +383,8 @@ public class TraceServiceImpl implements TraceService {
 
       for (String aspectName : entry.getValue()) {
         // Unknown aspects are skipped by tracePrimaryInParallel, so they have no primary status
-        if (handling().toleratesUnknownEntityAspect() && isTimeseries(urn, aspectName).isEmpty()) {
+        if (handling().toleratesUnknown(entityRegistry, urn.getEntityType(), aspectName)
+            && isTimeseries(urn, aspectName).isEmpty()) {
           continue;
         }
         TraceWriteStatus primaryStorageStatus = primaryStatus.get(aspectName).getWriteStatus();
@@ -602,13 +603,13 @@ public class TraceServiceImpl implements TraceService {
   }
 
   /**
-   * Whether the aspect is timeseries. With unknown data tolerated, empty for an entity type or
-   * aspect the registry doesn't know; otherwise looked up as before tolerance, which throws for
-   * either.
+   * Whether the aspect is timeseries. With unknown data tolerated, or for a retired name, empty for
+   * an entity type or aspect the registry doesn't know; otherwise looked up as before tolerance,
+   * which throws for either.
    */
   @Nonnull
   private Optional<Boolean> isTimeseries(@Nonnull final Urn urn, @Nonnull final String aspectName) {
-    if (!handling().toleratesUnknownEntityAspect()) {
+    if (!handling().toleratesUnknown(entityRegistry, urn.getEntityType(), aspectName)) {
       return Optional.of(
           handling()
               .entitySpecForData(entityRegistry, urn.getEntityType())

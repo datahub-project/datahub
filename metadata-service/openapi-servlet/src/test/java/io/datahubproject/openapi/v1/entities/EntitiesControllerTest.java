@@ -5,15 +5,19 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 
 import com.codahale.metrics.MetricRegistry;
 import com.datahub.authentication.Actor;
@@ -38,7 +42,9 @@ import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.entity.RollbackRunResult;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
+import com.linkedin.metadata.entity.validation.RetiredNameException;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.query.QueryLanguage;
 import com.linkedin.query.QueryProperties;
@@ -50,7 +56,9 @@ import com.linkedin.query.QuerySubjects;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.SystemTelemetryContext;
 import io.datahubproject.openapi.dto.RollbackRunResultDto;
+import io.datahubproject.openapi.dto.UpsertAspectRequest;
 import io.datahubproject.openapi.exception.UnauthorizedException;
+import io.datahubproject.openapi.generated.Status;
 import io.datahubproject.openapi.util.MappingUtil;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import jakarta.servlet.http.HttpServletRequest;
@@ -546,6 +554,56 @@ public class EntitiesControllerTest {
       opContext.verify(
           () -> OperationContext.asSession(any(), any(), any(), any(), anyBoolean()), never());
     }
+  }
+
+  /**
+   * A v1 write or delete that names a retired entity type is rejected (a 400), the delete with the
+   * message that names the cleanup setting, and nothing is written or deleted.
+   */
+  @Test
+  public void testWriteAndDeleteOfARetiredTypeAreRejectedAndTouchNothing() {
+    EntityRegistry registry = spy(TestOperationContexts.constructNewEntityRegistry());
+    doReturn(RetiredNamesForTests.TOMBSTONE).when(registry).getRetiredNames();
+    AspectRetriever aspectRetriever = mock(AspectRetriever.class);
+    when(aspectRetriever.getEntityRegistry()).thenReturn(registry);
+    EntitiesController retiring =
+        new EntitiesController(
+            TestOperationContexts.systemContextNoSearchAuthorization(aspectRetriever),
+            entityService,
+            new ObjectMapper(),
+            authorizerChain);
+    UpsertAspectRequest write =
+        UpsertAspectRequest.builder()
+            .aspect(Status.builder().removed(false).build())
+            .entityType(RetiredNamesForTests.RETIRED_ENTITY_TYPE)
+            .entityUrn(RetiredNamesForTests.RETIRED_ENTITY_URN)
+            .build();
+
+    try (MockedStatic<AuthenticationContext> authContext =
+        Mockito.mockStatic(AuthenticationContext.class)) {
+      authContext.when(AuthenticationContext::getAuthentication).thenReturn(authentication);
+
+      RetiredNameException writeRejection =
+          expectThrows(
+              RetiredNameException.class,
+              () -> retiring.postEntities(request, List.of(write), false, false, false));
+      assertEquals(writeRejection.getEntityType(), RetiredNamesForTests.RETIRED_ENTITY_TYPE);
+
+      RetiredNameException deleteRejection =
+          expectThrows(
+              RetiredNameException.class,
+              () ->
+                  retiring.deleteEntities(
+                      request,
+                      new String[] {RetiredNamesForTests.RETIRED_ENTITY_URN},
+                      false,
+                      false));
+      assertTrue(
+          deleteRejection
+              .getMessage()
+              .contains("SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_IMMEDIATE_DELETE_TOMBSTONES"));
+    }
+    verifyNoInteractions(entityService);
   }
 
   /** The batch goes to the hard delete service in order; its results are the response. */

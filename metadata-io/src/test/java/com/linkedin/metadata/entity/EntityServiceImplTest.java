@@ -94,11 +94,13 @@ import com.linkedin.metadata.run.AspectRowSummary;
 import com.linkedin.metadata.schemafields.sideeffects.SchemaFieldSideEffect;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.PegasusUtils;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataGuard;
 import com.linkedin.metadata.utils.UnknownDataHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingModes;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeLog;
@@ -2279,6 +2281,78 @@ public class EntityServiceImplTest {
     // Don't try to use the capturedBatch since the method should never be called
     // Instead, verify the defaultAspectsCreated count in results is 0
     assertEquals(0, results.get(0).defaultAspectsCreated);
+  }
+
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testRestoreIndicesSkipsRowsOfRetiredNamesAndRestoresTheRest(
+      UnknownDataHandlingModes.Mode mode) throws Exception {
+    mode.use();
+    EntityRegistry registry = spy(TestOperationContexts.defaultEntityRegistry());
+    doReturn(RetiredNamesForTests.TOMBSTONE).when(registry).getRetiredNames();
+    OperationContext context =
+        spy(TestOperationContexts.systemContextNoSearchAuthorization(registry));
+    MetricUtils metrics = mock(MetricUtils.class);
+    when(context.getMetricUtils()).thenReturn(Optional.of(metrics));
+    String status = RecordUtils.toJsonString(new Status().setRemoved(false));
+    PartitionedStream<EbeanAspectV2> rows = mock(PartitionedStream.class);
+    when(rows.partition(anyInt()))
+        .thenReturn(
+            Stream.of(
+                Stream.of(
+                    aspectRow(RetiredNamesForTests.DATASET_URN, STATUS_ASPECT_NAME, status),
+                    aspectRow(
+                        RetiredNamesForTests.DATASET_URN,
+                        RetiredNamesForTests.RETIRED_ASPECT,
+                        "{}"),
+                    aspectRow(
+                        RetiredNamesForTests.RETIRED_ENTITY_URN, STATUS_ASPECT_NAME, status))));
+    AspectDao aspectDao = mock(AspectDao.class);
+    when(aspectDao.streamAspectBatches(any(), any(), any()))
+        .thenAnswer(
+            inv ->
+                ((Function<PartitionedStream<EbeanAspectV2>, Object>) inv.getArgument(2))
+                    .apply(rows));
+    EntityServiceImpl service =
+        new EntityServiceImpl(
+            aspectDao, mockEventProducer, mock(PreProcessHooks.class), testConfig(), metricUtils);
+
+    List<RestoreIndicesResult> results =
+        service.restoreIndices(
+            context,
+            new RestoreIndicesArgs()
+                .start(0)
+                .limit(100)
+                .batchSize(3)
+                .batchDelayMs(0L)
+                .createDefaultAspects(false),
+            message -> {});
+
+    // The retired rows are left for the cleanup step; the rest of their batch is restored.
+    assertEquals(results.size(), 1);
+    assertEquals(results.get(0).rowsMigrated, 1);
+    verify(mockEventProducer)
+        .produceMetadataChangeLog(
+            any(OperationContext.class),
+            eq(UrnUtils.getUrn(RetiredNamesForTests.DATASET_URN)),
+            any(),
+            any());
+    verify(mockEventProducer, times(1))
+        .produceMetadataChangeLog(any(OperationContext.class), any(), any(), any());
+    verify(metrics, times(2)).increment(EntityUtils.class, UnknownDataGuard.SKIPPED_METRIC, 1);
+  }
+
+  private EbeanAspectV2 aspectRow(String urn, String aspectName, String metadata) {
+    return new EbeanAspectV2(
+        urn,
+        aspectName,
+        0L,
+        metadata,
+        new Timestamp(System.currentTimeMillis()),
+        TEST_AUDIT_STAMP.getActor().toString(),
+        null,
+        RecordUtils.toJsonString(SystemMetadataUtils.createDefaultSystemMetadata()));
   }
 
   /**

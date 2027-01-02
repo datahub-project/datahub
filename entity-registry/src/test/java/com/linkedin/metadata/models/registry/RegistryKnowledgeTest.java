@@ -88,6 +88,27 @@ public class RegistryKnowledgeTest {
   }
 
   @Test
+  public void testNestedUnknownEntityTypeNamesTheTypeTheKeyHolds() {
+    assertEquals(
+        RegistryKnowledge.nestedUnknownEntityType(
+            registry,
+            UrnUtils.getUrn("urn:li:dataset:(urn:li:entityFromNewerBuild:x,name,PROD)"),
+            NEWER_VERSION_TYPE),
+        Optional.of("entityFromNewerBuild"));
+    // The urn's own type isn't registered, so its key can't be read.
+    assertEquals(
+        RegistryKnowledge.nestedUnknownEntityType(
+            registry, UrnUtils.getUrn("urn:li:entityFromNewerBuild:x"), NEWER_VERSION_TYPE),
+        Optional.empty());
+    assertEquals(
+        RegistryKnowledge.nestedUnknownEntityType(
+            registry,
+            UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,name,PROD)"),
+            NEWER_VERSION_TYPE),
+        Optional.empty());
+  }
+
+  @Test
   public void testReferencesUnknownEntityTypeIgnoresUrnShapedTextInStringKeyFields() {
     // datasetKey.name and both chartKey fields are strings: urn-shaped text there is no reference.
     assertFalse(

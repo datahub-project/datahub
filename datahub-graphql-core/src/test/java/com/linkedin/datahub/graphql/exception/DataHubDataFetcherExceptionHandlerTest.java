@@ -2,24 +2,38 @@ package com.linkedin.datahub.graphql.exception;
 
 import static org.testng.Assert.*;
 
+import com.datahub.context.OperationFingerprint;
 import com.datahub.util.exception.DatabaseTransactionConflictException;
+import com.linkedin.common.Owner;
+import com.linkedin.common.OwnerArray;
+import com.linkedin.common.Ownership;
+import com.linkedin.common.OwnershipType;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.events.metadata.ChangeType;
+import com.linkedin.metadata.aspect.AspectRetriever;
+import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
+import com.linkedin.metadata.aspect.batch.ChangeMCP;
+import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
+import com.linkedin.metadata.aspect.validation.RetiredEntityReferenceValidator;
 import com.linkedin.metadata.entity.GraphReferenceLimitExceededException;
+import com.linkedin.metadata.entity.validation.RetiredNameException;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.graph.LineageTimeoutException;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.search.QueryEmbeddingException;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateFailClosedException;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateNoAnchorException;
 import com.linkedin.metadata.service.async.delete.PartialHardDeleteException;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
 import graphql.execution.DataFetcherExceptionHandlerParameters;
 import graphql.execution.DataFetcherExceptionHandlerResult;
 import graphql.execution.ResultPath;
 import graphql.language.SourceLocation;
 import io.datahubproject.metadata.exception.ActorAccessException;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.concurrent.CompletionException;
@@ -967,5 +981,72 @@ public class DataHubDataFetcherExceptionHandlerTest {
 
     assertEquals(labelError.getExtensions().get("versionSnapshotCode"), "LABEL_EXISTS");
     assertEquals(labelError.getExtensions().get("retryable"), false);
+  }
+
+  @Test
+  public void testWriteAddingReferenceToRetiredTypeIsABadRequestNamingIt()
+      throws ExecutionException, InterruptedException {
+    EntityRegistry registry = Mockito.spy(TestOperationContexts.defaultEntityRegistry());
+    Mockito.doReturn(RetiredNamesForTests.TOMBSTONE).when(registry).getRetiredNames();
+    AspectRetriever aspectRetriever = Mockito.mock(AspectRetriever.class);
+    Mockito.when(aspectRetriever.getEntityRegistry()).thenReturn(registry);
+    RetrieverContext retrieverContext = Mockito.mock(RetrieverContext.class);
+    Mockito.when(retrieverContext.getAspectRetriever()).thenReturn(aspectRetriever);
+    ChangeMCP item = Mockito.mock(ChangeMCP.class);
+    Mockito.when(item.getUrn()).thenReturn(UrnUtils.getUrn(RetiredNamesForTests.DATASET_URN));
+    Mockito.when(item.getAspectName()).thenReturn("ownership");
+    Mockito.when(item.getChangeType()).thenReturn(ChangeType.UPSERT);
+    Mockito.when(item.getRecordTemplate())
+        .thenReturn(
+            new Ownership()
+                .setOwners(
+                    new OwnerArray(
+                        List.of(
+                            new Owner()
+                                .setOwner(UrnUtils.getUrn(RetiredNamesForTests.RETIRED_ENTITY_URN))
+                                .setType(OwnershipType.DATAOWNER)))));
+    ValidationExceptionCollection rejected = ValidationExceptionCollection.newCollection();
+    new RetiredEntityReferenceValidator()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(RetiredEntityReferenceValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(List.of("UPSERT"))
+                .supportedEntityAspectNames(List.of(AspectPluginConfig.EntityAspectName.ALL))
+                .build())
+        .validatePreCommit(OperationFingerprint.EMPTY, List.of(item), retrieverContext)
+        .forEach(rejected::addException);
+    // Resolvers wrap the ingest failure, as they do any other validation failure.
+    Mockito.when(mockParameters.getException())
+        .thenReturn(
+            new RuntimeException(
+                "Failed to update the entity",
+                new com.linkedin.metadata.entity.validation.ValidationException(rejected)));
+
+    DataHubGraphQLError error =
+        (DataHubGraphQLError) handler.handleException(mockParameters).get().getErrors().get(0);
+
+    assertEquals(error.getErrorCode(), 400);
+    assertTrue(
+        error.getMessage().contains(RetiredNamesForTests.RETIRED_ENTITY_URN), error.getMessage());
+  }
+
+  @Test
+  public void testRetiredNameWriteIsABadRequestSayingItWasRetired()
+      throws ExecutionException, InterruptedException {
+    // Resolvers wrap the ingest failure, as they do any other validation failure.
+    for (RetiredNameException retired :
+        List.of(
+            new RetiredNameException("oldThing", null),
+            new RetiredNameException("dataset", "chartInfo"))) {
+      Mockito.when(mockParameters.getException())
+          .thenReturn(new RuntimeException("Failed to update the entity", retired));
+
+      DataHubGraphQLError error =
+          (DataHubGraphQLError) handler.handleException(mockParameters).get().getErrors().get(0);
+      assertEquals(error.getErrorCode(), 400);
+      assertEquals(error.getMessage(), retired.getMessage());
+      assertTrue(error.getMessage().contains("retired"), error.getMessage());
+    }
   }
 }

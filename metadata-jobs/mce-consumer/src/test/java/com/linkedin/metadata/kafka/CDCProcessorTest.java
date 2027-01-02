@@ -3,6 +3,7 @@ package com.linkedin.metadata.kafka;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -17,8 +18,12 @@ import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.kafka.pause.ConsumerPauseSupport;
 import com.linkedin.metadata.kafka.util.KafkaListenerUtil;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
 import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataGuard;
+import com.linkedin.metadata.utils.UnknownDataHandlingModes;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
+import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
@@ -672,5 +677,36 @@ public class CDCProcessorTest {
         .thenReturn(java.util.Optional.of(schemaField));
 
     assertTrue(cdcProcessor.mclFromCDCRecord(record).isEmpty());
+  }
+
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testRowOfRetiredNameIsSkippedBeforeDeserializing(UnknownDataHandlingModes.Mode mode)
+      throws Exception {
+    mode.use();
+    MetricUtils metricUtils = mock(MetricUtils.class);
+    when(mockOperationContext.getMetricUtils()).thenReturn(Optional.of(metricUtils));
+    when(mockEntityRegistry.getRetiredNames()).thenReturn(RetiredNamesForTests.TOMBSTONE);
+    // A write of a retired entity type, and a delete of a retired aspect's row such as the cleanup
+    // step makes. Neither is parsed: their metadata isn't valid JSON.
+    JsonNode retiredEntityWrite =
+        OBJECT_MAPPER.readTree(
+            "{\"after\": {\"urn\": \""
+                + RetiredNamesForTests.RETIRED_ENTITY_URN
+                + "\", \"aspect\": \"status\", \"version\": 0, \"metadata\": \"{not json\","
+                + " \"createdon\": 1700000000000, \"createdby\": \"urn:li:corpuser:x\"}}");
+    JsonNode retiredAspectDelete =
+        OBJECT_MAPPER.readTree(
+            "{\"before\": {\"urn\": \""
+                + RetiredNamesForTests.DATASET_URN
+                + "\", \"aspect\": \""
+                + RetiredNamesForTests.RETIRED_ASPECT
+                + "\", \"version\": 0, \"metadata\": \"{not json\","
+                + " \"createdon\": 1700000000000, \"createdby\": \"urn:li:corpuser:x\"}}");
+
+    assertTrue(cdcProcessor.mclFromCDCRecord(retiredEntityWrite).isEmpty());
+    assertTrue(cdcProcessor.mclFromCDCRecord(retiredAspectDelete).isEmpty());
+    verify(metricUtils, times(2)).increment(CDCProcessor.class, UnknownDataGuard.SKIPPED_METRIC, 1);
   }
 }

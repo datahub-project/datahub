@@ -4,13 +4,16 @@ import com.datahub.util.exception.DatabaseTransactionConflictException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
 import com.linkedin.metadata.dao.throttle.APIThrottleException;
+import com.linkedin.metadata.entity.validation.RetiredNameException;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.throttle.ThrottleResponseHeaderWriter;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import graphql.parser.InvalidSyntaxException;
 import io.datahubproject.metadata.exception.ActorAccessException;
+import io.datahubproject.openapi.controller.GenericEntitiesController;
 import io.datahubproject.openapi.exception.InvalidUrnException;
+import io.datahubproject.openapi.exception.RetiredNameNotFoundException;
 import io.datahubproject.openapi.exception.UnauthorizedException;
 import io.datahubproject.openapi.exception.UnprocessableEntityException;
 import io.opentelemetry.api.trace.Span;
@@ -47,6 +50,9 @@ import org.springframework.web.servlet.mvc.support.DefaultHandlerExceptionResolv
 @ControllerAdvice(
     basePackages = {"io.datahubproject.openapi", "com.datahub.graphql", "com.datahub.auth"})
 public class GlobalControllerExceptionHandler extends DefaultHandlerExceptionResolver {
+
+  /** {@link GenericEntitiesController#NOT_FOUND_HEADER} for a retired entity type or aspect. */
+  public static final String RETIRED_NOT_FOUND_REASON = "RETIRED";
 
   private static final Pattern JAVA_CLASS_PATTERN =
       Pattern.compile(
@@ -139,6 +145,14 @@ public class GlobalControllerExceptionHandler extends DefaultHandlerExceptionRes
   public static ResponseEntity<Map<String, String>> handleUnauthorizedException(
       UnauthorizedException e) {
     return new ResponseEntity<>(Map.of("error", e.getMessage()), HttpStatus.FORBIDDEN);
+  }
+
+  @ExceptionHandler(RetiredNameNotFoundException.class)
+  public static ResponseEntity<Map<String, String>> handleRetiredNameNotFoundException(
+      RetiredNameNotFoundException e) {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .header(GenericEntitiesController.NOT_FOUND_HEADER, RETIRED_NOT_FOUND_REASON)
+        .body(Map.of("error", e.getMessage()));
   }
 
   @ExceptionHandler(ActorAccessException.class)
@@ -260,6 +274,13 @@ public class GlobalControllerExceptionHandler extends DefaultHandlerExceptionRes
             .equals(e.getValidationExceptionCollection().getSubTypes())) {
       log.info(
           "Conditional write precondition failed for request:{} - {}",
+          request.getRequestURI(),
+          e.getMessage());
+    } else if (e instanceof RetiredNameException) {
+      // The client named an entity type or aspect the registry retired: its mistake, not a server
+      // fault, so no stack trace.
+      log.warn(
+          "Write or delete of a retired name rejected for request:{} - {}",
           request.getRequestURI(),
           e.getMessage());
     } else {

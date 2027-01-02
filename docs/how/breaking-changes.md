@@ -15,6 +15,24 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Retired entity types and aspects read as gone, and writes can't add them
+
+**Affected:** deployments whose `entity-registry.yml` lists entity types or aspects under `retired`, and clients that write or delete data of a retired entity type or aspect. A registry with no `retired` section behaves as before.
+
+**Before:** a retired name was read like any other name the registry doesn't know: it was left out only while `UNKNOWN_ENTITY_ASPECT_TOLERANCE_ENABLED` was on.
+
+**Now:**
+
+- **Reads:** retired names read as gone whatever the tolerance flags say. Searches leave retired entity types out, and a search or scroll that names only retired types returns nothing instead of searching every type. Batch reads, relationship and lineage results and GraphQL lists leave out urns of a retired type, or whose key nests one. In GraphQL a stored reference to a retired entity type maps to `OTHER`, structured property definitions leave retired types out of `entityTypes` and `typeQualifier.allowedTypes`, and an incident none of whose entities can be shown loads as missing instead of failing the query. The v2 timeseries endpoint answers a retired aspect with a 400, not a 500.
+- **Writes keep, but can't add, references to a retired entity type.** References the request leaves out are kept, since reads drop them. A write that adds a urn of a retired type, or a urn that nests one, to any aspect is a validation error: 400 on OpenAPI, a `BAD_REQUEST` error on GraphQL, and 422 on Rest.li. The same applies to entity type names and urns in policy criteria and the legacy `resources` fields, to structured property definitions (`entityTypes`, `typeQualifier.allowedTypes`, urn `allowedValues`), and to urn-typed structured property values. Timeseries aspects have no stored value to keep a reference from, so any urn of a retired type in one is rejected.
+- **Deletes of a retired name through the API fail** instead of succeeding without deleting anything: OpenAPI `DELETE` answers 400, and the Rest.li `delete` action and an `ingestProposal` with change type `DELETE` answer 422. An OpenAPI entity delete whose `aspects` list names a retired aspect fails as a whole.
+- **Consumers and indexing skip retired names:** the metadata change consumers (Kafka and Postgres queue), CDC processing, search and graph indexing and restore indices skip data that names a retired entity type or aspect. A skipped proposal isn't sent to the failure topic. The incidents summary hook skips an entity of a retired type and still updates the record's other entities.
+- **Metrics:** skips are still counted in the `unknown_to_registry_skipped` JMX counter, which now also counts retired names, and are also exported as `unknown_to_registry_skipped_total` with a `site` tag and a `reason` tag: `retired` for a retired name, `unknown` for anything else.
+- **Search V3 index builds:** the shared V3 mapping keeps a retired aspect's mapping until the index is rebuilt for another reason. Retiring a name doesn't start a reindex; removing one without a tombstone still does.
+- A separate write path lets system code inside GMS or the system update job remove stored references to retired entity types, reading the aspect as stored and writing it back only if no other write changed it in between. API requests, the metadata change consumers and user sessions can't use it.
+
+**What to do:** stop writing data of a retired entity type or aspect. To alert on unknown data outside a rollback, alert on `unknown_to_registry_skipped_total{reason="unknown"}`; skips with `reason="retired"` are expected while producers still send a retired name.
+
 ### Entity registry: retired entity types and aspects
 
 **Affected:** deployments with plugin entity registries, custom `EntityRegistry` implementations, and developers who remove an entity type or aspect from `entity-registry.yml`.

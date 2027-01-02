@@ -308,7 +308,8 @@ public class EntityUtils {
                           raw.getAspect())) {
                     return null;
                   }
-                  if (!handling().toleratesUnknownEntityAspect()) {
+                  if (!handling()
+                      .toleratesUnknown(entityRegistry, urn.getEntityType(), raw.getAspect())) {
                     // Strict handling fails on an unknown entity type or aspect, as before.
                     final AspectSpec aspectSpec =
                         handling()

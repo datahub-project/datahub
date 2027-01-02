@@ -21,12 +21,15 @@ import com.linkedin.metadata.models.registry.EntityRegistry;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Predicate;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
 /** Container shapes the shipped aspects don't all exercise: maps, unions and nested records. */
 public class UnknownEntityUrnStripperTest {
+
+  private static final Predicate<String> ANY_UNKNOWN_TYPE = entityType -> true;
 
   private static final String KNOWN = "urn:li:dataset:d";
   private static final String UNKNOWN = "urn:li:entityFromNewerBuild:x";
@@ -72,7 +75,7 @@ public class UnknownEntityUrnStripperTest {
                 "nested", new DataMap(Map.of("target", UNKNOWN, "note", "n")),
                 "label", UNKNOWN));
 
-    int removed = UnknownEntityUrnStripper.strip(record(data), registry());
+    int removed = UnknownEntityUrnStripper.strip(record(data), registry(), ANY_UNKNOWN_TYPE);
 
     assertEquals(removed, 3);
     assertEquals(data.getDataMap("byName"), new DataMap(Map.of("a", KNOWN)));
@@ -101,7 +104,7 @@ public class UnknownEntityUrnStripperTest {
                         "urnShapedName", "urn:li:dataset:(" + PLATFORM + "," + UNKNOWN + ",PROD)",
                         "text", "urn:li:dataset:(" + PLATFORM + ",see " + UNKNOWN + ",PROD)"))));
 
-    assertEquals(UnknownEntityUrnStripper.strip(record(data), registry()), 1);
+    assertEquals(UnknownEntityUrnStripper.strip(record(data), registry(), ANY_UNKNOWN_TYPE), 1);
     assertEquals(
         data.getDataMap("byName").keySet(), java.util.Set.of("known", "urnShapedName", "text"));
   }
@@ -110,7 +113,7 @@ public class UnknownEntityUrnStripperTest {
   public void testRequiredUrnUpToTheRootIsLeftForValidation() {
     DataMap data = new DataMap(Map.of("owner", UNKNOWN));
 
-    assertEquals(UnknownEntityUrnStripper.strip(record(data), registry()), 0);
+    assertEquals(UnknownEntityUrnStripper.strip(record(data), registry(), ANY_UNKNOWN_TYPE), 0);
     assertTrue(data.containsKey("owner"));
   }
 
@@ -122,10 +125,14 @@ public class UnknownEntityUrnStripperTest {
     DataMap known = new DataMap(Map.of("owner", KNOWN, "label", UNKNOWN));
 
     assertTrue(
-        UnknownEntityUrnStripper.referencesUnknownEntityType(record(unknownRoot), registry()));
+        UnknownEntityUrnStripper.referencesUnknownEntityType(
+            record(unknownRoot), registry(), ANY_UNKNOWN_TYPE));
     assertTrue(
-        UnknownEntityUrnStripper.referencesUnknownEntityType(record(unknownNested), registry()));
-    assertFalse(UnknownEntityUrnStripper.referencesUnknownEntityType(record(known), registry()));
+        UnknownEntityUrnStripper.referencesUnknownEntityType(
+            record(unknownNested), registry(), ANY_UNKNOWN_TYPE));
+    assertFalse(
+        UnknownEntityUrnStripper.referencesUnknownEntityType(
+            record(known), registry(), ANY_UNKNOWN_TYPE));
     assertEquals(unknownNested.getDataMap("byName").size(), 1);
   }
 
@@ -143,7 +150,7 @@ public class UnknownEntityUrnStripperTest {
                 "byName",
                 new DataMap(Map.of("a", nestedKnown, "b", nestedUnknown))));
 
-    assertEquals(UnknownEntityUrnStripper.strip(record(data), registry()), 1);
+    assertEquals(UnknownEntityUrnStripper.strip(record(data), registry(), ANY_UNKNOWN_TYPE), 1);
     assertEquals(data.getDataMap("byName"), new DataMap(Map.of("a", nestedKnown)));
   }
 
@@ -165,7 +172,7 @@ public class UnknownEntityUrnStripperTest {
                         // A malformed nested urn is left for validation to reject.
                         "malformedParent", "urn:li:schemaField:(urn:li::x,col)"))));
 
-    assertEquals(UnknownEntityUrnStripper.strip(record(data), registry()), 1);
+    assertEquals(UnknownEntityUrnStripper.strip(record(data), registry(), ANY_UNKNOWN_TYPE), 1);
     assertEquals(
         data.getDataMap("byName").keySet(), java.util.Set.of("fieldText", "malformedParent"));
   }

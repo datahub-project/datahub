@@ -38,7 +38,9 @@ import com.google.common.collect.ImmutableList;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.datahub.util.RecordUtils;
 import com.linkedin.data.template.LongMap;
+import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.entity.Entity;
 import com.linkedin.entity.FilterExistingUrnsRequest;
@@ -50,11 +52,15 @@ import com.linkedin.metadata.browse.BrowseResultEntityArray;
 import com.linkedin.metadata.entity.DeleteEntityService;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.HardDeleteService;
+import com.linkedin.metadata.entity.NewModelUtils;
+import com.linkedin.metadata.entity.validation.ValidationApiUtils;
+import com.linkedin.metadata.entity.validation.RetiredNameException;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.graph.GraphService;
 import com.linkedin.metadata.graph.LineageDirection;
 import com.linkedin.metadata.models.EntitySpecUtils;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.query.AutoCompleteEntity;
 import com.linkedin.metadata.query.AutoCompleteEntityArray;
 import com.linkedin.metadata.query.AutoCompleteResult;
@@ -379,6 +385,8 @@ public class EntityResource extends CollectionResourceTaskTemplate<String, Entit
             systemOperationContext, RequestContext.builder().buildRestli(actorUrnStr, getContext(),
                     ACTION_INGEST, urn.getEntityType()).withUsageOperation(UsageOperation.METADATA_INGEST), authorizer, authentication, true);
 
+    rejectIfRetired(opContext, urn);
+
     if (!EntityAuthorizationUtils.isAPIAuthorizedUpsertUrns(opContext, List.of(urn))) {
       throw new RestLiServiceException(
           HttpStatus.S_403_FORBIDDEN, "User " + actorUrnStr + " is unauthorized to edit entity " + urn);
@@ -389,6 +397,7 @@ public class EntityResource extends CollectionResourceTaskTemplate<String, Entit
     } catch (ValidationException e) {
       throw new RestLiServiceException(HttpStatus.S_422_UNPROCESSABLE_ENTITY, e);
     }
+    rejectRetiredAspects(opContext, entity);
 
     SystemMetadata systemMetadata = generateSystemMetadataIfEmpty(providedSystemMetadata);
 
@@ -425,6 +434,8 @@ public class EntityResource extends CollectionResourceTaskTemplate<String, Entit
                 .withUsageQuantity(entities.length),
             authorizer, authentication, true);
 
+    urns.forEach(urn -> rejectIfRetired(opContext, urn));
+
     if (!EntityAuthorizationUtils.isAPIAuthorizedUpsertUrns(opContext, urns)) {
       throw new RestLiServiceException(
           HttpStatus.S_403_FORBIDDEN, "User " + actorUrnStr +  " is unauthorized to edit entities.");
@@ -436,6 +447,10 @@ public class EntityResource extends CollectionResourceTaskTemplate<String, Entit
       } catch (ValidationException e) {
         throw new RestLiServiceException(HttpStatus.S_422_UNPROCESSABLE_ENTITY, e);
       }
+    }
+    // Before any snapshot is written: they are written one at a time.
+    for (Entity entity : entities) {
+      rejectRetiredAspects(opContext, entity);
     }
 
     final AuditStamp auditStamp =
@@ -461,6 +476,34 @@ public class EntityResource extends CollectionResourceTaskTemplate<String, Entit
           return null;
         },
         MetricRegistry.name(this.getClass(), "batchIngest"));
+  }
+
+  /**
+   * Rejects a write of a retired entity type, of a urn whose key holds one, or of an aspect retired
+   * from it, with a 422 saying it was retired. Snapshot ingest would reject it when the write's
+   * items are built; checking here also comes before authorization, which can't evaluate a type the
+   * registry no longer holds.
+   */
+  private static void rejectIfRetired(@Nonnull OperationContext opContext, @Nonnull Urn urn) {
+    reject(ValidationApiUtils.findRetiredForUrn(opContext.getEntityRegistry(), urn, null));
+  }
+
+  private static void reject(@Nonnull java.util.Optional<RetiredNameException> retired) {
+    retired.ifPresent(e -> {
+      throw new RestLiServiceException(HttpStatus.S_422_UNPROCESSABLE_ENTITY, e.getMessage());
+    });
+  }
+
+  /** As {@link #rejectIfRetired} for each aspect of a snapshot that passed schema validation. */
+  private static void rejectRetiredAspects(@Nonnull OperationContext opContext, @Nonnull Entity entity) {
+    final RecordTemplate snapshot = RecordUtils.getSelectedRecordTemplateFromUnion(entity.getValue());
+    final String entityType = com.datahub.util.ModelUtils.getUrnFromSnapshot(snapshot).getEntityType();
+    NewModelUtils.getAspectsFromSnapshot(snapshot)
+        .forEach(
+            aspect ->
+                reject(
+                    ValidationApiUtils.findRetired(
+                        opContext.getEntityRegistry(), entityType, aspect.getFirst())));
   }
 
   @Action(name = ACTION_SEARCH)
@@ -553,7 +596,7 @@ public class EntityResource extends CollectionResourceTaskTemplate<String, Entit
           () -> searchService.emptySearchResult(start, count),
           "searchAcrossEntities");
     }
-    if (onlyUnknownEntityTypes(entities, entityList)) {
+    if (onlyUnknownEntityTypes(opContext.getEntityRegistry(), entities, entityList)) {
       // Every requested type is unknown to the registry (e.g. named by a client built for a newer
       // version, after a rollback). An empty list would otherwise mean "search every type".
       return RestliUtils.toTask(
@@ -666,7 +709,7 @@ public class EntityResource extends CollectionResourceTaskTemplate<String, Entit
           () -> searchService.emptyScrollResult(count),
           "scrollAcrossEntities");
     }
-    if (onlyUnknownEntityTypes(entities, entityList)) {
+    if (onlyUnknownEntityTypes(opContext.getEntityRegistry(), entities, entityList)) {
       // See searchAcrossEntities: never widen a request for unknown types to every type.
       return RestliUtils.toTask(
           opContext,
@@ -1143,6 +1186,15 @@ public class EntityResource extends CollectionResourceTaskTemplate<String, Entit
             systemOperationContext, RequestContext.builder().buildRestli(auth.getActor().toUrnStr(), getContext(),
                     ACTION_DELETE, urn.getEntityType()).withUsageOperation(UsageOperation.ENTITY_DELETE), authorizer, auth, true);
 
+    // A delete of a retired entity type or aspect is rejected: the system-update cleanup deletes
+    // that data. Authorization can't evaluate a type the registry no longer holds, so this comes
+    // first. It is safe unauthorized: it touches nothing and reveals nothing beyond the retired names.
+    ValidationApiUtils.findRetiredForUrn(opContext.getEntityRegistry(), urn, aspectName)
+        .ifPresent(retired -> {
+          throw new RestLiServiceException(
+              HttpStatus.S_422_UNPROCESSABLE_ENTITY, retired.getDeleteMessage());
+        });
+
     if (!isAPIAuthorizedEntityUrns(
             opContext,
             DELETE,
@@ -1549,13 +1601,17 @@ public class EntityResource extends CollectionResourceTaskTemplate<String, Entit
 
   /**
    * True when the caller named entity types but none of them is in the registry. Always false when
-   * unknown data is not tolerated, which keeps the search across every type.
+   * no named type is tolerated (unknown data isn't, and none is retired), which keeps the search
+   * across every type.
    */
   private static boolean onlyUnknownEntityTypes(
-      @Nullable final String[] requested, @Nonnull final List<String> known) {
-    return handling().toleratesUnknownEntityAspect()
-        && namesEntityTypes(requested)
-        && known.isEmpty();
+      @Nonnull final EntityRegistry registry,
+      @Nullable final String[] requested,
+      @Nonnull final List<String> known) {
+    return namesEntityTypes(requested)
+        && known.isEmpty()
+        && Arrays.stream(requested)
+            .anyMatch(entityType -> handling().toleratesUnknown(registry, entityType, null));
   }
 
   private static boolean namesEntityTypes(@Nullable final String[] requested) {

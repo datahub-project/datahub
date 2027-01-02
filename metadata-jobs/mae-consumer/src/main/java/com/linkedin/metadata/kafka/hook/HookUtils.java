@@ -4,7 +4,11 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.utils.EntityKeyUtils;
+import com.linkedin.metadata.utils.UnknownDataGuard;
 import com.linkedin.mxe.MetadataChangeLog;
+import io.datahubproject.metadata.context.OperationContext;
+import java.util.Collection;
+import java.util.List;
 import javax.annotation.Nonnull;
 import lombok.extern.slf4j.Slf4j;
 
@@ -28,6 +32,27 @@ public class HookUtils {
     }
     // Extract an URN from the Log Event.
     return EntityKeyUtils.getUrnFromLog(event, entitySpec.getKeyAspectSpec());
+  }
+
+  /**
+   * For a hook that writes to the entities a record names: false, after counting and logging the
+   * skip through {@code guard}, when {@code target}'s entity type is retired (see {@link
+   * UnknownDataGuard#admitTarget}). The hook skips that target and handles the others.
+   */
+  public static boolean admitsTarget(
+      @Nonnull OperationContext opContext,
+      @Nonnull final UnknownDataGuard guard,
+      @Nonnull final Urn target) {
+    return guard.admitTarget(opContext.getEntityRegistry(), opContext.getMetricUtils(), target);
+  }
+
+  /** The targets {@link #admitsTarget} admits, in their order. */
+  @Nonnull
+  public static List<Urn> admittedTargets(
+      @Nonnull OperationContext opContext,
+      @Nonnull final UnknownDataGuard guard,
+      @Nonnull final Collection<Urn> targets) {
+    return targets.stream().filter(target -> admitsTarget(opContext, guard, target)).toList();
   }
 
   private HookUtils() {}

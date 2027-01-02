@@ -60,6 +60,7 @@ import io.datahubproject.openapi.generated.OwnershipAspectResponseV2;
 import io.datahubproject.openapi.generated.SortOrder;
 import io.datahubproject.openapi.generated.StatusAspectRequestV2;
 import io.datahubproject.openapi.generated.StatusAspectResponseV2;
+import io.datahubproject.openapi.util.MappingUtil;
 import io.datahubproject.openapi.util.OpenApiEntitiesUtil;
 import io.datahubproject.openapi.util.SearchTemplateFlags;
 import io.datahubproject.openapi.v1.entities.EntitiesController;
@@ -303,6 +304,9 @@ public class EntityApiDelegateImpl<I, O, S> {
             _authorizationChain,
             auth,
             true);
+    // Before authorization, like the other delete APIs, and before anything is deleted:
+    // deleteEntities rejects a retired urn too, but only after the aspect is gone.
+    MappingUtil.rejectRetiredDelete(opContext.getEntityRegistry(), entityUrn, aspect);
     if (!EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
         opContext, DELETE, List.of(entityUrn))) {
       throw new UnauthorizedException(

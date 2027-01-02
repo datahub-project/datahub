@@ -1,28 +1,41 @@
 package com.linkedin.datahub.graphql.types.structuredproperty;
 
 import static com.linkedin.metadata.Constants.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertThrows;
 
 import com.linkedin.common.AuditStamp;
+import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.data.template.StringArrayMap;
+import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.EntityType;
+import com.linkedin.datahub.graphql.generated.EntityTypeEntity;
 import com.linkedin.datahub.graphql.generated.PropertyCardinality;
 import com.linkedin.datahub.graphql.generated.StructuredPropertyEntity;
 import com.linkedin.entity.Aspect;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.EnvelopedAspectMap;
+import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.models.registry.RetiredNames;
+import com.linkedin.metadata.models.registry.TombstoneOrigin;
+import com.linkedin.metadata.models.registry.config.Retired;
+import com.linkedin.metadata.models.registry.config.RetiredEntity;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingModes;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PropertyValue;
 import com.linkedin.structured.PropertyValueArray;
+import io.datahubproject.metadata.context.OperationContext;
+import java.util.List;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
@@ -33,6 +46,8 @@ public class StructuredPropertyMapperTest {
   private static final Urn TEST_DATA_TYPE_URN = UrnUtils.getUrn("urn:li:dataType:datahub.string");
   private static final Urn TEST_ENTITY_TYPE_URN =
       UrnUtils.getUrn("urn:li:entityType:datahub.dataset");
+  private static final Urn CHART_ENTITY_TYPE_URN =
+      UrnUtils.getUrn("urn:li:entityType:datahub.chart");
 
   @Test
   public void testMapFull() throws Exception {
@@ -88,6 +103,75 @@ public class StructuredPropertyMapperTest {
     assertEquals(
         mapped.getDefinition().getEntityTypes().get(0).getUrn(),
         "urn:li:entityType:datahub.dataset");
+  }
+
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testRetiredEntityTypesAreLeftOut(UnknownDataHandlingModes.Mode mode)
+      throws Exception {
+    mode.use();
+    EntityResponse entityResponse = responseNamingDatasetAndChart();
+
+    StructuredPropertyEntity mapped =
+        StructuredPropertyMapper.map(
+            contextRetiring(
+                RetiredNames.of(
+                    new Retired(List.of(RetiredEntity.fromName("chart")), null),
+                    TombstoneOrigin.CORE)),
+            entityResponse);
+
+    assertEquals(
+        urns(mapped.getDefinition().getEntityTypes()), List.of(TEST_ENTITY_TYPE_URN.toString()));
+    assertEquals(
+        urns(mapped.getDefinition().getTypeQualifier().getAllowedTypes()),
+        List.of(TEST_ENTITY_TYPE_URN.toString()));
+  }
+
+  @Test
+  public void testNothingRetiredKeepsEveryEntityType() throws Exception {
+    List<String> both = List.of(TEST_ENTITY_TYPE_URN.toString(), CHART_ENTITY_TYPE_URN.toString());
+
+    for (QueryContext context : new QueryContext[] {null, contextRetiring(RetiredNames.EMPTY)}) {
+      StructuredPropertyEntity mapped =
+          StructuredPropertyMapper.map(context, responseNamingDatasetAndChart());
+
+      assertEquals(urns(mapped.getDefinition().getEntityTypes()), both);
+      assertEquals(urns(mapped.getDefinition().getTypeQualifier().getAllowedTypes()), both);
+    }
+  }
+
+  private EntityResponse responseNamingDatasetAndChart() throws Exception {
+    com.linkedin.structured.StructuredPropertyDefinition definition = createFullDefinition();
+    definition.setEntityTypes(new UrnArray(List.of(TEST_ENTITY_TYPE_URN, CHART_ENTITY_TYPE_URN)));
+    StringArrayMap typeQualifier = new StringArrayMap();
+    typeQualifier.put(
+        "allowedTypes",
+        new StringArray(
+            List.of(TEST_ENTITY_TYPE_URN.toString(), CHART_ENTITY_TYPE_URN.toString())));
+    definition.setTypeQualifier(typeQualifier);
+    EntityResponse entityResponse = new EntityResponse();
+    entityResponse.setUrn(TEST_URN);
+    EnvelopedAspectMap aspectMap = new EnvelopedAspectMap();
+    aspectMap.put(
+        STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
+        new EnvelopedAspect().setValue(new Aspect(definition.data())));
+    entityResponse.setAspects(aspectMap);
+    return entityResponse;
+  }
+
+  private static List<String> urns(List<EntityTypeEntity> entityTypes) {
+    return entityTypes.stream().map(EntityTypeEntity::getUrn).toList();
+  }
+
+  private static QueryContext contextRetiring(RetiredNames retiredNames) {
+    EntityRegistry entityRegistry = mock(EntityRegistry.class);
+    when(entityRegistry.getRetiredNames()).thenReturn(retiredNames);
+    OperationContext opContext = mock(OperationContext.class);
+    when(opContext.getEntityRegistry()).thenReturn(entityRegistry);
+    QueryContext context = mock(QueryContext.class);
+    when(context.getOperationContext()).thenReturn(opContext);
+    return context;
   }
 
   @AfterMethod

@@ -20,6 +20,7 @@ import com.linkedin.aspect.IngestProposalBatchResponse;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.EntityResponseArray;
+import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.EnvelopedAspect;
 import com.linkedin.metadata.aspect.EnvelopedAspectArray;
 import com.linkedin.metadata.aspect.VersionedAspect;
@@ -31,6 +32,7 @@ import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.IngestResult;
 import com.linkedin.metadata.entity.PersistedAspects;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
+import com.linkedin.metadata.entity.validation.ValidationApiUtils;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.query.filter.SortCriterion;
 import com.linkedin.metadata.resources.operations.Utils;
@@ -344,7 +346,18 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
 
     // A proposal for an entity type the registry doesn't know (e.g. sent by a client built for a
     // newer version) is a bad request; the authorization checks below would fail on it with a 500.
+    // One that writes a retired name is rejected as retired, as the batch builder would. One that
+    // deletes a retired name is rejected too, since the system-update cleanup deletes that data;
+    // the batch builder still skips one that reaches it, such as from a queue consumer.
     for (MetadataChangeProposal mcp : metadataChangeProposals) {
+      ValidationApiUtils.findRetired(opContext.getEntityRegistry(), mcp)
+          .ifPresent(retired -> {
+            throw new RestLiServiceException(
+                HttpStatus.S_422_UNPROCESSABLE_ENTITY,
+                ChangeType.DELETE.equals(mcp.getChangeType())
+                    ? retired.getDeleteMessage()
+                    : retired.getMessage());
+          });
       if (mcp.getEntityType() != null
           && opContext.getEntityRegistry().findEntitySpec(mcp.getEntityType()).isEmpty()) {
         throw new RestLiServiceException(

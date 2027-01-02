@@ -6,6 +6,8 @@ import static org.testng.Assert.*;
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.template.StringArray;
+import com.linkedin.data.template.StringArrayMap;
 import com.linkedin.entity.Aspect;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
@@ -364,5 +366,38 @@ public class StructuredPropertyUtilsTest {
                 OperationFingerprint.EMPTY, "structuredProperties.score", retriever)
             .orElseThrow(),
         "structuredProperties.score");
+  }
+
+  @Test
+  public void testValuesHoldUrnsOf() {
+    // A urn property holds urns of the types its allowedTypes names, in either form and any case.
+    StructuredPropertyDefinition allowing =
+        urnProperty(
+            new StringArray(
+                "urn:li:entityType:datahub.constraint", "urn:li:entityType:dataset", "not a urn"));
+    assertTrue(StructuredPropertyUtils.valuesHoldUrnsOf(allowing, "constraint"));
+    assertTrue(StructuredPropertyUtils.valuesHoldUrnsOf(allowing, "Dataset"));
+    assertFalse(StructuredPropertyUtils.valuesHoldUrnsOf(allowing, "chart"));
+
+    // Without allowedTypes, of every type.
+    assertTrue(
+        StructuredPropertyUtils.valuesHoldUrnsOf(
+            new StructuredPropertyDefinition()
+                .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.urn")),
+            "constraint"));
+    assertTrue(StructuredPropertyUtils.valuesHoldUrnsOf(urnProperty(new StringArray()), "chart"));
+
+    // A string property's values are text, whatever they read like.
+    assertFalse(
+        StructuredPropertyUtils.valuesHoldUrnsOf(
+            new StructuredPropertyDefinition()
+                .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.string")),
+            "constraint"));
+  }
+
+  private static StructuredPropertyDefinition urnProperty(StringArray allowedTypes) {
+    return new StructuredPropertyDefinition()
+        .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.urn"))
+        .setTypeQualifier(new StringArrayMap(Map.of("allowedTypes", allowedTypes)));
   }
 }

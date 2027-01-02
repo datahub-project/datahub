@@ -40,6 +40,7 @@ import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
 import com.linkedin.metadata.entity.ebean.PartitionedStream;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs;
 import com.linkedin.metadata.entity.storage.PrimaryStorageResolver;
+import com.linkedin.metadata.models.registry.RetiredNames;
 import com.linkedin.metadata.query.ExtraInfo;
 import com.linkedin.metadata.query.ExtraInfoArray;
 import com.linkedin.metadata.query.ListResultMetadata;
@@ -508,7 +509,13 @@ public class CassandraAspectDao implements AspectDao, AspectMigrationsDao {
     // While unknown data is tolerated, rows of aspects this registry doesn't know (written by a
     // newer version before a rollback) must go too, or they come back after re-upgrading. Deleting
     // by registry aspect name can't reach them, so delete by urn instead.
-    if (handling().toleratesUnknownEntityAspect()) {
+    if (handling().toleratesUnknown(opContext.getEntityRegistry(), entityType, null)) {
+      return deleteUrnKeeping(urn, keyAspectName, keptAspectNames);
+    }
+    // Rows of an aspect retired from the type stay until the system-update cleanup removes them,
+    // and the registry no longer lists it. Its tombstone matches without regard to case, so its
+    // spelling may not be the stored one: delete by urn too.
+    if (hasAspectsRetiredFrom(opContext, entityType)) {
       return deleteUrnKeeping(urn, keyAspectName, keptAspectNames);
     }
 
@@ -563,6 +570,14 @@ public class CassandraAspectDao implements AspectDao, AspectMigrationsDao {
     }
 
     return -1;
+  }
+
+  /** Whether the registry retired an aspect from the entity type. */
+  private static boolean hasAspectsRetiredFrom(
+      @Nonnull final OperationContext opContext, @Nonnull final String entityType) {
+    final String typeKey = RetiredNames.key(entityType);
+    return opContext.getEntityRegistry().getRetiredNames().getAspects().stream()
+        .anyMatch(retired -> RetiredNames.key(retired.getEntity()).equals(typeKey));
   }
 
   /**

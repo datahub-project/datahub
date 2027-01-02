@@ -35,6 +35,9 @@ import javax.annotation.Nullable;
  */
 public final class TolerantHandling implements UnknownDataHandling {
 
+  // References to any entity type the registry doesn't know count, a newer version's or not.
+  private static final Predicate<String> EVERY_UNKNOWN_ENTITY_TYPE = entityType -> true;
+
   /** Tolerates both kinds, and every unknown entity type. */
   public static final TolerantHandling INSTANCE =
       new TolerantHandling(true, true, entityType -> true);
@@ -193,7 +196,9 @@ public final class TolerantHandling implements UnknownDataHandling {
   @Override
   public int stripUnknownReferences(
       @Nonnull final RecordTemplate aspect, @Nonnull final EntityRegistry registry) {
-    return unknownEntityAspectTolerance ? UnknownEntityUrnStripper.strip(aspect, registry) : 0;
+    return unknownEntityAspectTolerance
+        ? UnknownEntityUrnStripper.strip(aspect, registry, EVERY_UNKNOWN_ENTITY_TYPE)
+        : 0;
   }
 
   @Nonnull
@@ -201,9 +206,15 @@ public final class TolerantHandling implements UnknownDataHandling {
   public UnknownReferenceMerger.MergeResult mergeStoredReferences(
       @Nonnull final RecordTemplate request,
       @Nonnull final Supplier<RecordTemplate> stored,
-      @Nonnull final EntityRegistry registry) {
+      @Nonnull final EntityRegistry registry,
+      final boolean removesRetiredReferences) {
     return unknownEntityAspectTolerance
-        ? UnknownReferenceMerger.merge(request, stored.get(), registry)
+        ? UnknownReferenceMerger.merge(
+            request,
+            stored.get(),
+            registry,
+            EVERY_UNKNOWN_ENTITY_TYPE,
+            RetiredNameChecks.removableEntityTypes(registry, removesRetiredReferences))
         : UnknownReferenceMerger.MergeResult.NONE;
   }
 
@@ -218,7 +229,7 @@ public final class TolerantHandling implements UnknownDataHandling {
   public UnknownEntityUrnStripper.StripResult stripReporting(
       @Nonnull final RecordTemplate aspect, @Nonnull final EntityRegistry registry) {
     return unknownEntityAspectTolerance
-        ? UnknownEntityUrnStripper.stripReporting(aspect, registry)
+        ? UnknownEntityUrnStripper.stripReporting(aspect, registry, EVERY_UNKNOWN_ENTITY_TYPE)
         : UnknownEntityUrnStripper.StripResult.NONE;
   }
 
@@ -226,7 +237,8 @@ public final class TolerantHandling implements UnknownDataHandling {
   public boolean aspectReferencesUnknownEntityType(
       @Nonnull final RecordTemplate aspect, @Nonnull final EntityRegistry registry) {
     return unknownEntityAspectTolerance
-        && UnknownEntityUrnStripper.referencesUnknownEntityType(aspect, registry);
+        && UnknownEntityUrnStripper.referencesUnknownEntityType(
+            aspect, registry, EVERY_UNKNOWN_ENTITY_TYPE);
   }
 
   @Override
@@ -250,6 +262,15 @@ public final class TolerantHandling implements UnknownDataHandling {
 
   @Override
   public boolean toleratesUnknownEntityAspect() {
+    return unknownEntityAspectTolerance;
+  }
+
+  @Override
+  public boolean toleratesUnknown(
+      @Nonnull final EntityRegistry registry,
+      @Nullable final String entityType,
+      @Nullable final String aspectName) {
+    // A retired name is the wrapper's (see RetiredNameSkippingHandling).
     return unknownEntityAspectTolerance;
   }
 

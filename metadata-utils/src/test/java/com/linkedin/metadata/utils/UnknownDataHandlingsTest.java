@@ -1,10 +1,14 @@
 package com.linkedin.metadata.utils;
 
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
+import com.linkedin.metadata.models.registry.EntityRegistry;
+import java.util.Optional;
 import java.util.ServiceLoader;
 import org.testng.ITestClass;
 import org.testng.ITestNGListener;
@@ -29,10 +33,10 @@ public class UnknownDataHandlingsTest {
     UnknownDataHandlings.install(ENTITY_ONLY);
 
     UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
-    assertSame(UnknownDataHandlings.handling(), TolerantHandling.INSTANCE);
+    assertSame(UnknownDataHandlingsForTests.unwrapped(), TolerantHandling.INSTANCE);
 
     UnknownDataHandlingsForTests.reset();
-    assertSame(UnknownDataHandlings.handling(), ENTITY_ONLY);
+    assertSame(UnknownDataHandlingsForTests.unwrapped(), ENTITY_ONLY);
     // Still installed: different flags still fail.
     assertThrows(
         IllegalStateException.class,
@@ -41,12 +45,12 @@ public class UnknownDataHandlingsTest {
 
   @Test
   public void testStrictUntilInstalled() {
-    assertSame(UnknownDataHandlings.handling(), StrictHandling.INSTANCE);
+    assertSame(UnknownDataHandlingsForTests.unwrapped(), StrictHandling.INSTANCE);
 
     UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
     UnknownDataHandlingsForTests.reset();
 
-    assertSame(UnknownDataHandlings.handling(), StrictHandling.INSTANCE);
+    assertSame(UnknownDataHandlingsForTests.unwrapped(), StrictHandling.INSTANCE);
   }
 
   @Test
@@ -55,7 +59,49 @@ public class UnknownDataHandlingsTest {
 
     UnknownDataHandlings.install(TolerantHandling.of(true, false, t -> false));
 
-    assertSame(UnknownDataHandlings.handling(), ENTITY_ONLY);
+    assertSame(UnknownDataHandlingsForTests.unwrapped(), ENTITY_ONLY);
+  }
+
+  @Test
+  public void testInstalledHandlingSkipsRetiredNames() {
+    EntityRegistry registry = mock(EntityRegistry.class);
+    when(registry.getRetiredNames()).thenReturn(RetiredNamesForTests.TOMBSTONE);
+    UnknownDataHandlings.install(StrictHandling.INSTANCE);
+
+    assertFalse(
+        UnknownDataHandlings.handling()
+            .admit(
+                UnknownDataGuard.forSite(UnknownDataHandlingsTest.class, "test row"),
+                registry,
+                Optional.empty(),
+                RetiredNamesForTests.RETIRED_ENTITY_TYPE,
+                null,
+                RetiredNamesForTests.RETIRED_ENTITY_URN));
+  }
+
+  @Test
+  public void testUninstalledHandlingSkipsRetiredNamesAsAnInstalledOneDoes() {
+    EntityRegistry registry = mock(EntityRegistry.class);
+    when(registry.getRetiredNames()).thenReturn(RetiredNamesForTests.TOMBSTONE);
+    UnknownDataGuard site = UnknownDataGuard.forSite(UnknownDataHandlingsTest.class, "test row");
+    UnknownDataHandling handling = UnknownDataHandlings.handling();
+
+    assertFalse(
+        handling.admitUrn(
+            site, registry, Optional.empty(), RetiredNamesForTests.RETIRED_ENTITY_URN, null));
+    // A name the handling tolerates must also resolve through it, as a rollback looks its spec up.
+    assertTrue(
+        handling.toleratesUnknown(
+            registry,
+            RetiredNamesForTests.RETIRED_ASPECT_ENTITY_TYPE,
+            RetiredNamesForTests.RETIRED_ASPECT));
+    assertTrue(
+        handling
+            .aspectSpecForData(
+                registry,
+                RetiredNamesForTests.RETIRED_ASPECT_ENTITY_TYPE,
+                RetiredNamesForTests.RETIRED_ASPECT)
+            .isEmpty());
   }
 
   @Test
@@ -66,7 +112,7 @@ public class UnknownDataHandlingsTest {
 
     new UnknownDataHandlingIsolationListener().onAfterClass(mock(ITestClass.class));
 
-    assertSame(UnknownDataHandlings.handling(), ENTITY_ONLY);
+    assertSame(UnknownDataHandlingsForTests.unwrapped(), ENTITY_ONLY);
   }
 
   @Test

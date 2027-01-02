@@ -1,5 +1,8 @@
 package com.linkedin.metadata.utils;
 
+import static com.linkedin.metadata.utils.RetiredNamesForTests.RETIRED_ASPECT;
+import static com.linkedin.metadata.utils.RetiredNamesForTests.RETIRED_ASPECT_ENTITY_TYPE;
+import static com.linkedin.metadata.utils.RetiredNamesForTests.RETIRED_ENTITY_TYPE;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -17,6 +20,7 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import java.util.Locale;
 import java.util.Optional;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
@@ -107,6 +111,25 @@ public class StrictHandlingTest {
     assertFalse(handling.aspectReferencesUnknownEntityType(aspect, untouched));
     assertEquals(aspect, new Status().setRemoved(false));
     verifyNoInteractions(untouched);
+  }
+
+  @Test
+  public void testToleratesOnlyRetiredNamesOnceWrapped() {
+    EntityRegistry retiring = mock(EntityRegistry.class);
+    when(retiring.getRetiredNames()).thenReturn(RetiredNamesForTests.TOMBSTONE);
+    // Installed handlings are always wrapped; the wrapper answers for retired names.
+    UnknownDataHandling wrapped = RetiredNameSkippingHandling.wrap(handling);
+
+    assertFalse(handling.toleratesUnknown(retiring, RETIRED_ENTITY_TYPE, null));
+    assertTrue(wrapped.toleratesUnknown(retiring, RETIRED_ENTITY_TYPE, null));
+    assertTrue(
+        wrapped.toleratesUnknown(retiring, RETIRED_ENTITY_TYPE.toUpperCase(Locale.ROOT), "status"));
+    assertTrue(wrapped.toleratesUnknown(retiring, RETIRED_ASPECT_ENTITY_TYPE, RETIRED_ASPECT));
+    // An aspect is retired only from the entity type it was retired from.
+    assertFalse(wrapped.toleratesUnknown(retiring, "chart", RETIRED_ASPECT));
+    assertFalse(wrapped.toleratesUnknown(retiring, RETIRED_ASPECT_ENTITY_TYPE, null));
+    assertFalse(wrapped.toleratesUnknown(retiring, "entityFromNewerBuild", null));
+    assertFalse(wrapped.toleratesUnknown(retiring, null, RETIRED_ASPECT));
   }
 
   @Test

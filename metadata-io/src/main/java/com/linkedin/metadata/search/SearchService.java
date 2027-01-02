@@ -7,6 +7,7 @@ import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
 import com.linkedin.data.template.LongMap;
 import com.linkedin.metadata.config.ConfigUtils;
 import com.linkedin.metadata.config.search.SearchServiceConfiguration;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.query.filter.SortCriterion;
 import com.linkedin.metadata.search.cache.EntityDocCountCache;
@@ -207,16 +208,22 @@ public class SearchService {
           MetricUtils.DROPWIZARD_NAME,
           MetricUtils.name(this.getClass(), "getNonEmptyEntities"));
     }
-    if (!handling().toleratesUnknownEntityAspect()) {
+    final EntityRegistry registry = opContext.getEntityRegistry();
+    if (lowercaseEntities.stream()
+        .noneMatch(entity -> handling().toleratesUnknown(registry, entity, null))) {
       return lowercaseEntities;
     }
 
     // Entity types this registry doesn't know (e.g. requested by a client built for a newer version
-    // after a rollback) can't be searched; drop them instead of failing the whole request. If none
-    // remain, callers return an empty result rather than searching every type.
+    // after a rollback, or retired) can't be searched; drop them instead of failing the whole
+    // request. If none remain, callers return an empty result rather than searching every type.
+    // When unknown data isn't tolerated, only retired types are dropped.
     final List<String> knownEntities =
         lowercaseEntities.stream()
-            .filter(entity -> opContext.getEntityRegistry().findEntitySpec(entity).isPresent())
+            .filter(
+                entity ->
+                    !handling().toleratesUnknown(registry, entity, null)
+                        || registry.findEntitySpec(entity).isPresent())
             .collect(Collectors.toList());
     if (knownEntities.size() < lowercaseEntities.size()) {
       final List<String> unknownEntities =

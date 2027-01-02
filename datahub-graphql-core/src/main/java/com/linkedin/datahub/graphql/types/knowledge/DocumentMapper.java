@@ -1,7 +1,5 @@
 package com.linkedin.datahub.graphql.types.knowledge;
 
-import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
-
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -32,6 +30,7 @@ import com.linkedin.datahub.graphql.types.common.mappers.DataPlatformInstanceAsp
 import com.linkedin.datahub.graphql.types.common.mappers.DocumentationMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.InstitutionalMemoryMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.OwnershipMapper;
+import com.linkedin.datahub.graphql.types.common.mappers.util.KnownEntities;
 import com.linkedin.datahub.graphql.types.common.mappers.util.SystemMetadataUtils;
 import com.linkedin.datahub.graphql.types.common.mappers.util.UnknownEnumValues;
 import com.linkedin.datahub.graphql.types.domain.DomainAssociationMapper;
@@ -89,7 +88,7 @@ public class DocumentMapper {
     result.setLastIngested(lastIngested);
 
     if (docInfo != null) {
-      result.setInfo(mapDocumentInfo(docInfo, entityUrn));
+      result.setInfo(mapDocumentInfo(context, docInfo, entityUrn));
     }
 
     // Map the standalone semanticText aspect (curated embedding-source text) into contents,
@@ -249,7 +248,9 @@ public class DocumentMapper {
 
   /** Maps the Document Info PDL model to the GraphQL model */
   private static DocumentInfo mapDocumentInfo(
-      final com.linkedin.knowledge.DocumentInfo info, final Urn entityUrn) {
+      @Nullable final QueryContext context,
+      final com.linkedin.knowledge.DocumentInfo info,
+      final Urn entityUrn) {
     final DocumentInfo result = new DocumentInfo();
 
     if (info.hasTitle()) {
@@ -279,21 +280,20 @@ public class DocumentMapper {
 
     // Map related assets - create stubs that will be resolved by GraphQL batch loaders
     if (info.hasRelatedAssets()) {
-      result.setRelatedAssets(
-          info.getRelatedAssets().stream()
-              .map(
-                  asset -> {
-                    final DocumentRelatedAsset assetInfo = new DocumentRelatedAsset();
-                    assetInfo.setAsset(
-                        com.linkedin.datahub.graphql.types.common.mappers.UrnToEntityMapper.map(
-                            null, asset.getAsset()));
-                    return assetInfo;
-                  })
-              // Skip assets of entity types the registry doesn't know (e.g. after a rollback).
-              .filter(
-                  assetInfo ->
-                      assetInfo.getAsset() != null || !handling().toleratesUnknownEntityAspect())
-              .collect(java.util.stream.Collectors.toList()));
+      final java.util.List<DocumentRelatedAsset> relatedAssets = new java.util.ArrayList<>();
+      for (com.linkedin.knowledge.RelatedAsset asset : info.getRelatedAssets()) {
+        final DocumentRelatedAsset assetInfo = new DocumentRelatedAsset();
+        assetInfo.setAsset(
+            com.linkedin.datahub.graphql.types.common.mappers.UrnToEntityMapper.map(
+                null, asset.getAsset()));
+        // Skip assets of entity types the registry doesn't know (e.g. after a rollback), or
+        // retired.
+        if (assetInfo.getAsset() != null
+            || !KnownEntities.toleratesUnknown(context, asset.getAsset())) {
+          relatedAssets.add(assetInfo);
+        }
+      }
+      result.setRelatedAssets(relatedAssets);
     }
 
     // Map related documents - create stubs that will be resolved by GraphQL batch loaders

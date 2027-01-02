@@ -1,7 +1,5 @@
 package com.linkedin.datahub.graphql.resolvers.incident;
 
-import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
-
 import com.linkedin.common.urn.Urn;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
@@ -117,18 +115,15 @@ public class EntityIncidentsResolver
             for (Urn urn : incidentUrns) {
               entityResult.add(entities.getOrDefault(urn, null));
             }
+            // Incident.entity is non-null: an incident none of whose entities GraphQL can
+            // represent would null itself and this list, so it is left out while unknown data is
+            // tolerated, or when all its entities are of retired types (see
+            // KnownEntities.mayHaveOmittedAll). Otherwise every incident is kept, as before.
             final List<Incident> incidents =
                 entityResult.stream()
                     .filter(Objects::nonNull)
-                    .map(i -> IncidentMapper.map(context, i))
-                    // Incident.entity is non-null: while unknown data is tolerated, an incident
-                    // none of whose entities GraphQL can represent (e.g. all of a type only a newer
-                    // version knows) would null itself and this list, so it is left out. Strict
-                    // handling keeps every incident, as before.
-                    .filter(
-                        incident ->
-                            incident.getEntity() != null
-                                || !handling().toleratesUnknownEntityAspect())
+                    .map(i -> IncidentMapper.mapIfRepresentable(context, i))
+                    .filter(Objects::nonNull)
                     .collect(Collectors.toList());
 
             // Step 4: Package and return result

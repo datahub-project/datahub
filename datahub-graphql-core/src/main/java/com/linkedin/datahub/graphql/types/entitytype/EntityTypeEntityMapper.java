@@ -42,21 +42,25 @@ public class EntityTypeEntityMapper implements ModelMapper<EntityResponse, Entit
     if (result.getInfo() != null) {
       result
           .getInfo()
-          .setType(EntityTypeUrnMapper.getEntityTypeOrOther(entityResponse.getUrn().toString()));
+          .setType(
+              EntityTypeUrnMapper.getEntityTypeOrOther(
+                  context, entityResponse.getUrn().toString()));
     } else if (handling().toleratesUnknownEntityAspect()) {
       // An entity type a newer version added has no type entity here; info is non-null in GraphQL.
-      result.setInfo(fallbackInfo(entityResponse));
+      result.setInfo(fallbackInfo(context, entityResponse));
     }
     return mappingHelper.getResult();
   }
 
   @Nonnull
-  private static EntityTypeInfo fallbackInfo(@Nonnull final EntityResponse entityResponse) {
+  private static EntityTypeInfo fallbackInfo(
+      @Nullable final QueryContext context, @Nonnull final EntityResponse entityResponse) {
     final String id = entityResponse.getUrn().getId();
     NO_TYPE_ENTITY.invalid(
         "entityTypeInfo", "no info for this entity type; shown as OTHER", entityResponse.getUrn());
     final EntityTypeInfo info = new EntityTypeInfo();
-    info.setType(EntityTypeUrnMapper.getEntityTypeOrOther(entityResponse.getUrn().toString()));
+    info.setType(
+        EntityTypeUrnMapper.getEntityTypeOrOther(context, entityResponse.getUrn().toString()));
     info.setQualifiedName(id);
     info.setDisplayName(id);
     return info;

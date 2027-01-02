@@ -427,7 +427,9 @@ public abstract class AbstractEntityCheck implements ConsistencyCheck {
    */
   protected static boolean isStoredByNewerVersion(
       @Nonnull CheckContext ctx, @Nonnull Urn urn, @Nonnull String aspectName) {
-    return handling().toleratesUnknownEntityAspect()
+    return handling()
+            .toleratesUnknown(
+                ctx.getOperationContext().getEntityRegistry(), urn.getEntityType(), aspectName)
         && ctx.getEntityService()
             .getLatestSystemAspect(ctx.getOperationContext(), urn, aspectName)
             .map(SystemAspect::isFromNewerVersion)

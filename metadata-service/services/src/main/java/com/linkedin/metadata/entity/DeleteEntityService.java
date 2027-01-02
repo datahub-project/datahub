@@ -697,10 +697,11 @@ public class DeleteEntityService {
     final Optional<EntitySpec> maybeRelatedEntitySpec =
         handling().entitySpecForData(opContext.getEntityRegistry(), relatedEntityName);
     // While unknown data is tolerated, an entity type this build does not know (e.g. a referrer
-    // written by a newer build before a version rollback) cannot have its aspects edited here: skip
-    // it instead of failing the whole reference cleanup. Otherwise the lookup fails as before.
+    // written by a newer build before a version rollback), or a retired one, cannot have its
+    // aspects edited here: skip it instead of failing the whole reference cleanup. Otherwise the
+    // lookup fails as before.
     if (maybeRelatedEntitySpec.isEmpty()) {
-      if (handling().toleratesUnknownEntityAspect()) {
+      if (handling().toleratesUnknown(opContext.getEntityRegistry(), relatedEntityName, null)) {
         // Its reference stays. It is counted per reference (one graph edge), by the referrer's
         // entity type, for the cleanup's warning and in the cascade's unknown_reference_left
         // outcome, so memory stays at one counter per type; the dry-run preview passes neither.

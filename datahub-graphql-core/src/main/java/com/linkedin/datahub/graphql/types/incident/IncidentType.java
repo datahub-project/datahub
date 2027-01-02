@@ -70,12 +70,17 @@ public class IncidentType
       }
       return gmsResults.stream()
           .map(
-              gmsResult ->
-                  gmsResult == null
-                      ? null
-                      : DataFetcherResult.<Incident>newResult()
-                          .data(IncidentMapper.map(context, gmsResult))
-                          .build())
+              gmsResult -> {
+                // An incident whose entity can't be represented, such as one of a retired type,
+                // resolves to null.
+                final Incident incident =
+                    gmsResult == null
+                        ? null
+                        : IncidentMapper.mapIfRepresentable(context, gmsResult);
+                return incident == null
+                    ? null
+                    : DataFetcherResult.<Incident>newResult().data(incident).build();
+              })
           .collect(Collectors.toList());
     } catch (Exception e) {
       throw new RuntimeException("Failed to batch load Incidents", e);

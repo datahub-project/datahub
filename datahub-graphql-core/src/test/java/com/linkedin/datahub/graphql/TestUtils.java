@@ -3,6 +3,7 @@ package com.linkedin.datahub.graphql;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
@@ -22,6 +23,8 @@ import com.linkedin.metadata.config.search.EntityTypeListConfig;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
+import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.models.registry.RetiredNames;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.r2.RemoteInvocationException;
 import io.datahubproject.metadata.context.AuthorizationContext;
@@ -45,6 +48,18 @@ public class TestUtils {
 
   public static QueryContext getMockAllowContext() {
     return getMockAllowContext("urn:li:corpuser:test");
+  }
+
+  /** A mock allow context whose entity registry retired the given entity types and aspects. */
+  public static QueryContext getMockAllowContextWithRetiredNames(
+      @Nonnull RetiredNames retiredNames) {
+    QueryContext context = getMockAllowContext();
+    EntityRegistry registry = spy(context.getOperationContext().getEntityRegistry());
+    doReturn(retiredNames).when(registry).getRetiredNames();
+    // Built before stubbing: building it calls the spy, which would interrupt the stubbing.
+    OperationContext opContext = TestOperationContexts.systemContextNoSearchAuthorization(registry);
+    when(context.getOperationContext()).thenReturn(opContext);
+    return context;
   }
 
   public static QueryContext getMockAllowContext(String actorUrn) {

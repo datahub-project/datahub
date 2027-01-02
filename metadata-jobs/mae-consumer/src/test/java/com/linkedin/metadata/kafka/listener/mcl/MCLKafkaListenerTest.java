@@ -14,10 +14,14 @@ import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.kafka.context.inbound.DefaultInboundBatchAffinityResolver;
 import com.linkedin.metadata.kafka.context.inbound.InboundContextResolver;
 import com.linkedin.metadata.kafka.hook.MetadataChangeLogHook;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.trace.TraceServiceImpl;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataGuard;
+import com.linkedin.metadata.utils.UnknownDataHandlingModes;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeLog;
@@ -326,10 +330,15 @@ public class MCLKafkaListenerTest {
     assertFalse(MCLKafkaListener.shouldSkipMcl(event, Map.of(), systemOperationContext));
   }
 
-  @Test
-  public void testMalformedUrnIsNotSkippedAndDoesNotThrow() throws Exception {
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testMalformedUrnIsNotSkippedAndDoesNotThrow(UnknownDataHandlingModes.Mode mode)
+      throws Exception {
+    mode.use();
     // Reading a malformed urn throws; the MCL must reach the hooks as before tolerance instead of
-    // failing the batch or the pgQueue poll it is in.
+    // failing the batch or the pgQueue poll it is in. Strict handling reads it too, for the check
+    // of retired names.
     MetadataChangeLog event = createTestMCL(ChangeType.UPSERT);
     event.data().put("entityUrn", "not-a-urn");
 
@@ -817,5 +826,57 @@ public class MCLKafkaListenerTest {
 
     @Override
     public void invoke(OperationContext operationContext, MetadataChangeLog event) {}
+  }
+
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testMclOfRetiredNameIsSkippedBeforeTheHooks(UnknownDataHandlingModes.Mode mode)
+      throws Exception {
+    mode.use();
+    listener.init(
+        retiredNamesContext(),
+        TEST_CONSUMER_GROUP,
+        Arrays.asList(mockHook1, mockHook2),
+        true,
+        Map.of(),
+        new InboundContextResolver(Collections.emptyList()),
+        new DefaultInboundBatchAffinityResolver());
+    MetadataChangeLog retiredAspect = createTestMCL(ChangeType.UPSERT);
+    retiredAspect.setAspectName(RetiredNamesForTests.RETIRED_ASPECT);
+    MetadataChangeLog retiredEntity = createTestMCL(ChangeType.DELETE);
+    retiredEntity.setEntityUrn(Urn.createFromString(RetiredNamesForTests.RETIRED_ENTITY_URN));
+    retiredEntity.setEntityType(RetiredNamesForTests.RETIRED_ENTITY_TYPE);
+
+    try (MockedStatic<EventUtils> eventUtils = mockStatic(EventUtils.class)) {
+      eventUtils
+          .when(() -> EventUtils.avroToPegasusMCL(any()))
+          .thenReturn(retiredAspect)
+          .thenReturn(retiredEntity);
+
+      // Acknowledged: consume returns normally, so the offset commits.
+      listener.consume(mockConsumerRecord);
+      listener.consume(mockConsumerRecord);
+    }
+
+    verify(mockHook1, never()).invoke(any(OperationContext.class), any(MetadataChangeLog.class));
+    verify(mockHook2, never()).invoke(any(OperationContext.class), any(MetadataChangeLog.class));
+    verify(metricUtils, times(2))
+        .increment(MCLKafkaListener.class, UnknownDataGuard.SKIPPED_METRIC, 1);
+  }
+
+  /** A system context whose registry holds the test tombstone, reporting to {@code metricUtils}. */
+  private OperationContext retiredNamesContext() {
+    EntityRegistry registry = spy(TestOperationContexts.defaultEntityRegistry());
+    doReturn(RetiredNamesForTests.TOMBSTONE).when(registry).getRetiredNames();
+    return TestOperationContexts.Builder.builder()
+        .entityRegistrySupplier(() -> registry)
+        .systemTelemetryContextSupplier(
+            () ->
+                SystemTelemetryContext.builder()
+                    .tracer(SystemTelemetryContext.TEST.getTracer())
+                    .metricUtils(metricUtils)
+                    .build())
+        .buildSystemContext();
   }
 }

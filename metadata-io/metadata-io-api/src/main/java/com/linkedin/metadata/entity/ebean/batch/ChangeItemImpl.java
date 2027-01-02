@@ -186,6 +186,11 @@ public class ChangeItemImpl implements ChangeMCP {
 
     @SneakyThrows
     public ChangeItemImpl build(AspectRetriever aspectRetriever) {
+      // First, whatever unknown-data tolerance says: a retired name is rejected as retired, not as
+      // an unknown or invalid one.
+      ValidationApiUtils.validateNotRetired(
+          aspectRetriever.getEntityRegistry(), this.urn, this.aspectName);
+
       if (this.changeType == null) {
         changeType(null); // Apply change type default
       }
@@ -261,6 +266,7 @@ public class ChangeItemImpl implements ChangeMCP {
     public ChangeItemImpl build(
         MetadataChangeProposal mcp, AuditStamp auditStamp, AspectRetriever aspectRetriever) {
 
+      ValidationApiUtils.validateNotRetired(aspectRetriever.getEntityRegistry(), mcp);
       // Validation includes: Urn, Entity, Aspect
       this.metadataChangeProposal =
           ValidationApiUtils.validateMCP(aspectRetriever.getEntityRegistry(), mcp);

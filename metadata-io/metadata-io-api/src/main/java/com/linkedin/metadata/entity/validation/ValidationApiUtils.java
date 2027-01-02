@@ -12,10 +12,12 @@ import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.models.registry.RegistryKnowledge;
+import com.linkedin.metadata.models.registry.RetiredNames;
 import com.linkedin.metadata.utils.EntityApiUtils;
 import com.linkedin.metadata.utils.EntityKeyUtils;
 import com.linkedin.metadata.utils.EntityRegistryUrnValidator;
 import com.linkedin.metadata.utils.RecordTemplateValidator;
+import com.linkedin.metadata.utils.RetiredTypeDeferringUrnValidator;
 import com.linkedin.metadata.utils.UnknownDataGuard;
 import com.linkedin.metadata.utils.UnknownTypeDeferringUrnValidator;
 import com.linkedin.metadata.utils.UrnValidationUtil;
@@ -197,6 +199,141 @@ public class ValidationApiUtils {
     return urn;
   }
 
+  /**
+   * The rejection for a write that names an entity type the registry retired, or an aspect it
+   * retired from that type, if the write names one. A null entity type is left to the urn and
+   * entity checks.
+   */
+  @Nonnull
+  public static Optional<RetiredNameException> findRetired(
+      @Nonnull final EntityRegistry entityRegistry,
+      @Nullable final String entityType,
+      @Nullable final String aspectName) {
+    if (entityType == null) {
+      return Optional.empty();
+    }
+    final RetiredNames retiredNames = RetiredNames.ofRegistry(entityRegistry);
+    if (retiredNames.isRetired(entityType)) {
+      return Optional.of(new RetiredNameException(entityType, null));
+    }
+    if (aspectName != null && retiredNames.isRetired(entityType, aspectName)) {
+      return Optional.of(new RetiredNameException(entityType, aspectName));
+    }
+    return Optional.empty();
+  }
+
+  /**
+   * As {@link #findRetired(EntityRegistry, String, String)} for a proposal: the entity type of its
+   * urn, then its {@code entityType}, each with its aspect, then a retired entity type its urn's
+   * key holds. A proposal that names its urn only through its key aspect is looked up by the urn
+   * that key gives, so it gets the same answer as one that names the urn.
+   */
+  @Nonnull
+  public static Optional<RetiredNameException> findRetired(
+      @Nonnull final EntityRegistry entityRegistry, @Nonnull final MetadataChangeProposal mcp) {
+    final String aspectName = mcp.hasAspectName() ? mcp.getAspectName() : null;
+    // A urn that can't be parsed is left to the urn check, which reports it.
+    final Urn urn = UnknownDataGuard.urnOrNull(mcp::getEntityUrn);
+    final Optional<RetiredNameException> byUrn =
+        urn == null
+            ? Optional.empty()
+            : findRetired(entityRegistry, urn.getEntityType(), aspectName);
+    return byUrn
+        .or(
+            () ->
+                findRetired(
+                    entityRegistry, mcp.hasEntityType() ? mcp.getEntityType() : null, aspectName))
+        .or(
+            () ->
+                findRetiredInKey(
+                    entityRegistry, urn != null ? urn : urnFromKeyOrNull(entityRegistry, mcp)));
+  }
+
+  /**
+   * The urn a proposal names only through its key aspect, without changing the proposal. Null when
+   * it carries a urn (even one that can't be parsed, which the urn check reports), has no key
+   * aspect, or its entity type isn't registered, or when the key can't be read: the proposal's own
+   * validation reports those, and a lookup must not throw where it is only asked about retired
+   * names.
+   */
+  @Nullable
+  private static Urn urnFromKeyOrNull(
+      @Nonnull final EntityRegistry entityRegistry, @Nonnull final MetadataChangeProposal mcp) {
+    if (mcp.hasEntityUrn() || !mcp.hasEntityKeyAspect() || !mcp.hasEntityType()) {
+      return null;
+    }
+    try {
+      return entityRegistry
+          .findEntitySpec(mcp.getEntityType())
+          .map(entitySpec -> EntityKeyUtils.getUrnFromProposal(mcp, entitySpec.getKeyAspectSpec()))
+          .orElse(null);
+    } catch (RuntimeException e) {
+      return null;
+    }
+  }
+
+  /**
+   * The rejection for a write to {@code urn}, or to its aspect when one is named: the urn's entity
+   * type, the aspect retired from it, or a retired entity type the urn's key holds.
+   */
+  @Nonnull
+  public static Optional<RetiredNameException> findRetiredForUrn(
+      @Nonnull final EntityRegistry entityRegistry,
+      @Nonnull final Urn urn,
+      @Nullable final String aspectName) {
+    return findRetired(entityRegistry, urn.getEntityType(), aspectName)
+        .or(() -> findRetiredInKey(entityRegistry, urn));
+  }
+
+  /**
+   * The rejection for a urn whose key holds an entity type the registry retired (e.g. {@code
+   * urn:li:schemaField:(urn:li:constraint:c1,col)} once {@code constraint} is retired), whatever
+   * unknown-data tolerance says: such a urn names part of an entity that is gone, and the cleanup
+   * step deletes its data. A null urn, or one whose own type isn't registered, holds none.
+   */
+  @Nonnull
+  public static Optional<RetiredNameException> findRetiredInKey(
+      @Nonnull final EntityRegistry entityRegistry, @Nullable final Urn urn) {
+    final RetiredNames retiredNames = RetiredNames.ofRegistry(entityRegistry);
+    if (urn == null || retiredNames.getEntities().isEmpty()) {
+      return Optional.empty();
+    }
+    return RegistryKnowledge.nestedUnknownEntityType(entityRegistry, urn, retiredNames::isRetired)
+        .map(entityType -> new RetiredNameException(entityType, null));
+  }
+
+  /**
+   * Rejects a write that names a retired entity type or aspect, or whose urn's key holds a retired
+   * entity type ({@link #findRetiredInKey}), whatever unknown-data tolerance says. The item
+   * builders call it before validating the urn, entity and aspect, so the error says the name was
+   * retired rather than that it is unknown.
+   *
+   * @throws RetiredNameException when the write names a retired name
+   */
+  public static void validateNotRetired(
+      @Nonnull final EntityRegistry entityRegistry,
+      @Nullable final Urn urn,
+      @Nullable final String aspectName) {
+    final Optional<RetiredNameException> retired =
+        urn == null ? Optional.empty() : findRetiredForUrn(entityRegistry, urn, aspectName);
+    if (retired.isPresent()) {
+      throw retired.get();
+    }
+  }
+
+  /**
+   * As {@link #validateNotRetired(EntityRegistry, Urn, String)} for a proposal.
+   *
+   * @throws RetiredNameException when the proposal names a retired name
+   */
+  public static void validateNotRetired(
+      @Nonnull final EntityRegistry entityRegistry, @Nonnull final MetadataChangeProposal mcp) {
+    final Optional<RetiredNameException> retired = findRetired(entityRegistry, mcp);
+    if (retired.isPresent()) {
+      throw retired.get();
+    }
+  }
+
   @Nonnull
   public static EntitySpec validateEntity(
       @Nonnull EntityRegistry entityRegistry, String entityType) {
@@ -220,7 +357,7 @@ public class ValidationApiUtils {
    */
   public static void validateKeyEntityTypes(
       @Nonnull EntityRegistry entityRegistry, @Nonnull final Urn urn) {
-    if (handling().toleratesUnknownEntityAspect()
+    if (handling().toleratesUnknown(entityRegistry, urn.getEntityType(), null)
         && RegistryKnowledge.referencesUnknownEntityType(entityRegistry, urn, entityType -> true)) {
       throw new ValidationException(
           String.format("Urn %s nests an entity type this version doesn't know", urn));
@@ -250,7 +387,9 @@ public class ValidationApiUtils {
    * them and rejected otherwise when the write is applied ({@link
    * com.linkedin.metadata.utils.UnknownReferenceMerger}). A timeseries aspect has no stored value
    * to keep them from, so it is validated in full, as is every aspect when unknown data isn't
-   * tolerated.
+   * tolerated, except for urns of retired entity types: like unknown ones, the pre-commit
+   * validators keep stored ones and reject any other. Timeseries writes don't run those validators,
+   * so their urns of retired types are rejected here.
    */
   public static void validateWrittenRecordTemplate(
       EntitySpec entitySpec,
@@ -258,12 +397,19 @@ public class ValidationApiUtils {
       Urn urn,
       @Nullable RecordTemplate aspect,
       @Nonnull AspectRetriever aspectRetriever) {
-    if (!handling().toleratesUnknownEntityAspect() || aspectSpec.isTimeseries()) {
+    if (!handling()
+            .toleratesUnknown(
+                aspectRetriever.getEntityRegistry(),
+                urn == null ? null : urn.getEntityType(),
+                aspectSpec.getName())
+        || aspectSpec.isTimeseries()) {
       validateRecordTemplate(
           entitySpec,
           urn,
           aspect,
-          new EntityRegistryUrnValidator(aspectRetriever.getEntityRegistry()),
+          aspectSpec.isTimeseries()
+              ? new EntityRegistryUrnValidator(aspectRetriever.getEntityRegistry())
+              : new RetiredTypeDeferringUrnValidator(aspectRetriever.getEntityRegistry()),
           aspectRetriever);
       return;
     }

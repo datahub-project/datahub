@@ -66,6 +66,18 @@ public final class RetiredNames {
   }
 
   /**
+   * The registry's tombstones, or {@link #EMPTY} when it returns none. {@link
+   * EntityRegistry#getRetiredNames} is declared non-null, but a mocked registry returns null, so
+   * code that checks data against the tombstones reads them through this: a registry without a list
+   * retires nothing.
+   */
+  @Nonnull
+  public static RetiredNames ofRegistry(@Nonnull final EntityRegistry registry) {
+    final RetiredNames retiredNames = registry.getRetiredNames();
+    return retiredNames == null ? EMPTY : retiredNames;
+  }
+
+  /**
    * The union of these tombstones and {@code other}'s. When both name the same entity type, or the
    * same aspect of an entity type, {@code other}'s entry wins and keeps this one's position, just
    * as the later registry wins in {@link MergedEntityRegistry}. The name keeps the origins of both,

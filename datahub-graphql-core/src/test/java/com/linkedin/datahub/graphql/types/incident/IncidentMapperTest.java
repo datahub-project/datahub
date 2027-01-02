@@ -16,6 +16,8 @@ import com.linkedin.common.urn.TagUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.SetMode;
+import com.linkedin.datahub.graphql.QueryContext;
+import com.linkedin.datahub.graphql.TestUtils;
 import com.linkedin.datahub.graphql.generated.CorpGroup;
 import com.linkedin.datahub.graphql.generated.CorpUser;
 import com.linkedin.datahub.graphql.generated.EntityType;
@@ -35,10 +37,13 @@ import com.linkedin.incident.IncidentState;
 import com.linkedin.incident.IncidentStatus;
 import com.linkedin.incident.IncidentType;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingModes;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import java.util.Collections;
+import java.util.List;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -296,6 +301,30 @@ public class IncidentMapperTest {
     assertEquals(incident.getEntity().getUrn(), dataset.toString());
   }
 
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testIncidentWhoseEntitiesWereAllOfRetiredTypesKeepsTheIncident(
+      UnknownDataHandlingModes.Mode mode) throws Exception {
+    mode.use();
+    // Reads strip references to retired entity types whatever the flags say, which can leave an
+    // incident without entities. Its entity is unset rather than failing the mapping.
+    EntityResponse entityResponse = createBaseEntityResponse();
+    EnvelopedAspect incidentAspect =
+        entityResponse.getAspects().get(Constants.INCIDENT_INFO_ASPECT_NAME);
+    IncidentInfo incidentInfo = new IncidentInfo(incidentAspect.getValue().data());
+    incidentInfo.setEntities(new com.linkedin.common.UrnArray());
+    incidentAspect.setValue(new Aspect(incidentInfo.data()));
+
+    Incident incident =
+        IncidentMapper.map(
+            TestUtils.getMockAllowContextWithRetiredNames(RetiredNamesForTests.TOMBSTONE),
+            entityResponse);
+
+    assertNotNull(incident);
+    assertNull(incident.getEntity());
+  }
+
   @Test
   public void testIncidentWithOnlyUnknownEntityTypesKeepsTheIncident() throws Exception {
     // A null incident would null the search hit or list that loaded it, so only entity is unset.
@@ -313,6 +342,79 @@ public class IncidentMapperTest {
     assertNotNull(incident);
     assertNull(incident.getEntity());
     assertEquals(incident.getTitle(), incidentInfo.getTitle());
+  }
+
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testMapIfRepresentableLeavesOutAnIncidentWithoutAnEntity(
+      UnknownDataHandlingModes.Mode mode) throws Exception {
+    mode.use();
+    // A loaded incident is returned as missing where map would leave its non-null entity unset.
+    EntityResponse entityResponse = createBaseEntityResponse();
+    EnvelopedAspect incidentAspect =
+        entityResponse.getAspects().get(Constants.INCIDENT_INFO_ASPECT_NAME);
+    IncidentInfo incidentInfo = new IncidentInfo(incidentAspect.getValue().data());
+    incidentInfo.setEntities(
+        new com.linkedin.common.UrnArray(
+            ImmutableList.of(UrnUtils.getUrn("urn:li:entityFromNewerBuild:x"))));
+    incidentAspect.setValue(new Aspect(incidentInfo.data()));
+
+    Incident incident = IncidentMapper.mapIfRepresentable(null, entityResponse);
+
+    if (mode.toleratesUnknownEntityAspect()) {
+      assertNull(incident);
+    } else {
+      // As map does, and as before: the incident is kept with the entity it can't map.
+      assertEquals(incident.getUrn(), "urn:li:incident:1");
+      assertEquals(incident.getTitle(), incidentInfo.getTitle());
+      assertNull(incident.getEntity());
+    }
+  }
+
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testMapIfRepresentableWithARetiredTypeLeavesOutOnlyIncidentsOfRetiredTypes(
+      UnknownDataHandlingModes.Mode mode) throws Exception {
+    mode.use();
+    QueryContext retiring =
+        TestUtils.getMockAllowContextWithRetiredNames(RetiredNamesForTests.TOMBSTONE);
+    Urn retired = UrnUtils.getUrn(RetiredNamesForTests.RETIRED_ENTITY_URN);
+    Urn fromNewerBuild = UrnUtils.getUrn("urn:li:entityFromNewerBuild:x");
+
+    assertNull(IncidentMapper.mapIfRepresentable(retiring, incidentOn(List.of(retired))));
+    // Reads strip references to retired types, which can leave an incident without entities.
+    assertNull(IncidentMapper.mapIfRepresentable(retiring, incidentOn(List.of())));
+    Incident unrelated =
+        IncidentMapper.mapIfRepresentable(retiring, incidentOn(List.of(fromNewerBuild)));
+    if (mode.toleratesUnknownEntityAspect()) {
+      assertNull(unrelated);
+    } else {
+      // As with nothing retired: the incident is kept with the entity it can't map.
+      assertNotNull(unrelated);
+      assertNull(unrelated.getEntity());
+    }
+  }
+
+  private EntityResponse incidentOn(List<Urn> entities) throws Exception {
+    EntityResponse entityResponse = createBaseEntityResponse();
+    EnvelopedAspect incidentAspect =
+        entityResponse.getAspects().get(Constants.INCIDENT_INFO_ASPECT_NAME);
+    IncidentInfo incidentInfo = new IncidentInfo(incidentAspect.getValue().data());
+    incidentInfo.setEntities(new com.linkedin.common.UrnArray(entities));
+    incidentAspect.setValue(new Aspect(incidentInfo.data()));
+    return entityResponse;
+  }
+
+  @Test
+  public void testMapIfRepresentableKeepsAnIncidentWithARepresentableEntity() throws Exception {
+    Incident incident = IncidentMapper.mapIfRepresentable(null, createBaseEntityResponse());
+
+    assertEquals(incident.getUrn(), "urn:li:incident:1");
+    assertEquals(
+        incident.getEntity().getUrn(),
+        "urn:li:dataset:(urn:li:dataPlatform:hive,db.incident,PROD)");
   }
 
   @Test

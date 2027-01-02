@@ -2,6 +2,7 @@ package com.linkedin.metadata.kafka.hook.incident;
 
 import static com.linkedin.metadata.Constants.*;
 import static com.linkedin.metadata.kafka.hook.EntityRegistryTestUtil.*;
+import static com.linkedin.metadata.kafka.hook.RetiredTargetsTestContexts.RETIRED_URN;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
@@ -24,8 +25,10 @@ import com.linkedin.incident.IncidentSourceType;
 import com.linkedin.incident.IncidentState;
 import com.linkedin.incident.IncidentStatus;
 import com.linkedin.incident.IncidentType;
+import com.linkedin.metadata.kafka.hook.RetiredTargetsTestContexts;
 import com.linkedin.metadata.service.IncidentService;
 import com.linkedin.metadata.utils.GenericRecordUtils;
+import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
@@ -375,6 +378,89 @@ public class IncidentsSummaryHookTest {
             eq(TEST_DATASET_2_URN),
             eq(expectedSummary),
             nullable(String.class));
+  }
+
+  @DataProvider(name = "incidentEventsWithRetiredNames")
+  public Object[][] incidentEventsWithRetiredNames() throws Exception {
+    IncidentInfo onRetiredAndDataset =
+        mockIncidentInfo(ImmutableList.of(RETIRED_URN, TEST_DATASET_URN), IncidentState.ACTIVE);
+    IncidentInfo onDataset =
+        mockIncidentInfo(ImmutableList.of(TEST_DATASET_URN), IncidentState.ACTIVE);
+    IncidentInfo wasOnRetiredAndDataset2 =
+        mockIncidentInfo(ImmutableList.of(RETIRED_URN, TEST_DATASET_2_URN), IncidentState.ACTIVE);
+    IncidentInfo onDatasets =
+        mockIncidentInfo(
+            ImmutableList.of(TEST_DATASET_URN, TEST_DATASET_2_URN), IncidentState.ACTIVE);
+    return new Object[][] {
+      // Update: added to the dataset's summary.
+      {
+        onRetiredAndDataset,
+        buildMetadataChangeLog(
+            TEST_INCIDENT_URN, INCIDENT_INFO_ASPECT_NAME, ChangeType.UPSERT, onRetiredAndDataset),
+        List.of(TEST_DATASET_URN),
+        1
+      },
+      // Soft delete: removed from the dataset's summary.
+      {
+        onRetiredAndDataset,
+        buildMetadataChangeLog(
+            TEST_INCIDENT_URN, STATUS_ASPECT_NAME, ChangeType.UPSERT, mockIncidentSoftDeleted()),
+        List.of(TEST_DATASET_URN),
+        1
+      },
+      // Entities changed: removed from dataset 2's summary, added to dataset 1's.
+      {
+        onDataset,
+        buildMetadataChangeLog(
+            TEST_INCIDENT_URN,
+            INCIDENT_INFO_ASPECT_NAME,
+            ChangeType.UPSERT,
+            onDataset,
+            wasOnRetiredAndDataset2),
+        List.of(TEST_DATASET_URN, TEST_DATASET_2_URN),
+        1
+      },
+      // Nothing retired named: both summaries are updated as before.
+      {
+        onDatasets,
+        buildMetadataChangeLog(
+            TEST_INCIDENT_URN, INCIDENT_INFO_ASPECT_NAME, ChangeType.UPSERT, onDatasets),
+        List.of(TEST_DATASET_URN, TEST_DATASET_2_URN),
+        0
+      }
+    };
+  }
+
+  @Test(dataProvider = "incidentEventsWithRetiredNames")
+  public void testEntitiesOfARetiredTypeAreSkippedAndTheOthersUpdated(
+      IncidentInfo storedInfo, MetadataChangeLog event, List<Urn> updated, int retiredSkips)
+      throws Exception {
+    MetricUtils metricUtils = mock(MetricUtils.class);
+    OperationContext retiredContext = RetiredTargetsTestContexts.retiredNamesContext(metricUtils);
+    // A summary exists, so a removal writes it too: with none there is nothing to remove.
+    IncidentService service = mockIncidentService(new IncidentsSummary(), storedInfo);
+    IncidentsSummaryHook hook = new IncidentsSummaryHook(service, true, 100).init(retiredContext);
+
+    hook.invoke(retiredContext, event);
+
+    Mockito.verify(service, Mockito.never())
+        .getIncidentsSummaryWithRun(any(OperationContext.class), eq(RETIRED_URN));
+    for (Urn urn : updated) {
+      Mockito.verify(service)
+          .updateIncidentsSummary(
+              any(OperationContext.class),
+              eq(urn),
+              any(IncidentsSummary.class),
+              nullable(String.class));
+    }
+    Mockito.verify(service, Mockito.times(updated.size()))
+        .updateIncidentsSummary(
+            any(OperationContext.class),
+            any(Urn.class),
+            any(IncidentsSummary.class),
+            nullable(String.class));
+    RetiredTargetsTestContexts.verifyRetiredSkips(
+        metricUtils, IncidentsSummaryHook.class, retiredSkips);
   }
 
   @Test

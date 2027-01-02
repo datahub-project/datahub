@@ -85,13 +85,13 @@ public class MCLKafkaListener
   }
 
   /**
-   * An MCL skipped because the registry doesn't know its entity type or aspect was already counted
-   * and logged (at most once a minute) by the guard, so only its urn and aspect are logged here: a
-   * backlog of a newer version's events would otherwise log every payload.
+   * An MCL skipped because the registry retired or doesn't know its entity type or aspect was
+   * already counted and logged (at most once a minute) by the guard, with the reason, so only its
+   * urn and aspect are logged here: a backlog of such events would otherwise log every payload.
    */
   static void logSkippedAsUnknown(MetadataChangeLog event) {
     log.debug(
-        "Skipping MCL unknown to the registry: {} {}",
+        "Skipping MCL retired from or unknown to the registry: {} {}",
         // The raw string: reading the urn field parses it, which throws for a malformed one.
         event.data().get("entityUrn"),
         event.hasAspectName() ? event.getAspectName() : null);
@@ -107,8 +107,9 @@ public class MCLKafkaListener
 
   /**
    * Shared filter: returns {@code true} when this MCL's entity-type + aspect matches the
-   * aspects-to-drop configuration, or its entity type is not in the registry. Used by both the
-   * Kafka listeners and the pgQueue batch handler.
+   * aspects-to-drop configuration, names an entity type or aspect the registry retired, or (while
+   * unknown data is tolerated) one the registry doesn't know. Used by both the Kafka listeners and
+   * the pgQueue batch handler.
    */
   public static boolean shouldSkipMcl(
       MetadataChangeLog event,
@@ -120,14 +121,12 @@ public class MCLKafkaListener
     if (isDroppedByConfig(event, aspectsToDrop)) {
       return true;
     }
-    if (!handling().toleratesUnknownEntityAspect()) {
-      // As before tolerance, and without reading the urn, which throws for a malformed one.
-      return false;
-    }
 
-    // After a rollback, MCLs written by the newer build can name entity types or aspects this build
-    // does not know. No hook can process them, and hooks that look up their specs would throw and
-    // skip the rest of their batch.
+    // A retired name's data is deleted by the cleanup step, whatever the tolerance flags say, and a
+    // hook processing one of its MCLs could bring that data back. After a rollback, MCLs written by
+    // the newer build can name entity types or aspects this build does not know. No hook can
+    // process them, and hooks that look up their specs would throw and skip the rest of their
+    // batch.
     return !handling()
         .admitEvent(
             UNKNOWN_DATA,

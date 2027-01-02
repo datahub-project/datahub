@@ -206,6 +206,7 @@ public class EntitiesController {
             .map(req -> MappingUtil.mapToProposal(req, createIfNotExists, createEntityIfNotExists))
             .map(proposal -> MappingUtil.mapToServiceProposal(proposal, _objectMapper))
             .collect(Collectors.toList());
+    MappingUtil.rejectRetired(systemOperationContext.getEntityRegistry(), proposals);
 
     boolean asyncBool =
         Objects.requireNonNullElseGet(
@@ -331,6 +332,7 @@ public class EntitiesController {
       @Nonnull Set<Urn> entityUrns,
       boolean soft,
       @Nullable Boolean async) {
+    MappingUtil.rejectRetiredDeletes(systemOperationContext.getEntityRegistry(), entityUrns);
     Throwable exceptionally = null;
     try {
       if (!EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(opContext, DELETE, entityUrns)) {

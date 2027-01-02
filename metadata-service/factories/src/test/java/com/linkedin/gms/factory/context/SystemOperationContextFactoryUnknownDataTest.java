@@ -35,7 +35,7 @@ public class SystemOperationContextFactoryUnknownDataTest {
   @Test
   public void testFlagsSelectHowUnknownDataIsHandled() {
     SystemOperationContextFactory.configureUnknownDataHandling(provider(false), opContext);
-    assertSame(UnknownDataHandlings.handling(), StrictHandling.INSTANCE);
+    assertSame(UnknownDataHandlingsForTests.unwrapped(), StrictHandling.INSTANCE);
 
     UnknownDataHandlingsForTests.uninstall();
     SystemOperationContextFactory.configureUnknownDataHandling(provider(true), opContext);
@@ -61,7 +61,7 @@ public class SystemOperationContextFactoryUnknownDataTest {
     UnknownDataHandling handling =
         SystemOperationContextFactory.configureUnknownDataHandling(
             provider(true), urn -> urn.getId().equals("datahub.zduRegisteredType"));
-    assertSame(UnknownDataHandlings.handling(), handling);
+    assertSame(UnknownDataHandlingsForTests.unwrapped(), handling);
     assertTrue(handling.isUnknown(opContext.getEntityRegistry(), "zduRegisteredType", null));
     assertFalse(handling.isUnknown(opContext.getEntityRegistry(), "zduTypo", null));
 

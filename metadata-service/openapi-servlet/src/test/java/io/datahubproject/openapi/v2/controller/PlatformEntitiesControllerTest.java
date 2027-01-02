@@ -1,12 +1,16 @@
 package io.datahubproject.openapi.v2.controller;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
@@ -23,7 +27,10 @@ import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.IngestResult;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.search.client.CachingEntitySearchService;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
+import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.openapi.config.GlobalControllerExceptionHandler;
 import io.datahubproject.openapi.test.AuthorizerChainTestSupport;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
@@ -46,13 +53,14 @@ public class PlatformEntitiesControllerTest {
 
   private MockMvc mockMvc;
   private EntityService<ChangeItemImpl> entityService;
+  private AuthorizerChain authorizerChain;
   private MockedStatic<AuthenticationContext> authContextMock;
 
   @BeforeMethod
   @SuppressWarnings("unchecked")
   public void setup() {
     entityService = mock(EntityService.class);
-    AuthorizerChain authorizerChain = mock(AuthorizerChain.class);
+    authorizerChain = mock(AuthorizerChain.class);
     AuthorizerChainTestSupport.stubAllowAllPaths(authorizerChain);
 
     Authentication authentication = mock(Authentication.class);
@@ -60,9 +68,13 @@ public class PlatformEntitiesControllerTest {
     authContextMock = Mockito.mockStatic(AuthenticationContext.class);
     authContextMock.when(AuthenticationContext::getAuthentication).thenReturn(authentication);
 
+    useContext(TestOperationContexts.systemContextNoSearchAuthorization());
+  }
+
+  private void useContext(OperationContext systemOperationContext) {
     PlatformEntitiesController controller =
         new PlatformEntitiesController(
-            TestOperationContexts.systemContextNoSearchAuthorization(),
+            systemOperationContext,
             entityService,
             mock(CachingEntitySearchService.class),
             new ObjectMapper(),
@@ -131,6 +143,29 @@ public class PlatformEntitiesControllerTest {
     assertTrue(logged.contains(DATASET_URN), logged);
     assertTrue(logged.contains("datasetProperties"), logged);
     assertFalse(logged.contains("aspect-content"), logged);
+  }
+
+  /**
+   * A write or delete of a retired aspect is rejected with a 400 that says it was retired; a delete
+   * isn't skipped and reported done, as the batch builder does for queue consumers.
+   */
+  @Test
+  public void testRetiredAspectWriteAndDeleteAreRejected() throws Exception {
+    EntityRegistry registry = spy(TestOperationContexts.defaultEntityRegistry());
+    doReturn(RetiredNamesForTests.TOMBSTONE).when(registry).getRetiredNames();
+    useContext(TestOperationContexts.systemContextNoSearchAuthorization(registry));
+
+    postProposal("UPSERT", RetiredNamesForTests.RETIRED_ASPECT)
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.message", containsString("retired")));
+    postProposal("DELETE", RetiredNamesForTests.RETIRED_ASPECT)
+        .andExpect(status().isBadRequest())
+        .andExpect(
+            jsonPath(
+                "$.message",
+                containsString(
+                    "SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_IMMEDIATE_DELETE_TOMBSTONES")));
+    verify(entityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
   }
 
   private ResultActions postProposal(String changeType, String aspectName) throws Exception {

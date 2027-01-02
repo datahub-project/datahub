@@ -16,6 +16,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.DoubleMap;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.datahub.graphql.QueryContext;
+import com.linkedin.datahub.graphql.TestUtils;
 import com.linkedin.datahub.graphql.generated.KeywordRerankExplanation;
 import com.linkedin.datahub.graphql.generated.ScrollResults;
 import com.linkedin.datahub.graphql.generated.SearchResults;
@@ -29,6 +30,7 @@ import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.search.SearchResultMetadata;
 import com.linkedin.metadata.search.SearchSuggestionArray;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataGuard;
@@ -321,6 +323,39 @@ public class UrnSearchResultsMapperTest {
 
     assertEquals(mapped.getSearchResults().size(), 2);
     assertNull(mapped.getSearchResults().get(0).getEntity());
+  }
+
+  @Test
+  public void testStrictScrollWithARetiredTypeLeavesOutOnlyRetiredHits() throws Exception {
+    // A retired type changes nothing for other hits: only those of the retired type, or nesting it
+    // in their key, are left out.
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    String dataset = "urn:li:dataset:(urn:li:dataPlatform:hdfs,/data/a,PROD)";
+    SearchEntityArray entities =
+        new SearchEntityArray(
+            hit("urn:li:entityFromNewerBuild:x"),
+            hit(RetiredNamesForTests.RETIRED_ENTITY_URN),
+            hit("urn:li:schemaField:(" + RetiredNamesForTests.RETIRED_ENTITY_URN + ",col)"),
+            hit(dataset));
+    ScrollResult scrollResult =
+        new ScrollResult()
+            .setScrollId("next")
+            .setPageSize(10)
+            .setNumEntities(entities.size())
+            .setEntities(entities)
+            .setMetadata(
+                new SearchResultMetadata()
+                    .setAggregations(new AggregationMetadataArray())
+                    .setSuggestions(new SearchSuggestionArray()));
+
+    ScrollResults mapped =
+        UrnScrollResultsMapper.map(
+            TestUtils.getMockAllowContextWithRetiredNames(RetiredNamesForTests.TOMBSTONE),
+            scrollResult);
+
+    assertEquals(mapped.getSearchResults().size(), 2);
+    assertNull(mapped.getSearchResults().get(0).getEntity());
+    assertEquals(mapped.getSearchResults().get(1).getEntity().getUrn(), dataset);
   }
 
   @Test

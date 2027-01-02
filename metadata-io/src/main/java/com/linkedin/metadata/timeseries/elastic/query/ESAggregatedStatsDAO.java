@@ -387,9 +387,10 @@ public class ESAggregatedStatsDAO {
       @Nonnull OperationContext opContext, @Nonnull String entityName, @Nonnull String aspectName) {
     EntitySpec entitySpec = opContext.getEntityRegistry().getEntitySpec(entityName);
     AspectSpec aspectSpec = entitySpec.getAspectSpec(aspectName);
-    if (aspectSpec == null && handling().toleratesUnknownEntityAspect()) {
-      // An aspect only a newer version knows (e.g. after a rollback) is a bad request (400), not
-      // a failure further down.
+    if (aspectSpec == null
+        && handling().toleratesUnknown(opContext.getEntityRegistry(), entityName, aspectName)) {
+      // An aspect only a newer version knows (e.g. after a rollback), or a retired one, is a bad
+      // request (400), not a failure further down.
       throw new IllegalArgumentException(
           String.format("Unrecognized aspect name %s for entity %s", aspectName, entityName));
     }

@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -22,6 +23,8 @@ import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
 
 import com.codahale.metrics.Histogram;
+import com.linkedin.chart.ChartInfo;
+import com.linkedin.common.ChangeAuditStamps;
 import com.linkedin.common.Status;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
@@ -41,6 +44,7 @@ import com.linkedin.metadata.entity.DeleteEntityService;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.kafka.pause.ConsumerPauseSupport;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.search.EntitySearchService;
 import com.linkedin.metadata.search.LineageSearchService;
 import com.linkedin.metadata.search.SearchService;
@@ -48,8 +52,11 @@ import com.linkedin.metadata.search.client.CachingEntitySearchService;
 import com.linkedin.metadata.service.RollbackService;
 import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.metadata.utils.GenericRecordUtils;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataGuard;
+import com.linkedin.metadata.utils.UnknownDataHandlingModes;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
@@ -1319,6 +1326,115 @@ public class BatchMetadataChangeProposalsProcessorTest {
 
   private static List<String> datasetNames(AspectsBatch batch) {
     return batch.getMCPItems().stream().map(item -> item.getUrn().getEntityKey().get(1)).toList();
+  }
+
+  /** The test's system context, with metrics and a registry that holds the test tombstone. */
+  private OperationContext retiredNamesContextWithMetrics() {
+    EntityRegistry registry = spy(TestOperationContexts.defaultEntityRegistry());
+    doReturn(RetiredNamesForTests.TOMBSTONE).when(registry).getRetiredNames();
+    OperationContext context =
+        TestOperationContexts.Builder.builder()
+            .entityRegistrySupplier(() -> registry)
+            .systemTelemetryContextSupplier(() -> null)
+            .buildSystemContext();
+    OperationContext withMetrics = spy(context);
+    when(withMetrics.getMetricUtils()).thenReturn(Optional.of(metricUtilsMock));
+    return withMetrics;
+  }
+
+  private static MetadataChangeProposal retiredEntityStatusMcp(ChangeType changeType) {
+    MetadataChangeProposal mcp = new MetadataChangeProposal();
+    mcp.setSystemMetadata(new SystemMetadata());
+    mcp.setChangeType(changeType);
+    mcp.setEntityUrn(UrnUtils.getUrn(RetiredNamesForTests.RETIRED_ENTITY_URN));
+    mcp.setEntityType(RetiredNamesForTests.RETIRED_ENTITY_TYPE);
+    mcp.setAspectName("status");
+    if (changeType != ChangeType.DELETE) {
+      mcp.setAspect(GenericRecordUtils.serializeAspect(new Status().setRemoved(false)));
+    }
+    return mcp;
+  }
+
+  private static MetadataChangeProposal retiredAspectMcp(String name, ChangeType changeType) {
+    MetadataChangeProposal mcp = statusMcp(name).setAspectName(RetiredNamesForTests.RETIRED_ASPECT);
+    mcp.setChangeType(changeType);
+    if (changeType == ChangeType.DELETE) {
+      mcp.removeAspect();
+    } else {
+      mcp.setAspect(
+          GenericRecordUtils.serializeAspect(
+              new ChartInfo()
+                  .setTitle("title")
+                  .setDescription("description")
+                  .setLastModified(new ChangeAuditStamps())));
+    }
+    return mcp;
+  }
+
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testRetiredWriteIsSkippedNotSentToFailureTopic(UnknownDataHandlingModes.Mode mode)
+      throws Exception {
+    mode.use();
+    setupBasicConfiguration();
+    MetadataChangeProposal registered = statusMcp("first");
+    eventUtilsMock.when(() -> EventUtils.avroToPegasusMCP(mockRecord1)).thenReturn(registered);
+    eventUtilsMock
+        .when(() -> EventUtils.avroToPegasusMCP(mockRecord2))
+        .thenReturn(retiredAspectMcp("second", ChangeType.UPSERT));
+    eventUtilsMock
+        .when(() -> EventUtils.avroToPegasusMCP(mockRecord3))
+        .thenReturn(retiredEntityStatusMcp(ChangeType.UPSERT));
+    ArgumentCaptor<AspectsBatch> written = ArgumentCaptor.forClass(AspectsBatch.class);
+
+    processor.consume(
+        retiredNamesContextWithMetrics(),
+        List.of(mockConsumerRecord1, mockConsumerRecord2, mockConsumerRecord3),
+        null);
+
+    verify(mockKafkaProducer, never()).produceFailedMetadataChangeProposal(any(), any(), any());
+    verify(mockEntityService).ingestProposal(any(), written.capture(), eq(false));
+    assertEquals(datasetNames(written.getValue()), List.of("first"));
+    verify(metricUtilsMock, times(2))
+        .increment(BatchMetadataChangeProposalsProcessor.class, UnknownDataGuard.SKIPPED_METRIC, 1);
+    verify(metricUtilsMock, times(2))
+        .incrementMicrometer(
+            UnknownDataGuard.SKIPPED_METRIC,
+            1,
+            UnknownDataGuard.SITE_TAG,
+            BatchMetadataChangeProposalsProcessor.class.getSimpleName(),
+            UnknownDataGuard.REASON_TAG,
+            UnknownDataGuard.REASON_RETIRED);
+  }
+
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testDeleteOfRetiredNameIsSkippedAndCounted(UnknownDataHandlingModes.Mode mode)
+      throws Exception {
+    mode.use();
+    setupBasicConfiguration();
+    MetadataChangeProposal registered = statusMcp("first");
+    eventUtilsMock.when(() -> EventUtils.avroToPegasusMCP(mockRecord1)).thenReturn(registered);
+    eventUtilsMock
+        .when(() -> EventUtils.avroToPegasusMCP(mockRecord2))
+        .thenReturn(retiredAspectMcp("second", ChangeType.DELETE));
+    eventUtilsMock
+        .when(() -> EventUtils.avroToPegasusMCP(mockRecord3))
+        .thenReturn(retiredEntityStatusMcp(ChangeType.DELETE));
+    ArgumentCaptor<AspectsBatch> written = ArgumentCaptor.forClass(AspectsBatch.class);
+
+    processor.consume(
+        retiredNamesContextWithMetrics(),
+        List.of(mockConsumerRecord1, mockConsumerRecord2, mockConsumerRecord3),
+        null);
+
+    verify(mockKafkaProducer, never()).produceFailedMetadataChangeProposal(any(), any(), any());
+    verify(mockEntityService).ingestProposal(any(), written.capture(), eq(false));
+    assertEquals(datasetNames(written.getValue()), List.of("first"));
+    verify(metricUtilsMock, times(2))
+        .increment(BatchMetadataChangeProposalsProcessor.class, UnknownDataGuard.SKIPPED_METRIC, 1);
   }
 
   @Test

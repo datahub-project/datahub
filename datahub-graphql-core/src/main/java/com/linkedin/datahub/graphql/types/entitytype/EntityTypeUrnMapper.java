@@ -3,11 +3,16 @@ package com.linkedin.datahub.graphql.types.entitytype;
 import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
 
 import com.google.common.collect.ImmutableMap;
+import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.EntityType;
+import com.linkedin.datahub.graphql.types.common.mappers.util.KnownEntities;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.models.registry.RetiredNames;
 import java.util.Map;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 
 /**
  * In this class we statically map "well-supported" entity types into a more usable Enum class
@@ -91,6 +96,8 @@ public class EntityTypeUrnMapper {
           .put(Constants.SEMANTIC_MODEL_ENTITY_NAME, "urn:li:entityType:datahub.semanticModel")
           .build();
 
+  private static final String DATAHUB_NAMESPACE_PREFIX = "datahub.";
+
   private static final Map<String, String> ENTITY_TYPE_URN_TO_NAME =
       ENTITY_NAME_TO_ENTITY_TYPE_URN.entrySet().stream()
           .collect(Collectors.toMap(Map.Entry::getValue, Map.Entry::getKey));
@@ -117,17 +124,61 @@ public class EntityTypeUrnMapper {
   }
 
   /**
-   * Like {@link #getEntityType}, but returns {@link EntityType#OTHER} for an entity type urn this
-   * build does not know. Use it when mapping stored data, which after a version rollback can name
-   * entity types only a newer build registered. When unknown data isn't tolerated it is exactly
-   * {@link #getEntityType}.
+   * Like {@link #getEntityType}, but returns {@link EntityType#OTHER} for an entity type the
+   * request's entity registry retired, and, while unknown data is tolerated, for an entity type urn
+   * this build does not know. Use it when mapping stored data: a stored record can name a retired
+   * type until the cleanup removes the reference, and after a version rollback it can name types
+   * only a newer build registered. Otherwise it is exactly {@link #getEntityType}.
+   *
+   * @param context the request; without one, no entity type counts as retired
    */
   @Nonnull
-  public static EntityType getEntityTypeOrOther(String entityTypeUrn) {
+  public static EntityType getEntityTypeOrOther(
+      @Nullable final QueryContext context, final String entityTypeUrn) {
+    if (isRetiredEntityType(context, entityTypeUrn)) {
+      return EntityType.OTHER;
+    }
     if (!handling().toleratesUnknownEntityAspect()) {
       return getEntityType(entityTypeUrn);
     }
     return isValidEntityType(entityTypeUrn) ? getEntityType(entityTypeUrn) : EntityType.OTHER;
+  }
+
+  /**
+   * Whether {@link #getEntityTypeOrOther} can return {@link EntityType#OTHER} for a stored entity
+   * type in this request: unknown data is tolerated, or the entity registry retired an entity type.
+   */
+  public static boolean mapsStoredEntityTypesToOther(@Nullable final QueryContext context) {
+    // The same condition as for a read that may leave references out.
+    return KnownEntities.mayOmitReferences(context);
+  }
+
+  /**
+   * Whether the request's entity registry retired the entity type this urn names. Without a
+   * request, no entity type counts as retired.
+   */
+  public static boolean isRetiredEntityType(
+      @Nullable final QueryContext context, @Nullable final String entityTypeUrn) {
+    if (context == null
+        || entityTypeUrn == null
+        || !entityTypeUrn.startsWith(Constants.ENTITY_TYPE_URN_PREFIX)) {
+      return false;
+    }
+    // Entity-type urns name the type as datahub.<name>, or as a bare <name> in older data.
+    String name = entityTypeUrn.substring(Constants.ENTITY_TYPE_URN_PREFIX.length());
+    if (name.startsWith(DATAHUB_NAMESPACE_PREFIX)) {
+      name = name.substring(DATAHUB_NAMESPACE_PREFIX.length());
+    }
+    return !name.isEmpty() && retiredNames(context).isRetired(name);
+  }
+
+  @Nonnull
+  private static RetiredNames retiredNames(@Nullable final QueryContext context) {
+    final EntityRegistry registry =
+        context == null || context.getOperationContext() == null
+            ? null
+            : context.getOperationContext().getEntityRegistry();
+    return registry == null ? RetiredNames.EMPTY : RetiredNames.ofRegistry(registry);
   }
 
   @Nonnull

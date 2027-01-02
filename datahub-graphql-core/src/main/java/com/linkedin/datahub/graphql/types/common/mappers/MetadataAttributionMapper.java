@@ -1,10 +1,9 @@
 package com.linkedin.datahub.graphql.types.common.mappers;
 
-import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
-
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.Entity;
 import com.linkedin.datahub.graphql.generated.MetadataAttribution;
+import com.linkedin.datahub.graphql.types.common.mappers.util.KnownEntities;
 import com.linkedin.datahub.graphql.types.mappers.ModelMapper;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -27,9 +26,9 @@ public class MetadataAttributionMapper
       @Nullable final QueryContext context,
       @Nonnull final com.linkedin.common.MetadataAttribution input) {
     final Entity actor = UrnToEntityMapper.map(context, input.getActor());
-    if (actor == null && handling().toleratesUnknownEntityAspect()) {
+    if (actor == null && KnownEntities.toleratesUnknown(context, input.getActor())) {
       // MetadataAttribution.actor is non-null; an actor of an entity type GraphQL can't map (e.g.
-      // added by a newer version before a rollback) leaves the attribution out.
+      // added by a newer version before a rollback, or retired) leaves the attribution out.
       return null;
     }
     final MetadataAttribution result = new MetadataAttribution();

@@ -93,9 +93,9 @@ public class TimeseriesController {
     }
 
     AspectSpec aspectSpec = entityRegistry.getEntitySpec(entityName).getAspectSpec(aspectName);
-    if (aspectSpec == null && handling().toleratesUnknownEntityAspect()) {
-      // An aspect only a newer version knows (e.g. after a rollback) is a bad request (400), not
-      // a NullPointerException (500).
+    if (aspectSpec == null && handling().toleratesUnknown(entityRegistry, entityName, aspectName)) {
+      // An aspect only a newer version knows (e.g. after a rollback), or a retired one, is a bad
+      // request (400), not a NullPointerException (500).
       throw new IllegalArgumentException(
           String.format("Unknown aspect %s for entity %s", aspectName, entityName));
     }

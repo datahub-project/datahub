@@ -1,13 +1,23 @@
 package com.linkedin.metadata.kafka;
 
+import com.datahub.util.ModelUtils;
+import com.datahub.util.RecordUtils;
+import com.linkedin.common.urn.Urn;
+import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.entity.Entity;
 import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.gms.factory.entityclient.RestliEntityClientFactory;
 import com.linkedin.metadata.EventUtils;
+import com.linkedin.metadata.entity.NewModelUtils;
+import com.linkedin.metadata.entity.validation.RetiredNameException;
+import com.linkedin.metadata.entity.validation.ValidationApiUtils;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.event.PgQueueEventProducer;
 import com.linkedin.metadata.kafka.config.MetadataChangeEventsProcessorCondition;
+import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.models.registry.RetiredNames;
 import com.linkedin.metadata.snapshot.Snapshot;
+import com.linkedin.metadata.utils.UnknownDataGuard;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.FailedMetadataChangeEvent;
 import com.linkedin.mxe.MetadataChangeEvent;
@@ -15,6 +25,7 @@ import com.linkedin.mxe.Topics;
 import com.linkedin.r2.RemoteInvocationException;
 import io.datahubproject.metadata.context.OperationContext;
 import java.io.IOException;
+import java.util.Optional;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.NonNull;
@@ -37,6 +48,10 @@ import org.springframework.stereotype.Component;
 @Conditional(MetadataChangeEventsProcessorCondition.class)
 @Import({RestliEntityClientFactory.class})
 public class MetadataChangeEventsProcessor {
+
+  private static final UnknownDataGuard RETIRED =
+      UnknownDataGuard.forSite(
+          MetadataChangeEventsProcessor.class, "MCE of a retired name (dropped)");
 
   @NonNull private final OperationContext systemOperationContext;
   private final SystemEntityClient entityClient;
@@ -107,13 +122,73 @@ public class MetadataChangeEventsProcessor {
       event = EventUtils.avroToPegasusMCE(record);
       log.debug("MetadataChangeEvent {}", event);
       if (event.hasProposedSnapshot()) {
+        // Checked before the write as well: through the Rest.li client, GMS's rejection of a
+        // retired name arrives as an HTTP error, which findIn below doesn't recognize.
+        final Optional<RetiredNameException> retired = findRetired(event.getProposedSnapshot());
+        if (retired.isPresent()) {
+          skipRetired(event, retired.get());
+          return;
+        }
         processProposedSnapshot(event);
       }
     } catch (Throwable throwable) {
+      final Optional<RetiredNameException> retired = RetiredNameException.findIn(throwable);
+      if (retired.isPresent()) {
+        skipRetired(event, retired.get());
+        return;
+      }
       log.error("MCE Processor Error", throwable);
       log.error("Message: {}", record);
       sendFailedMCE(event, throwable);
     }
+  }
+
+  /**
+   * The rejection GMS gives a write of the snapshot when it names a retired name: its entity type,
+   * an aspect retired from that type, or a retired entity type its urn's key holds. A snapshot
+   * whose urn can't be read is left to GMS.
+   */
+  @Nonnull
+  private Optional<RetiredNameException> findRetired(@Nonnull final Snapshot snapshotUnion) {
+    final EntityRegistry entityRegistry = systemOperationContext.getEntityRegistry();
+    // Most registries retire nothing; don't read every snapshot's aspects for them.
+    if (RetiredNames.ofRegistry(entityRegistry).isEmpty()) {
+      return Optional.empty();
+    }
+    final RecordTemplate snapshot = RecordUtils.getSelectedRecordTemplateFromUnion(snapshotUnion);
+    final Urn urn = UnknownDataGuard.urnOrNull(() -> ModelUtils.getUrnFromSnapshot(snapshot));
+    if (urn == null) {
+      return Optional.empty();
+    }
+    final String entityType = urn.getEntityType();
+    return ValidationApiUtils.findRetired(entityRegistry, entityType, null)
+        .or(
+            () ->
+                NewModelUtils.getAspectsFromSnapshot(snapshot).stream()
+                    .map(
+                        aspect ->
+                            ValidationApiUtils.findRetired(
+                                entityRegistry, entityType, aspect.getKey()))
+                    .flatMap(Optional::stream)
+                    .findFirst())
+        .or(() -> ValidationApiUtils.findRetiredInKey(entityRegistry, urn));
+  }
+
+  /**
+   * Drops an event that names a retired name, without sending it to the failure topic: the cleanup
+   * step deletes that name's data, and writing it again, or replaying it from the failure topic,
+   * could bring that data back.
+   */
+  private void skipRetired(
+      @Nonnull final MetadataChangeEvent event, @Nonnull final RetiredNameException retired) {
+    RETIRED.skippedRetired(
+        systemOperationContext.getMetricUtils(),
+        retired.getRetiredName(),
+        retired.getMessage(),
+        event.hasProposedSnapshot()
+            ? UnknownDataGuard.urnOrNull(
+                () -> ModelUtils.getUrnFromSnapshotUnion(event.getProposedSnapshot()))
+            : null);
   }
 
   private void sendFailedMCE(@Nonnull MetadataChangeEvent event, @Nonnull Throwable throwable) {
