@@ -86,6 +86,7 @@ import jakarta.json.JsonPatch;
 import java.sql.Timestamp;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
@@ -391,7 +392,7 @@ public class RetiredReferenceWriteTest {
     write(upsert(DATASET, STRUCTURED_PROPERTIES_ASPECT_NAME, properties(USER)));
     turnValidatorsOn();
 
-    String added = "urn:li:" + OTHER_RETIRED_TYPE.toLowerCase() + ":x";
+    String added = "urn:li:" + OTHER_RETIRED_TYPE.toLowerCase(Locale.ROOT) + ":x";
     expectThrows(ValidationException.class, () -> write(addValuePatch(added)));
     assertEquals(propertyValues(), List.of(USER));
   }

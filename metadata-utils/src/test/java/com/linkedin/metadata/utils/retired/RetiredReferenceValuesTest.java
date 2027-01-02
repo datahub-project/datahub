@@ -9,6 +9,7 @@ import static org.testng.Assert.assertNull;
 import com.linkedin.data.DataMap;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.testng.annotations.Test;
@@ -27,15 +28,15 @@ public class RetiredReferenceValuesTest {
     assertEquals(reference(URN_FIELD, RETIRED_ENTITY_URN, null), RETIRED_ENTITY_URN);
     assertEquals(
         reference(URN_FIELD, "urn:li:entityType:datahub." + RETIRED_ENTITY_TYPE, null),
-        RETIRED_ENTITY_TYPE.toLowerCase());
+        RETIRED_ENTITY_TYPE.toLowerCase(Locale.ROOT));
     assertNull(reference(URN_FIELD, "urn:li:corpuser:jdoe", null));
   }
 
   @Test
   public void testTypeNameMatchesInAnyCase() {
     assertEquals(
-        reference(TYPE_FIELD, RETIRED_ENTITY_TYPE.toUpperCase(), null),
-        RETIRED_ENTITY_TYPE.toLowerCase());
+        reference(TYPE_FIELD, RETIRED_ENTITY_TYPE.toUpperCase(Locale.ROOT), null),
+        RETIRED_ENTITY_TYPE.toLowerCase(Locale.ROOT));
     // A urn field's plain strings aren't type names.
     assertNull(reference(URN_FIELD, RETIRED_ENTITY_TYPE, null));
   }
@@ -45,7 +46,7 @@ public class RetiredReferenceValuesTest {
   public void testCriterionValueNeedsATypeField() {
     assertEquals(
         reference(CRITERION, RETIRED_ENTITY_TYPE, criterion("_entityType")),
-        RETIRED_ENTITY_TYPE.toLowerCase());
+        RETIRED_ENTITY_TYPE.toLowerCase(Locale.ROOT));
     assertNull(reference(CRITERION, RETIRED_ENTITY_TYPE, criterion("name")));
   }
 

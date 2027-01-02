@@ -23,14 +23,25 @@ public class RetiredNameException extends ValidationException {
   @Nullable private final String aspectName;
 
   public RetiredNameException(@Nonnull final String entityType, @Nullable final String aspectName) {
-    super(
-        aspectName == null
-            ? String.format("Entity type %s was retired from the entity registry", entityType)
-            : String.format(
-                "Aspect %s was retired from entity type %s in the entity registry",
-                aspectName, entityType));
+    this(entityType, aspectName, retiredMessage(entityType, aspectName));
+  }
+
+  private RetiredNameException(
+      @Nonnull final String entityType,
+      @Nullable final String aspectName,
+      @Nonnull final String message) {
+    super(message);
     this.entityType = entityType;
     this.aspectName = aspectName;
+  }
+
+  /**
+   * The rejection of an API delete of the retired name: the same retired name, with {@link
+   * #getDeleteMessage} as its message.
+   */
+  @Nonnull
+  public RetiredNameException forDelete() {
+    return new RetiredNameException(entityType, aspectName, getDeleteMessage());
   }
 
   /** The retired name: the entity type, or {@code entityType/aspectName} for an aspect. */
@@ -51,7 +62,17 @@ public class RetiredNameException extends ValidationException {
         "%s; its data can't be deleted through the API. The system-update cleanup deletes it one"
             + " release after the retirement, or in the current release when %s is in"
             + " SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_IMMEDIATE_DELETE_TOMBSTONES",
-        getMessage(), tombstone);
+        retiredMessage(entityType, aspectName), tombstone);
+  }
+
+  @Nonnull
+  private static String retiredMessage(
+      @Nonnull final String entityType, @Nullable final String aspectName) {
+    return aspectName == null
+        ? String.format("Entity type %s was retired from the entity registry", entityType)
+        : String.format(
+            "Aspect %s was retired from entity type %s in the entity registry",
+            aspectName, entityType);
   }
 
   /** The first {@link RetiredNameException} among {@code failure} and its causes. */

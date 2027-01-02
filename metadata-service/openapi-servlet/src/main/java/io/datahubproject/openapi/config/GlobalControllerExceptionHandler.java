@@ -280,7 +280,7 @@ public class GlobalControllerExceptionHandler extends DefaultHandlerExceptionRes
       // The client named an entity type or aspect the registry retired: its mistake, not a server
       // fault, so no stack trace.
       log.warn(
-          "Write of a retired name rejected for request:{} - {}",
+          "Write or delete of a retired name rejected for request:{} - {}",
           request.getRequestURI(),
           e.getMessage());
     } else {

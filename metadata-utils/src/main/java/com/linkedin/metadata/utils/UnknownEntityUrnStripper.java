@@ -284,7 +284,8 @@ public final class UnknownEntityUrnStripper {
 
     private boolean nestsUnknownEntityType(@Nonnull final String urn) {
       try {
-        // The types that count, as isUnknownType decides for the reference itself.
+        // The types that count (countsEntityType), as isUnknownEntityType applies it to the
+        // reference itself.
         return RegistryKnowledge.referencesUnknownEntityType(
             entityRegistry, Urn.createFromString(urn), countsEntityType);
       } catch (URISyntaxException e) {
