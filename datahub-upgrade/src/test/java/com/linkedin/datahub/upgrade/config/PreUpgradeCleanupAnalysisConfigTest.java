@@ -24,6 +24,7 @@ import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.datahubproject.test.wiring.WiringCoverage;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.DefaultApplicationArguments;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
@@ -34,16 +35,18 @@ import org.testng.annotations.Test;
 
 /**
  * Loads {@link PreUpgradeCleanupAnalysisConfig} with the production {@code application.yaml} and
- * runs the upgrade it builds, checking which upgrade id turns it on, that the rollout check stays
- * out of it, and that the fail-on-needs-admin setting is off by default.
+ * runs the upgrade it builds, checking which upgrade id turns it on, that the cleanup's handlers
+ * run in it, and that the rollout check stays out of it.
  */
 public class PreUpgradeCleanupAnalysisConfigTest {
 
   private static final RetiredTombstoneSource ONE_TOMBSTONE =
       opContext -> List.of(RetiredTombstone.ofEntityType("oldThing", false));
 
+  private final AtomicInteger rowsHandled = new AtomicInteger();
+
   /** Counts two rows, as a handler does in a report-only run. */
-  private static final RetiredTombstoneHandler ROWS =
+  private final RetiredTombstoneHandler rows =
       new RetiredTombstoneHandler() {
         @Override
         public String id() {
@@ -52,6 +55,7 @@ public class PreUpgradeCleanupAnalysisConfigTest {
 
         @Override
         public void handle(RetiredTombstoneRun run) {
+          rowsHandled.incrementAndGet();
           run.report(RetiredRecordKeys.count("rows", Outcome.FOUND), "2");
         }
       };
@@ -62,7 +66,7 @@ public class PreUpgradeCleanupAnalysisConfigTest {
     return store;
   }
 
-  private static ApplicationContextRunner runnerFor(String upgradeId) {
+  private ApplicationContextRunner runnerFor(String upgradeId) {
     return new ApplicationContextRunner()
         // Bind the shipped defaults only: drop the host's env vars and system properties.
         .withInitializer(
@@ -80,7 +84,7 @@ public class PreUpgradeCleanupAnalysisConfigTest {
         .withBean(EntityService.class, () -> mock(EntityService.class))
         .withBean(RetiredCleanupHistoryStore.class, PreUpgradeCleanupAnalysisConfigTest::history)
         .withBean(GitVersion.class, () -> new GitVersion("v1.2.0", "123456", Optional.empty()))
-        .withBean("rows", RetiredTombstoneHandler.class, () -> ROWS)
+        .withBean("rows", RetiredTombstoneHandler.class, () -> rows)
         .withUserConfiguration(ConfigurationProvider.class, PreUpgradeCleanupAnalysisConfig.class);
   }
 
@@ -104,11 +108,11 @@ public class PreUpgradeCleanupAnalysisConfigTest {
               UpgradeContext upgradeContext = mock(UpgradeContext.class);
               when(upgradeContext.opContext())
                   .thenReturn(TestOperationContexts.systemContextNoSearchAuthorization());
-              // The rollout check would have skipped the tombstone; nothing needs an admin, and
-              // the default doesn't fail on that anyway.
+              // The rollout check would have skipped the tombstone before the handlers.
               assertThat(step.executable().apply(upgradeContext).result())
                   .isEqualTo(DataHubUpgradeState.SUCCEEDED);
               org.mockito.Mockito.verifyNoInteractions(rolloutCheck);
+              assertThat(rowsHandled.get()).isEqualTo(1);
             });
   }
 

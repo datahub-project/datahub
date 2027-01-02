@@ -32,6 +32,8 @@ public class PreUpgradeCleanupAnalysisConfig {
       final GitVersion gitVersion,
       @Value("${systemUpdate.deleteRetiredEntities.immediateDeleteTombstones}")
           final String immediateDeleteTombstones,
+      @Value("${systemUpdate.deleteRetiredEntities.forceRescanTombstones}")
+          final String forceRescanTombstones,
       final EntityService<?> entityService,
       final ObjectProvider<RetiredTombstoneCheck> checks,
       final ObjectProvider<RetiredTombstoneHandler> handlers) {
@@ -44,6 +46,10 @@ public class PreUpgradeCleanupAnalysisConfig {
                 DeleteRetiredEntitiesConfig.SETTINGS + "immediateDeleteTombstones",
                 immediateDeleteTombstones,
                 false),
+            RetiredTombstoneKeys.parse(
+                DeleteRetiredEntitiesConfig.SETTINGS + "forceRescanTombstones",
+                forceRescanTombstones,
+                true),
             // The rollout check guards the cleanup's deletes. The analysis runs before the rollout
             // and deletes nothing, so it leaves the check out, and with it the Kubernetes calls.
             checks

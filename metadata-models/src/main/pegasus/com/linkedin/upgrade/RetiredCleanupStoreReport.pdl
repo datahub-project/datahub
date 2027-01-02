@@ -44,4 +44,9 @@ record RetiredCleanupStoreReport {
    * Why the store wasn't read, when it wasn't.
    */
   skipReason: optional string
+
+  /**
+   * Why the store couldn't be read, when it couldn't.
+   */
+  error: optional string
 }

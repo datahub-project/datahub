@@ -37,6 +37,7 @@ public class RetiredCleanupReportsTest {
     record.put("count.usageTopUsers.skipped", "3");
     record.put("count.policies.failed", "1");
     record.put("policies.skipReason", "not on Elasticsearch");
+    record.put("policies.error", "TimeoutException: search timed out");
 
     RetiredCleanupReport report = of(record, true);
 
@@ -64,6 +65,7 @@ public class RetiredCleanupReportsTest {
     RetiredCleanupStoreReport policies = report.getStores().get(3);
     assertEquals(policies.getFailed(), 1L);
     assertEquals(policies.getSkipReason(), "not on Elasticsearch");
+    assertEquals(policies.getError(), "TimeoutException: search timed out");
     assertFalse(policies.hasLevel());
   }
 

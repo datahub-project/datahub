@@ -32,10 +32,10 @@ import lombok.extern.slf4j.Slf4j;
  * <p>It reads the cleanup history and decides each tombstone as the upgrade to {@code version}
  * will: it adds {@code version} to a copy of the history, as that upgrade does, then applies the
  * wait rule and the immediate-delete override. A tombstone that settled is only listed, since the
- * cleanup skips it. Without the history no tombstone's decision is known, so the report is
- * incomplete.
+ * cleanup skips it, unless the cleanup is set to scan it again. Without the history no tombstone's
+ * decision is known, so the report is incomplete.
  *
- * <p>The step fails when a check or handler couldn't finish for a tombstone, or the history
+ * <p>The step fails when a check or handler couldn't finish or skipped a tombstone, or the history
  * couldn't be read, since the report is then incomplete: the job exits 1, as for any other failure.
  */
 @Slf4j
@@ -49,6 +49,7 @@ public class PreUpgradeCleanupAnalysisStep implements UpgradeStep {
   private final RetiredCleanupHistoryStore historyStore;
   private final String version;
   private final RetiredTombstoneKeys immediateDeleteTombstones;
+  private final RetiredTombstoneKeys forceRescanTombstones;
   private final BiFunction<OperationContext, RetiredTombstone, Map<String, String>> previousRecords;
   private final RetiredTombstoneProcessor processor;
   private final Supplier<String> runIdSupplier;
@@ -58,6 +59,7 @@ public class PreUpgradeCleanupAnalysisStep implements UpgradeStep {
    * @param version the version being upgraded to, as {@code GitVersion} reports it
    * @param immediateDeleteTombstones tombstones the cleanup deletes without waiting for the release
    *     rule
+   * @param forceRescanTombstones settled tombstones the cleanup scans again
    * @param checks the cleanup's checks, without the ones that guard its deletes (the rollout check
    *     and the pause list)
    * @param handlers the cleanup's handlers; in report-only mode each counts what it would delete
@@ -70,6 +72,7 @@ public class PreUpgradeCleanupAnalysisStep implements UpgradeStep {
       @Nonnull final RetiredCleanupHistoryStore historyStore,
       @Nonnull final String version,
       @Nonnull final RetiredTombstoneKeys immediateDeleteTombstones,
+      @Nonnull final RetiredTombstoneKeys forceRescanTombstones,
       @Nonnull final List<RetiredTombstoneCheck> checks,
       @Nonnull final List<RetiredTombstoneHandler> handlers,
       @Nonnull
@@ -80,6 +83,7 @@ public class PreUpgradeCleanupAnalysisStep implements UpgradeStep {
     this.historyStore = historyStore;
     this.version = version;
     this.immediateDeleteTombstones = immediateDeleteTombstones;
+    this.forceRescanTombstones = forceRescanTombstones;
     this.previousRecords = previousRecords;
     this.processor =
         new RetiredTombstoneProcessor(
@@ -129,8 +133,13 @@ public class PreUpgradeCleanupAnalysisStep implements UpgradeStep {
               tombstones,
               0L);
       for (RetiredTombstone tombstone : tombstones) {
-        final RetiredTombstoneCleanupState state = history.getTombstones().get(tombstone.key());
-        if (state != null && state.hasSettledInRelease()) {
+        final RetiredTombstoneCleanupState state =
+            history
+                .getTombstones()
+                .get(RetiredCleanupRules.stateKey(history.getTombstones(), tombstone));
+        if (state != null
+            && state.hasSettledInRelease()
+            && !forceRescanTombstones.contains(tombstone)) {
           log.info(report.settledLine(tombstone, state.getSettledInRelease()));
           continue;
         }
@@ -157,7 +166,12 @@ public class PreUpgradeCleanupAnalysisStep implements UpgradeStep {
             new RetiredTombstoneRun(opContext, runId, tombstone, true, previous, () -> true);
         boolean failed = !historyRead;
         if (unreadable == null) {
-          failed |= processor.process(run) == DataHubUpgradeState.FAILED;
+          // A skip, such as a lookup that couldn't look, means a deleting run wouldn't delete
+          // either, and the report may miss references.
+          failed |=
+              processor.process(run) == DataHubUpgradeState.FAILED
+                  || run.getReport().get(DeleteRetiredEntitiesStep.REASON_KEY) != null
+                  || PreUpgradeCleanupAnalysisReport.hasUnknownLevel(run);
         } else {
           // Without the record the pending referrers are unknown, so the report would be partial.
           run.recordOutcome(

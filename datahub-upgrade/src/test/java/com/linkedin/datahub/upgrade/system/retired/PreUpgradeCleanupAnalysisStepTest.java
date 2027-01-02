@@ -45,6 +45,7 @@ public class PreUpgradeCleanupAnalysisStepTest {
 
   private final List<String> deletes = new ArrayList<>();
   private final List<String> terminationMessages = new ArrayList<>();
+  private RetiredTombstoneKeys forceRescan;
   private RetiredCleanupHistoryStore history;
   private UpgradeContext context;
   private Logger logger;
@@ -54,6 +55,7 @@ public class PreUpgradeCleanupAnalysisStepTest {
   public void setup() {
     deletes.clear();
     terminationMessages.clear();
+    forceRescan = RetiredTombstoneKeys.none("forceRescan");
     // The deployment runs the release before VERSION, which had both tombstones: the upgrade to
     // VERSION deletes them.
     InMemoryRetiredCleanupHistoryStore store = new InMemoryRetiredCleanupHistoryStore();
@@ -227,6 +229,7 @@ public class PreUpgradeCleanupAnalysisStepTest {
             history,
             VERSION,
             RetiredTombstoneKeys.parse("immediate", CONSTRAINT.key(), false),
+            forceRescan,
             List.of(),
             List.of(),
             (opContext, tombstone) -> Map.of(),
@@ -267,6 +270,72 @@ public class PreUpgradeCleanupAnalysisStepTest {
     assertEquals(run.get("tombstonesSettled").asInt(), 1);
     assertEquals(run.get("needsAdminItems").asLong(), 0);
     assertEquals(run.get("verdict").asText(), PreUpgradeCleanupAnalysisReport.SAFE_TO_DELETE);
+  }
+
+  @Test
+  public void testAForcedRescanScansASettledTombstone() throws Exception {
+    InMemoryRetiredCleanupHistoryStore store = new InMemoryRetiredCleanupHistoryStore();
+    store.record("v1.1.0", List.of(CONSTRAINT));
+    store.update(
+        context.opContext(),
+        h ->
+            h.setTombstones(
+                new RetiredTombstoneCleanupStateMap(
+                    Map.of(
+                        CONSTRAINT.key(),
+                        new RetiredTombstoneCleanupState().setSettledInRelease("1.1.0")))));
+    history = store;
+    forceRescan = RetiredTombstoneKeys.parse("forceRescan", CONSTRAINT.key(), true);
+
+    step(List.of(CONSTRAINT), lookups(lookup("policies", Level.STOP, 1)), List.of())
+        .executable()
+        .apply(context);
+
+    assertEquals(
+        line(PreUpgradeCleanupAnalysisReport.TOMBSTONE_EVENT, 0).get("verdict").asText(),
+        PreUpgradeCleanupAnalysisReport.NEEDS_ADMIN);
+  }
+
+  @Test
+  public void testALookupThatCouldNotLookMakesTheReportIncomplete() throws Exception {
+    UpgradeStepResult result =
+        step(List.of(CONSTRAINT), lookups(notLooking("incomingEdges")), List.of())
+            .executable()
+            .apply(context);
+
+    // A deleting run skips the tombstone, and references it couldn't see may be there.
+    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    JsonNode tombstone = line(PreUpgradeCleanupAnalysisReport.TOMBSTONE_EVENT, 0);
+    assertEquals(tombstone.get("verdict").asText(), PreUpgradeCleanupAnalysisReport.INCOMPLETE);
+    assertTrue(tombstone.get("reason").asText().contains("incomingEdges"));
+    assertTrue(tombstone.get("notLookedUp").has("incomingEdges"));
+  }
+
+  @Test
+  public void testAStoreWithALevelThisReleaseDoesNotKnowIsNotCalledSafe() throws Exception {
+    RetiredTombstoneHandler future =
+        new RetiredTombstoneHandler() {
+          @Override
+          public String id() {
+            return "future";
+          }
+
+          @Override
+          public void handle(RetiredTombstoneRun run) {
+            run.report(RetiredRecordKeys.count("future", Outcome.FOUND), "3");
+            run.report(RetiredRecordKeys.detail("future", RetiredRecordKeys.LEVEL), "NEWER");
+          }
+        };
+
+    UpgradeStepResult result =
+        step(List.of(CONSTRAINT), List.of(), List.of(future)).executable().apply(context);
+
+    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    JsonNode tombstone = line(PreUpgradeCleanupAnalysisReport.TOMBSTONE_EVENT, 0);
+    assertEquals(tombstone.get("verdict").asText(), PreUpgradeCleanupAnalysisReport.INCOMPLETE);
+    assertEquals(tombstone.get("notLookedUp").get("future").get("unknownLevel").asText(), "NEWER");
+    assertEquals(
+        line(PreUpgradeCleanupAnalysisReport.RUN_EVENT, 0).get("safeToDeleteItems").asLong(), 0);
   }
 
   @Test
@@ -403,6 +472,7 @@ public class PreUpgradeCleanupAnalysisStepTest {
         history,
         VERSION,
         RetiredTombstoneKeys.none("immediate"),
+        forceRescan,
         checks,
         handlers,
         previousRecords,
@@ -470,6 +540,40 @@ public class PreUpgradeCleanupAnalysisStepTest {
           collector.found("urn:li:dataHubView:" + id + i, id + ".field");
         }
         return collector.build();
+      }
+    };
+  }
+
+  private static RetiredReferenceLookup notLooking(String id) {
+    return new RetiredReferenceLookup() {
+      @Override
+      public String id() {
+        return id;
+      }
+
+      @Override
+      public List<CoveredField> coveredFields() {
+        return List.of();
+      }
+
+      @Override
+      public String place() {
+        return id;
+      }
+
+      @Override
+      public Level level() {
+        return Level.STOP;
+      }
+
+      @Override
+      public boolean looksUpAspects() {
+        return false;
+      }
+
+      @Override
+      public RetiredReferenceFindings find(RetiredTombstoneRun run) {
+        return RetiredReferenceFindings.notLooked("the graph store isn't supported");
       }
     };
   }

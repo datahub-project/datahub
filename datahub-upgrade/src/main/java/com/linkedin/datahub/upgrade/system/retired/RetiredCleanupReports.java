@@ -71,6 +71,7 @@ final class RetiredCleanupReports {
       setIfPresent(store.level(), report::setLevel);
       setIfPresent(store.fix(), report::setFix);
       setIfPresent(store.skipReason(), report::setSkipReason);
+      setIfPresent(store.error(), report::setError);
       reports.add(report);
     }
     return reports;

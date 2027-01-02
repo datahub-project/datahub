@@ -41,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.slf4j.LoggerFactory;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
@@ -237,6 +238,11 @@ public class DeleteRetiredEntitiesReportOnlyTest {
         all.stream()
             .filter(line -> RetiredRunTelemetry.REPORT_EVENT.equals(line.get("event").asText()))
             .toList();
+    assertEquals(
+        reportLines.stream()
+            .map(line -> line.get("tombstone").asText())
+            .collect(Collectors.toSet()),
+        Set.of(CONSTRAINT.key(), OLD_ASPECT.key()));
     assertEquals(reportLines.size(), 2);
     for (JsonNode line : reportLines) {
       assertTrue(line.get("reportOnly").asBoolean(), line.toString());

@@ -62,10 +62,12 @@ public class RetiredRunTelemetryTest {
 
     finish(
         telemetry,
-        finished(CONSTRAINT, "DONE", Map.of("count.rows.found", "5", "count.rows.deleted", "5")));
+        finished(
+            false, CONSTRAINT, "DONE", Map.of("count.rows.found", "5", "count.rows.deleted", "5")));
     finish(
         telemetry,
-        finished(OLD_ASPECT, "DONE", Map.of("count.rows.deleted", "3", "count.rows.found", "x")));
+        finished(
+            false, OLD_ASPECT, "DONE", Map.of("count.rows.deleted", "3", "count.rows.found", "x")));
 
     assertEquals(items("constraint", "rows", "found", "delete"), 5.0);
     assertEquals(items("constraint", "rows", "deleted", "delete"), 5.0);
@@ -93,6 +95,7 @@ public class RetiredRunTelemetryTest {
     finish(
         telemetry,
         finished(
+            false,
             CONSTRAINT,
             "REPORTED",
             Map.of(
@@ -117,6 +120,7 @@ public class RetiredRunTelemetryTest {
     finish(
         telemetry,
         finished(
+            false,
             CONSTRAINT,
             "DONE",
             Map.of(
@@ -154,7 +158,7 @@ public class RetiredRunTelemetryTest {
     record.put("graphEdges.skipReason", "not on Elasticsearch");
     RetiredRunTelemetry telemetry = telemetry(false);
 
-    finish(telemetry, finished(CONSTRAINT, "SKIPPED", record));
+    finish(telemetry, finished(false, CONSTRAINT, "SKIPPED", record));
 
     JsonNode line = onlyLine(RetiredRunTelemetry.TOMBSTONE_EVENT);
     assertEquals(line.get("runId").asText(), "run-1");
@@ -221,14 +225,26 @@ public class RetiredRunTelemetryTest {
     finish(
         telemetry,
         finished(
-            CONSTRAINT, "REPORTED", Map.of("count.rows.found", "5", "count.policies.found", "0")));
-    finish(telemetry, finished(OLD_ASPECT, "REPORTED", Map.of("count.rows.found", "3")));
+            true,
+            CONSTRAINT,
+            "REPORTED",
+            Map.of("count.rows.found", "5", "count.policies.found", "0")));
+    finish(telemetry, finished(true, OLD_ASPECT, "REPORTED", Map.of("count.rows.found", "3")));
 
     telemetry.runFinished(true, TimeUnit.MILLISECONDS.toNanos(3_500));
 
     JsonNode line = onlyLine(RetiredRunTelemetry.RUN_EVENT);
     assertEquals(line.get("runId").asText(), "run-1");
     assertEquals(line.get("mode").asText(), "reportOnly");
+    assertEquals(
+        registry
+            .get(RetiredRunTelemetry.TOMBSTONES_METRIC)
+            .tags("mode", "reportOnly")
+            .counters()
+            .stream()
+            .mapToDouble(Counter::count)
+            .sum(),
+        2.0);
     assertEquals(line.get("tombstones").asInt(), 3);
     assertEquals(JSON.convertValue(line.get("statuses"), Map.class), Map.of("REPORTED", 2));
     assertTrue(line.get("lockLost").asBoolean());
@@ -242,7 +258,7 @@ public class RetiredRunTelemetryTest {
 
   @Test
   public void testTheTombstoneCounterIsTaggedWithTheReportStatus() {
-    finish(telemetry(false), finished(CONSTRAINT, "REFERENCES_LEFT", Map.of()));
+    finish(telemetry(false), finished(false, CONSTRAINT, "REFERENCES_LEFT", Map.of()));
 
     assertEquals(
         registry
@@ -258,6 +274,7 @@ public class RetiredRunTelemetryTest {
     finish(
         telemetry(false),
         finished(
+            false,
             CONSTRAINT,
             "DONE",
             Map.of(
@@ -284,7 +301,7 @@ public class RetiredRunTelemetryTest {
   public void testWithoutMetricsTheLinesStillGoOut() {
     RetiredRunTelemetry telemetry = new RetiredRunTelemetry(null, "run-1", false, 1, 0);
 
-    finish(telemetry, finished(CONSTRAINT, "DONE", Map.of("count.rows.deleted", "1")));
+    finish(telemetry, finished(false, CONSTRAINT, "DONE", Map.of("count.rows.deleted", "1")));
     telemetry.runFinished(false, 0);
 
     assertEquals(onlyLine(RetiredRunTelemetry.TOMBSTONE_EVENT).get("status").asText(), "DONE");
@@ -297,9 +314,9 @@ public class RetiredRunTelemetryTest {
   }
 
   private static RetiredTombstoneRun finished(
-      RetiredTombstone tombstone, String status, Map<String, String> record) {
+      boolean reportOnly, RetiredTombstone tombstone, String status, Map<String, String> record) {
     RetiredTombstoneRun run =
-        new RetiredTombstoneRun(OP_CONTEXT, "run-1", tombstone, false, Map.of(), () -> true);
+        new RetiredTombstoneRun(OP_CONTEXT, "run-1", tombstone, reportOnly, Map.of(), () -> true);
     record.forEach(run::recordOutcome);
     run.recordOutcome(DeleteRetiredEntitiesStep.STATUS_KEY, status);
     run.recordOutcome(DeleteRetiredEntitiesStep.CLEANUP_STATUS_KEY, "DELETED");

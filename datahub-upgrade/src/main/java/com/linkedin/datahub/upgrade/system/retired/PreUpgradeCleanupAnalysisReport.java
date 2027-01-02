@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.datahub.upgrade.system.retired.RetiredRecordKeys.Outcome;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,19 +25,23 @@ import javax.annotation.Nullable;
  *   <li>needsSupport: SUPPORT-level stores, references the cleanup can't remove safely and no UI
  *       deletes. They are left in place and don't stop the cleanup; support can tidy them through
  *       the API;
- *   <li>notLookedUp: stores that weren't read, with the reason. For an aspect tombstone most
- *       reference places are in this list, since they can't name a search field.
+ *   <li>notLookedUp: stores that weren't read, with the reason, and stores with a level this
+ *       release doesn't know. For an aspect tombstone most reference places are in this list, since
+ *       they can't name a search field.
  * </ul>
  *
  * <p>A tombstone's verdict is the first that applies:
  *
  * <ul>
  *   <li>NEEDS_ADMIN: it has a needsAdmin reference;
- *   <li>INCOMPLETE: a check or handler couldn't finish, or the cleanup history couldn't be read, so
- *       the counts or the decision may be wrong;
+ *   <li>INCOMPLETE: a check or handler couldn't finish or skipped the tombstone, a store has a
+ *       level this release doesn't know, or the cleanup history couldn't be read, so the counts or
+ *       the decision may be wrong;
  *   <li>WAITING: the upgrade doesn't delete it yet; {@code waitReason} says why and {@code
  *       deleteAfterRelease} names the earliest release whose upgrade can;
- *   <li>SAFE_TO_DELETE: the upgrade deletes it.
+ *   <li>SAFE_TO_DELETE: nothing stops the upgrade from deleting it. The analysis doesn't read the
+ *       cleanup's on/off setting or its pause list, so the upgrade deletes it only when the cleanup
+ *       is on and the tombstone isn't paused.
  * </ul>
  *
  * <p>A tombstone that settled has a line with the verdict SETTLED and nothing else, since the
@@ -70,6 +75,19 @@ final class PreUpgradeCleanupAnalysisReport {
 
   PreUpgradeCleanupAnalysisReport(@Nonnull final String runId) {
     this.runId = runId;
+  }
+
+  /** Whether the run's record has a store whose level this release doesn't know. */
+  static boolean hasUnknownLevel(@Nonnull final RetiredTombstoneRun run) {
+    for (RetiredRecordStore store :
+        RetiredRecordStore.readAll(run.getReport(), run.getTombstone().key())) {
+      if (store.level() != null
+          && Arrays.stream(RetiredReferenceLookup.Level.values())
+              .noneMatch(level -> level.name().equals(store.level()))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** The line of a tombstone that settled, which the cleanup skips. */
@@ -159,9 +177,14 @@ final class PreUpgradeCleanupAnalysisReport {
       } else if (RetiredReferenceLookup.Level.DELETE.name().equals(store.level())) {
         dependentRecords.put(store.store(), entry);
         safe += found;
-      } else {
+      } else if (RetiredReferenceLookup.Level.WARN.name().equals(store.level())) {
         editedReferences.put(store.store(), entry);
         safe += found;
+      } else {
+        // A level this release doesn't know, such as one a newer release wrote: not counted as
+        // safe, and the step reports the tombstone incomplete (see unknownLevels).
+        entry.put("unknownLevel", store.level());
+        notLookedUp.put(store.store(), entry);
       }
     }
     tombstones++;

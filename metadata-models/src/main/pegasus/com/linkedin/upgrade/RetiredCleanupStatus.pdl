@@ -16,8 +16,8 @@ enum RetiredCleanupStatus {
 
   /**
    * The history, or the immediate-delete override, lets the data be deleted, but this run didn't:
-   * the cleanup is off or paused, the run only reports, its job doesn't delete, or a check or
-   * handler stopped it.
+   * the cleanup is off or paused, the run only reports, or its job doesn't delete. A run that a
+   * check or handler stopped reports WAITING.
    */
   READY
 

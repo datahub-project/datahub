@@ -542,7 +542,9 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
               if (!state.hasDeletedInRelease() || !outcome.foundNothing()) {
                 state.setDeletedInRelease(release.toString());
               }
-              if (outcome.settles()) {
+              // Only once the record holds this run's report: a settled tombstone is skipped, so a
+              // report that wasn't saved would never be written.
+              if (outcome.settles() && outcome.recordSaved()) {
                 state.setSettledInRelease(release.toString());
               }
             }

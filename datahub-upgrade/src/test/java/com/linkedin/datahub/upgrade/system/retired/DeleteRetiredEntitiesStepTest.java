@@ -119,9 +119,16 @@ public class DeleteRetiredEntitiesStepTest {
             any(OperationContext.class), any(AspectsBatch.class), anyBoolean()))
         .thenThrow(new IllegalStateException("write failed"));
 
-    step(opContext -> List.of(CONSTRAINT), List.of(), List.of(recordingHandler("delete")), false)
-        .executable()
-        .apply(context);
+    UpgradeStepResult result =
+        step(
+                opContext -> List.of(CONSTRAINT),
+                List.of(),
+                List.of(recordingHandler("delete")),
+                false)
+            .executable()
+            .apply(context);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
 
     RetiredTombstoneCleanupState state = history.history().getTombstones().get(CONSTRAINT.key());
     assertFalse(state != null && state.hasReportedInRelease());
@@ -131,9 +138,16 @@ public class DeleteRetiredEntitiesStepTest {
   public void testAReportThatIsSavedIsRememberedAsReported() {
     when(upgrade.id()).thenReturn("SystemUpdate");
 
-    step(opContext -> List.of(CONSTRAINT), List.of(), List.of(recordingHandler("delete")), false)
-        .executable()
-        .apply(context);
+    UpgradeStepResult result =
+        step(
+                opContext -> List.of(CONSTRAINT),
+                List.of(),
+                List.of(recordingHandler("delete")),
+                false)
+            .executable()
+            .apply(context);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
 
     assertEquals(
         history.history().getTombstones().get(CONSTRAINT.key()).getReportedInRelease(), "1.1");

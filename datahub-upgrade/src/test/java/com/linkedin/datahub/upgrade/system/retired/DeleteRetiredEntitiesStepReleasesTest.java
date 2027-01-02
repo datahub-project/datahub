@@ -475,6 +475,23 @@ public class DeleteRetiredEntitiesStepReleasesTest {
     assertEquals(deleted().get(DeleteRetiredEntitiesStep.CLEANUP_STATUS_KEY), "SETTLED");
   }
 
+  @Test
+  public void testAScanWhoseRecordCantBeSavedDoesNotSettle() {
+    job("v1.1.0");
+    job("v1.2.0");
+    failRecordWrites = true;
+
+    job("v1.3.0");
+
+    // A settled tombstone is skipped, so its report would never be written.
+    assertFalse(state().hasSettledInRelease());
+
+    failRecordWrites = false;
+    job("v1.3.0");
+    assertEquals(deleted().get(DeleteRetiredEntitiesStep.CLEANUP_STATUS_KEY), "SETTLED");
+    assertEquals(state().getSettledInRelease(), "1.3");
+  }
+
   /** One job of {@code version}: records the release, then runs the cleanup step. */
   private DataHubUpgradeState job(String version) {
     return job(version, List.of(CONSTRAINT));

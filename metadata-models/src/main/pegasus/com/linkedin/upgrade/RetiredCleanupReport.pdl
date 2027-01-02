@@ -21,7 +21,8 @@ record RetiredCleanupReport {
   status: RetiredCleanupStatus
 
   /**
-   * How the run ended for the tombstone: DONE, REPORTED, REFERENCES_LEFT, SKIPPED or FAILED.
+   * How the run ended for the tombstone: DONE, REPORTED, REFERENCES_LEFT, SKIPPED or FAILED, or
+   * DELETING when the run stopped while deleting.
    */
   runResult: string
 

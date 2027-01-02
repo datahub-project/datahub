@@ -6,6 +6,7 @@ import static org.testng.Assert.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import org.testng.SkipException;
 import org.testng.annotations.Test;
 
 public class TerminationMessageTest {
@@ -33,6 +34,10 @@ public class TerminationMessageTest {
   public void testAWriteThatFailsDoesNotFailTheJob() throws Exception {
     Path file = Files.createTempFile("termination-log", "");
     assertTrue(file.toFile().setWritable(false));
+    if (Files.isWritable(file)) {
+      // Root writes past the permission bits, so the write can't be made to fail here.
+      throw new SkipException("the file stays writable for this user");
+    }
 
     TerminationMessage.toFile(file).accept("{}");
 
