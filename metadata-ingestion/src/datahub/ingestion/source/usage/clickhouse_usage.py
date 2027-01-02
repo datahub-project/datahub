@@ -63,9 +63,11 @@ SELECT query_id
 
 
 class ClickHouseUsageConfig(ClickHouseConfig, BaseUsageConfig, EnvConfigMixin):
-    email_domain: str = Field(
+    email_domain: Optional[str] = Field(
+        default=None,
         description="Email domain appended to ClickHouse usernames to build the "
-        "user URNs surfaced in usage statistics."
+        "user URNs surfaced in usage statistics. If not set, the username is used "
+        "as is, which matches the user URNs of the `clickhouse` source.",
     )
     options: dict = Field(default={}, description="")
     query_log_table: str = Field(default="system.query_log", exclude=True)
@@ -200,7 +202,7 @@ class ClickHouseUsageSource(Source):
             if username:
                 user_email = (
                     username
-                    if "@" in username
+                    if "@" in username or not self.config.email_domain
                     else f"{username}@{self.config.email_domain}"
                 )
                 user_urn = CorpUserUrn(user_email)

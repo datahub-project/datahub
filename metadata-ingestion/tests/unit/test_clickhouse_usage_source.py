@@ -123,6 +123,30 @@ def test_observed_queries_mapping(monkeypatch):
     assert observed[0].query_hash == "12345"
 
 
+def test_username_is_used_as_is_without_email_domain(monkeypatch):
+    rows = [
+        _FakeRow(
+            {
+                "query_id": "q1",
+                "query": "SELECT col_a FROM my_db.events",
+                "username": "alice",
+                "starttime": datetime(2020, 4, 14, 6, 0, 0),
+                "normalized_query_hash": 12345,
+            }
+        )
+    ]
+    source = ClickHouseUsageSource(
+        config=ClickHouseUsageConfig.model_validate({"host_port": "localhost:8123"}),
+        ctx=PipelineContext(run_id="test"),
+    )
+    monkeypatch.setattr(source, "_make_sql_engine", lambda: _FakeEngine(rows))
+
+    observed = list(source._get_observed_queries())
+
+    # Same URN as the `clickhouse` source emits for this user.
+    assert [str(o.user) for o in observed] == ["urn:li:corpuser:alice"]
+
+
 def test_usage_statistics_generated_via_aggregator(monkeypatch):
     rows = [
         _FakeRow(
