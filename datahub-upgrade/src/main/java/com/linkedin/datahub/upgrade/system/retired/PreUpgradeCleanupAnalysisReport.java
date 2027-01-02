@@ -38,7 +38,7 @@ import javax.annotation.Nullable;
  *       level this release doesn't know, or the cleanup history couldn't be read, so the counts or
  *       the decision may be wrong;
  *   <li>WAITING: the upgrade doesn't delete it yet; {@code waitReason} says why and {@code
- *       deleteAfterRelease} names the release after which an upgrade can;
+ *       deleteAfterRelease} names the release after which an upgrade can delete it;
  *   <li>SAFE_TO_DELETE: nothing stops the upgrade from deleting it. The analysis doesn't read the
  *       cleanup's on/off setting or its pause list, so the upgrade deletes it only when the cleanup
  *       is on and the tombstone isn't paused.

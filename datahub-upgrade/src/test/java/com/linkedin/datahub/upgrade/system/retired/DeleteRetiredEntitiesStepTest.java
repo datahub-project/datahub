@@ -827,6 +827,7 @@ public class DeleteRetiredEntitiesStepTest {
   @Test
   public void testAFailedCopyOfTheEarlySaveStillDeletes() {
     Urn copy = DeleteRetiredEntitiesStep.recordUrn(CONSTRAINT, true);
+    List<DataHubUpgradeState> copyAttempts = new ArrayList<>();
     when(entityService.ingestProposal(
             any(OperationContext.class),
             any(MetadataChangeProposal.class),
@@ -836,6 +837,12 @@ public class DeleteRetiredEntitiesStepTest {
             invocation -> {
               MetadataChangeProposal mcp = invocation.getArgument(1);
               if (mcp.getEntityUrn().equals(copy)) {
+                copyAttempts.add(
+                    GenericRecordUtils.deserializeAspect(
+                            mcp.getAspect().getValue(),
+                            mcp.getAspect().getContentType(),
+                            DataHubUpgradeResult.class)
+                        .getState());
                 throw new IllegalStateException("DB is down");
               }
               records.put(
@@ -858,7 +865,10 @@ public class DeleteRetiredEntitiesStepTest {
         .executable()
         .apply(context);
 
-    // Later runs read the pending referrers from the run's own record.
+    // The copy was tried before the delete and at the end; later runs read the pending referrers
+    // from the run's own record.
+    assertEquals(copyAttempts.size(), 2, copyAttempts.toString());
+    assertEquals(copyAttempts.get(0), DataHubUpgradeState.IN_PROGRESS);
     assertEquals(calls, List.of("deleteEdges:constraint"));
     assertEquals(
         record(CONSTRAINT, false).getResult().get("relationships.pending.0"),

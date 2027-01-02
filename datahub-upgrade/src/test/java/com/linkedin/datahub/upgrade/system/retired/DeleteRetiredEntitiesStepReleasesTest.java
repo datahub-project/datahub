@@ -486,7 +486,8 @@ public class DeleteRetiredEntitiesStepReleasesTest {
     job("v1.2.0");
     failRecordWrites = true;
 
-    job("v1.3.0");
+    // The record is only logged as unsaved; the run itself succeeds.
+    assertEquals(job("v1.3.0"), DataHubUpgradeState.SUCCEEDED);
 
     // A settled tombstone is skipped, so its report would never be written.
     assertFalse(state().hasSettledInRelease());
