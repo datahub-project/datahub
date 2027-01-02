@@ -40,7 +40,7 @@ New settings (system-update):
 - `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_ENABLED` (default `false`): turns deletes on. Without it every tombstone runs report-only.
 - `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_PAUSED_TOMBSTONES`, `..._IMMEDIATE_DELETE_TOMBSTONES`, `..._FORCE_RESCAN_TOMBSTONES` (default empty): comma-separated tombstones (`oldType` or `dataset.oldAspect`) to pause, to delete in the release that ships them without the wait, or to scan again even if settled (`all` for every one).
 - `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_ROLLOUT_WAIT_SECONDS` (default `600`): how long to wait for the rollout.
-- `SYSTEM_UPDATE_DELETE_RETIRED_IN_COMBINED_JOB` (default `false`; the Docker Compose files set `true`): lets the combined job delete off Kubernetes.
+- `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_IN_COMBINED_JOB` (default `false`; the Docker Compose files set `true`): lets the combined job delete off Kubernetes.
 - `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_PRIMARY_STORAGE_BATCH_SIZE` (default `500`), `..._SEARCH_DELETE_BATCH_SIZE` (default `1000`) and `..._SEARCH_DELETE_REQUESTS_PER_SECOND` (default `1000`).
 
 **What to do:**

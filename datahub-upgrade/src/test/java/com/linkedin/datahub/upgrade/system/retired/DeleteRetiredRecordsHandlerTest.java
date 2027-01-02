@@ -302,6 +302,28 @@ public class DeleteRetiredRecordsHandlerTest {
   }
 
   @Test
+  public void testARecordItCantReadIsTheDeleteError() {
+    found("incident", "urn:li:incident:unreadable");
+    rows.put(
+        "urn:li:incident:unreadable incidentInfo",
+        EntityAspect.builder()
+            .urn("urn:li:incident:unreadable")
+            .aspect("incidentInfo")
+            .version(0)
+            .metadata("{not json")
+            .build());
+    RetiredTombstoneRun run = run(false);
+
+    expectThrows(
+        IllegalStateException.class,
+        () -> handle(run, new IncidentRecordLookup(searchService, null, aspectDao, this::delete)));
+
+    assertEquals(run.getReport().get("count.incidents.failed"), "1");
+    assertEquals(
+        run.getReport().get("incidents.deleteError"), "urn:li:incident:unreadable: unreadable");
+  }
+
+  @Test
   public void testAFailedDeleteIsReportedAndFailsTheHandlerOnceEveryLookupRan() {
     found("incident", "urn:li:incident:a", "urn:li:incident:b");
     stored("urn:li:incident:a", "incidentInfo", incident(OLD_A));

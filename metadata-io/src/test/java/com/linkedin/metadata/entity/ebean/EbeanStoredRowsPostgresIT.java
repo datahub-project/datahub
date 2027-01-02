@@ -14,6 +14,7 @@ import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.ebean.Database;
 import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.OptionalLong;
@@ -60,7 +61,8 @@ public class EbeanStoredRowsPostgresIT {
 
   @AfterClass(alwaysRun = true)
   public void tearDown() {
-    for (Store store : List.of(defaultCollation, codePointCollation)) {
+    // Arrays.asList, not List.of: a store whose setup failed is null.
+    for (Store store : Arrays.asList(defaultCollation, codePointCollation)) {
       if (store != null) {
         EbeanTestUtils.shutdownDatabase(store.server());
       }

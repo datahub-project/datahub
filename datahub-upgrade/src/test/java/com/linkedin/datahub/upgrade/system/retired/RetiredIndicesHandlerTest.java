@@ -71,7 +71,9 @@ public class RetiredIndicesHandlerTest {
   }
 
   @Test
-  public void testStopsBeforeLookingWhenTheRolloutChanged() {
+  public void testStopsBeforeDroppingWhenTheRolloutChanged() {
+    when(indices.find(OP_CONTEXT, "constraint"))
+        .thenReturn(new RetiredEntityTypeIndices.Found(OWN, List.of()));
     RetiredTombstoneRun run = run(CONSTRAINT, false);
     when(rolloutFinishedCheck.recheck(run))
         .thenReturn(Optional.of("Deployment datahub-gms started a new rollout"));
@@ -80,8 +82,9 @@ public class RetiredIndicesHandlerTest {
         expectThrows(RetiredTombstoneSkippedException.class, () -> handler().handle(run));
 
     assertEquals(e.getReason(), "Deployment datahub-gms started a new rollout");
-    verifyNoInteractions(indices);
-    assertFalse(run.getReport().containsKey("count.indices.found"));
+    // Rechecked right before the drop, so nothing is dropped.
+    verify(indices, never()).drop(any(), any());
+    assertFalse(run.getReport().containsKey("count.indices.deleted"));
   }
 
   @Test

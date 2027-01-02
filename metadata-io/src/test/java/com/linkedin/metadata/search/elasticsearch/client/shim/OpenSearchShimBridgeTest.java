@@ -94,9 +94,11 @@ public class OpenSearchShimBridgeTest {
     assertEquals(delete.getEndpoint(), "/idx/_doc/doc1");
 
     Request updateByQuery = OpenSearchShimBridge.updateByQuery(new UpdateByQueryRequest("idx"));
+    assertEquals(updateByQuery.getMethod(), "POST");
     assertEquals(updateByQuery.getEndpoint(), "/idx/_update_by_query");
     Request submitUpdateByQuery =
         OpenSearchShimBridge.submitUpdateByQuery(new UpdateByQueryRequest("idx"));
+    assertEquals(submitUpdateByQuery.getMethod(), "POST");
     assertEquals(submitUpdateByQuery.getEndpoint(), "/idx/_update_by_query");
     assertEquals(submitUpdateByQuery.getParameters().get("wait_for_completion"), "false");
 

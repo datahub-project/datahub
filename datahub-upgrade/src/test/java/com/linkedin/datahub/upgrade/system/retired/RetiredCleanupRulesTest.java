@@ -10,6 +10,7 @@ import com.linkedin.upgrade.RetiredCleanupHistory;
 import com.linkedin.upgrade.RetiredCleanupRelease;
 import com.linkedin.upgrade.RetiredTombstoneCleanupState;
 import java.util.List;
+import java.util.Map;
 import org.testng.annotations.Test;
 
 /** The wait rule, run over the release sequences a deployment goes through. */
@@ -42,6 +43,17 @@ public class RetiredCleanupRulesTest {
     assertNull(decision.reason());
     assertEquals(decision.cameFrom(), new RetiredRelease(1, 1));
     assertEquals(decision.deleteAfter(), new RetiredRelease(1, 1));
+  }
+
+  @Test
+  public void testATombstoneRespelledInADifferentCaseKeepsItsReleasesAndState() {
+    RetiredTombstone respelled = RetiredTombstone.ofEntityType("Constraint");
+    RetiredCleanupHistory history = history("v1.0.0", WITHOUT, "v1.1.0", WITH, "v1.2.0", WITH);
+
+    assertTrue(RetiredCleanupRules.decide(history, "v1.2.0", respelled).passes());
+    assertEquals(
+        RetiredCleanupRules.stateKey(Map.of("constraint", "settled"), respelled), "constraint");
+    assertEquals(RetiredCleanupRules.stateKey(Map.of(), respelled), "Constraint");
   }
 
   @Test
@@ -93,9 +105,9 @@ public class RetiredCleanupRulesTest {
 
   @Test
   public void testWaitsWhenTheCurrentVersionCantBeRead() {
-    RetiredCleanupHistory history = history("v1.1.0", WITH, RetiredRelease.UNKNOWN_VERSION, WITH);
+    RetiredCleanupHistory history = history("v1.1.0", WITH, "0.0.0", WITH);
 
-    RetiredCleanupRules.Decision decision = decide(history, RetiredRelease.UNKNOWN_VERSION);
+    RetiredCleanupRules.Decision decision = decide(history, "0.0.0");
 
     assertFalse(decision.passes());
     assertNull(decision.release());
@@ -120,8 +132,7 @@ public class RetiredCleanupRulesTest {
 
   @Test
   public void testAnUnreadableEarlierVersionNeverCounts() {
-    RetiredCleanupHistory history =
-        history("v1.1.0", WITH, RetiredRelease.UNKNOWN_VERSION, WITH, "v1.2.0", WITH);
+    RetiredCleanupHistory history = history("v1.1.0", WITH, "0.0.0", WITH, "v1.2.0", WITH);
 
     RetiredCleanupRules.Decision decision = decide(history, "v1.2.0");
 

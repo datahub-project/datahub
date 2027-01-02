@@ -4,6 +4,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -49,6 +50,10 @@ public class RolloutFinishedCheckTest {
 
   private Map<String, List<Pod>> pods;
   private KubernetesClientException apiFailure;
+
+  /** Fails only the pod list, after the deployment list has answered. */
+  private KubernetesClientException podsFailure;
+
   private KubernetesApiAccessor accessor;
   private long now;
   private int sleeps;
@@ -60,6 +65,7 @@ public class RolloutFinishedCheckTest {
     deployments = new HashMap<>();
     pods = new HashMap<>();
     apiFailure = null;
+    podsFailure = null;
     now = 1_000_000;
     sleeps = 0;
     onSleep = () -> {};
@@ -76,6 +82,9 @@ public class RolloutFinishedCheckTest {
         .thenAnswer(
             invocation -> {
               failIfAsked();
+              if (podsFailure != null) {
+                throw podsFailure;
+              }
               final String app =
                   invocation.<LabelSelector>getArgument(0).getMatchLabels().get("app");
               return List.copyOf(pods.getOrDefault(app, List.of()));
@@ -212,12 +221,14 @@ public class RolloutFinishedCheckTest {
   @Test
   public void testAForbiddenPodListFailsTheRestOfTheRun() {
     finished("gms", 2, NEW);
-    apiFailure = new KubernetesClientException("pods is forbidden", 403, null);
+    podsFailure = new KubernetesClientException("pods is forbidden", 403, null);
     RolloutFinishedCheck check = check(false);
 
     assertThrows(KubernetesClientException.class, () -> check.skipReason(run("run-1", false)));
+    // The deployments were listed; only the pod list was refused.
+    verify(accessor).listDeployments(anyString(), eq(NAMESPACE));
 
-    apiFailure = null;
+    podsFailure = null;
     IllegalStateException later =
         expectThrows(IllegalStateException.class, () -> check.skipReason(run("run-1", false)));
     assertTrue(later.getCause() instanceof KubernetesClientException);

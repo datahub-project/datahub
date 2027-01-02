@@ -282,6 +282,7 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
         log.warn("{}: another cleanup run holds the lock; doing nothing in this run", id());
         return false;
       }
+      final long lockedAtNanos = System.nanoTime();
       RetiredCleanupHistory history;
       boolean historyRead = true;
       try {
@@ -315,7 +316,7 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
               runId,
               reportOnly,
               plans.size(),
-              System.nanoTime());
+              lockedAtNanos);
       for (Plan plan : plans) {
         final RetiredTombstoneRun run =
             new RetiredTombstoneRun(
@@ -357,7 +358,10 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
       @Nonnull final RetiredCleanupHistory history,
       final boolean historyRead,
       final boolean jobDeletes) {
-    final RetiredTombstoneCleanupState state = history.getTombstones().get(tombstone.key());
+    final RetiredTombstoneCleanupState state =
+        history
+            .getTombstones()
+            .get(RetiredCleanupRules.stateKey(history.getTombstones(), tombstone));
     final boolean forced = forceRescanTombstones.contains(tombstone);
     if (state != null && state.hasSettledInRelease() && !forced) {
       log.info(
@@ -464,11 +468,13 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
     if (!deleted && !reported && !unsettles) {
       return;
     }
-    final String key = plan.tombstone().key();
+    final String tombstoneKey = plan.tombstone().key();
     try {
       historyStore.update(
           run.getOpContext(),
           history -> {
+            final String key =
+                RetiredCleanupRules.stateKey(history.getTombstones(), plan.tombstone());
             final RetiredTombstoneCleanupState state = copyOf(history.getTombstones().get(key));
             if (deleted) {
               // The latest release that deleted data, so a tombstone settles only in a release
@@ -493,7 +499,7 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
             return history.setTombstones(tombstones);
           });
     } catch (RuntimeException e) {
-      log.warn("{}: failed to store the cleanup state of tombstone {}", id(), key, e);
+      log.warn("{}: failed to store the cleanup state of tombstone {}", id(), tombstoneKey, e);
     }
   }
 

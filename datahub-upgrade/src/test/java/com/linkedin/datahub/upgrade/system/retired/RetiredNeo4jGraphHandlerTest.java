@@ -204,6 +204,27 @@ public class RetiredNeo4jGraphHandlerTest {
   }
 
   @Test
+  public void testAnUnfinishedRolloutStopsTheDeleteBeforeAnyNode() {
+    when(graphService.findLabelsIgnoringCase("oldThing")).thenReturn(List.of("oldThing"));
+    when(graphService.countNodesWithLabels(any())).thenReturn(new LabelCounts(4, 4));
+    RetiredNeo4jGraphHandler handler =
+        new RetiredNeo4jGraphHandler(
+            graphService,
+            2,
+            100,
+            pauses::add,
+            run -> {
+              throw new RetiredTombstoneSkippedException("old pods are back");
+            });
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("oldThing"), false);
+
+    expectThrows(RetiredTombstoneSkippedException.class, () -> handler.handle(run));
+
+    verify(graphService, never()).deleteNodesWithLabel(any(), anyInt(), any());
+    assertEquals(run.getReport().get("count.graphNodes.found"), "4");
+  }
+
+  @Test
   public void testAnAspectTombstoneLeavesTheGraphAlone() {
     RetiredTombstoneRun run = run(RetiredTombstone.ofAspect("dataset", "oldAspect"), false);
 

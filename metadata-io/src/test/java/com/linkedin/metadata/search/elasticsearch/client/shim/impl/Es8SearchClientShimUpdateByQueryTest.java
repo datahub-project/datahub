@@ -57,7 +57,11 @@ public class Es8SearchClientShimUpdateByQueryTest {
     assertEquals(task, "node-1:42");
     assertEquals(sent.getValue().index(), List.of("graph_service_v1"));
     assertEquals(sent.getValue().script().source(), SCRIPT.getIdOrCode());
-    assertTrue(sent.getValue().script().params().containsKey("fields"));
+    assertEquals(
+        sent.getValue().script().params().get("fields").toJson().toString(),
+        "[\"via\",\"viaRemoved\"]");
+    assertEquals(sent.getValue().query().prefix().field(), "via");
+    assertEquals(sent.getValue().query().prefix().value(), "urn:li:dataJob:");
     assertEquals(sent.getValue().conflicts(), Conflicts.Proceed);
     assertEquals(sent.getValue().slices().computed(), SlicesCalculation.Auto);
     assertEquals(sent.getValue().requestsPerSecond(), Float.valueOf(250f));

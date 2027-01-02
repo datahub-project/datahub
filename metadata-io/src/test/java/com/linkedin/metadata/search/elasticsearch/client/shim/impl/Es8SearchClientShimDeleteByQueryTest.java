@@ -31,7 +31,7 @@ public class Es8SearchClientShimDeleteByQueryTest {
     request.setAbortOnVersionConflict(false);
     request.setBatchSize(500);
 
-    DeleteByQueryRequest sent = submit(request);
+    DeleteByQueryRequest sent = submit(request).request();
 
     assertEquals(sent.conflicts(), Conflicts.Proceed);
     assertEquals(sent.slices().computed(), SlicesCalculation.Auto);
@@ -41,12 +41,21 @@ public class Es8SearchClientShimDeleteByQueryTest {
   }
 
   @Test
+  public void aSubmittedDeleteReturnsItsTaskId() throws IOException {
+    org.opensearch.index.reindex.DeleteByQueryRequest request =
+        new org.opensearch.index.reindex.DeleteByQueryRequest("defaultindex_v3");
+    request.setQuery(QueryBuilders.matchAllQuery());
+
+    assertEquals(submit(request).task(), "node-1:42");
+  }
+
+  @Test
   public void aDeleteWithTheDefaultsSendsTheEnginesDefaults() throws IOException {
     org.opensearch.index.reindex.DeleteByQueryRequest request =
         new org.opensearch.index.reindex.DeleteByQueryRequest("defaultindex_v3");
     request.setQuery(QueryBuilders.matchAllQuery());
 
-    DeleteByQueryRequest sent = submit(request);
+    DeleteByQueryRequest sent = submit(request).request();
 
     assertEquals(sent.conflicts(), Conflicts.Abort);
     assertEquals(sent.slices().value(), Integer.valueOf(1));
@@ -54,8 +63,10 @@ public class Es8SearchClientShimDeleteByQueryTest {
     assertNull(sent.requestsPerSecond());
   }
 
-  private static DeleteByQueryRequest submit(
-      org.opensearch.index.reindex.DeleteByQueryRequest request) throws IOException {
+  private record Submitted(DeleteByQueryRequest request, String task) {}
+
+  private static Submitted submit(org.opensearch.index.reindex.DeleteByQueryRequest request)
+      throws IOException {
     ElasticsearchClient mockClient = mock(ElasticsearchClient.class);
     ArgumentCaptor<DeleteByQueryRequest> captor =
         ArgumentCaptor.forClass(DeleteByQueryRequest.class);
@@ -63,9 +74,10 @@ public class Es8SearchClientShimDeleteByQueryTest {
     when(response.task()).thenReturn("node-1:42");
     when(mockClient.deleteByQuery(captor.capture())).thenReturn(response);
 
-    Es8SearchClientShim.forTest(mockClient)
-        .submitDeleteByQueryTask(OperationFingerprint.EMPTY, request, RequestOptions.DEFAULT);
+    String task =
+        Es8SearchClientShim.forTest(mockClient)
+            .submitDeleteByQueryTask(OperationFingerprint.EMPTY, request, RequestOptions.DEFAULT);
 
-    return captor.getValue();
+    return new Submitted(captor.getValue(), task);
   }
 }

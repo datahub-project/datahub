@@ -626,7 +626,8 @@ public interface AspectDao {
   /**
    * Hard-deletes every version of every row of {@code urns}; with {@code aspectName}, only that
    * aspect's rows. For the rows of a type the entity registry no longer has, which {@link
-   * #deleteUrn} can't resolve. Writes no change log and runs in its own transaction.
+   * #deleteUrn} can't resolve. Writes no change log. Each urn's rows are deleted together: on Ebean
+   * in one transaction for the call, on Cassandra in one partition delete per urn.
    *
    * @return the number of rows deleted
    * @throws AspectWriteDisabledException if this store is read-only

@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -17,6 +18,7 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.EbeanTestUtils;
 import com.linkedin.metadata.aspect.consistency.fix.DeleteIndexDocumentsFix;
 import com.linkedin.metadata.config.EbeanConfiguration;
+import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.entity.ebean.EbeanAspectDao;
 import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
 import com.linkedin.metadata.entity.ebean.PassThroughScopedTransactionFactory;
@@ -156,6 +158,38 @@ public class RetiredRecordStoreDeleterTest {
     assertEquals(run.getReport().get("count.schemaFields.deleted"), "1");
     verify(graphService).removeNode(OP_CONTEXT, UrnUtils.getUrn(leftInIndices));
     verify(systemMetadataDAO).deleteByUrn(OP_CONTEXT, leftInIndices);
+  }
+
+  @Test
+  public void testAFailedDeleteInOneIndexFailsTheRecord() {
+    found("schemaField", OLD_COLUMN);
+    doThrow(new RuntimeException("search timed out"))
+        .when(entitySearchService)
+        .deleteDocument(eq(OP_CONTEXT), anyString(), anyString());
+    RetiredTombstoneRun run = run();
+
+    // A failed record keeps the tombstone pending, so a later run scans again.
+    assertThrows(IllegalStateException.class, () -> handle(run));
+
+    assertEquals(run.getReport().get("count.schemaFields.deleted"), "0");
+    assertEquals(run.getReport().get("count.schemaFields.failed"), "1");
+    // The other indices are still tried.
+    verify(graphService).removeNode(OP_CONTEXT, UrnUtils.getUrn(OLD_COLUMN));
+    verify(systemMetadataDAO).deleteByUrn(OP_CONTEXT, OLD_COLUMN);
+  }
+
+  @Test
+  public void testDeletesTheTimeseriesValuesOfTheRecordOnly() {
+    Urn dataset = UrnUtils.getUrn(DATASET);
+
+    deleter.delete(OP_CONTEXT, dataset);
+
+    verify(timeseriesAspectService)
+        .deleteAspectValues(
+            OP_CONTEXT,
+            "dataset",
+            "datasetProfile",
+            HardDeleteService.timeseriesFilter(dataset, null, null));
   }
 
   private void handle(RetiredTombstoneRun run) {

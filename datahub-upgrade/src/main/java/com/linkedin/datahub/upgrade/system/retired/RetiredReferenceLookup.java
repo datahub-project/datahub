@@ -43,8 +43,9 @@ import javax.annotation.Nonnull;
  *       counts, as non-negative decimal integers;
  *   <li>{@code <id>.level}: {@link Level#STOP}, {@link Level#SUPPORT}, {@link Level#DELETE} or
  *       {@link Level#WARN};
- *   <li>{@code <id>.sample.<i>}, {@code <i>} from 0 to 99: a referrer urn, and {@code
- *       <id>.sample.<i>.field}: {@code <aspect>.<field>} or the policy criterion, when known;
+ *   <li>{@code <id>.sample.<i>}, {@code <i>} from 0 to {@value RetiredRecordKeys#MAX_SAMPLES} - 1:
+ *       a referrer urn, and {@code <id>.sample.<i>.field}: {@code <aspect>.<field>} or the policy
+ *       criterion, when known;
  *   <li>{@code <id>.skipReason} when the lookup didn't look, or the tombstone is an aspect;
  *   <li>{@code <id>.error} when the lookup threw.
  * </ul>
