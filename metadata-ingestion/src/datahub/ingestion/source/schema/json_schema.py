@@ -249,8 +249,6 @@ class JsonSchemaSource(StatefulIngestionSourceBase):
     def _load_json_schema(filename, loader, use_id_as_base_uri):
         """Loads the given schema file"""
         path = Path(filename).resolve()
-        base_path = dirname(str(path))
-        base_uri = f"file://{base_path}/"
 
         with open(path) as schema_file:
             logger.info(f"Opening file {path}")
@@ -259,7 +257,7 @@ class JsonSchemaSource(StatefulIngestionSourceBase):
                 schema_dict = JsonSchemaSource._pull_up_reference(schema_dict)
                 jsonref_dict = jsonref.loads(
                     json.dumps(schema_dict),
-                    base_uri=base_uri,
+                    base_uri=path.as_uri(),
                     jsonschema=use_id_as_base_uri,
                     loader=loader,
                     lazy_load=False,
@@ -483,7 +481,7 @@ class JsonSchemaSource(StatefulIngestionSourceBase):
                     ref_loader,
                     browse_prefix=browse_prefix,
                     root_dir=self.config.path.parent,
-                    file_name=str(self.config.path),
+                    file_name=self.config.path.name,
                 )
             except Exception as e:
                 self.report.failure(
