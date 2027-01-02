@@ -22,9 +22,10 @@ import lombok.extern.slf4j.Slf4j;
  * handler, so the indices go only once the rest of the type's data is deleted. A rollback recreates
  * them, empty, and the next run drops them again.
  *
- * <p>A deleting run first checks with {@link RolloutFinishedCheck#requireStillFinished} that the
- * rollout is still finished, which skips the tombstone with its reason if not. An index that's
- * already gone counts as dropped. An aspect tombstone drops nothing.
+ * <p>Right before it drops the indices, a deleting run checks with {@link
+ * RolloutFinishedCheck#requireStillFinished} that the rollout is still finished, which skips the
+ * tombstone with its reason if not. An index that's already gone counts as dropped. An aspect
+ * tombstone drops nothing.
  *
  * <p>Record keys: {@code count.indices.found} (the type's indices that exist), {@code
  * count.indices.deleted} and {@code count.indices.failed} in a deleting run, {@code
