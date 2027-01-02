@@ -429,8 +429,9 @@ public class RolloutFinishedCheckTest {
     return new RetiredTombstoneRun(
         OP_CONTEXT,
         runId,
-        RetiredTombstone.ofEntityType("constraint"),
+        RetiredTombstone.ofEntityType("constraint", false),
         reportOnly,
+        Map.of(),
         () -> {
           lockRenewals++;
           return true;

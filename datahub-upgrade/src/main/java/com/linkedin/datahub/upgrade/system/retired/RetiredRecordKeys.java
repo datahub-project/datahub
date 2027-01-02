@@ -1,10 +1,13 @@
 package com.linkedin.datahub.upgrade.system.retired;
 
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 
 /**
  * Builds the keys of a tombstone's record. Every check, lookup and handler of the cleanup writes
@@ -23,6 +26,9 @@ import javax.annotation.Nonnull;
  *       the reference sits, as {@code <aspect>.<field>} or a policy criterion, when known. Only
  *       {@code STOP} and {@code SUPPORT} stores keep samples, since those are what someone has to
  *       act on; a record holds at most {@value #MAX_RECORD_SAMPLES} samples across its stores.
+ *   <li>{@code <store>.pending.<i>}, {@code <i>} from 0 to {@value #MAX_PENDING} - 1: a referrer
+ *       the cleanup hasn't removed yet, as {@code <urn> <aspect>}. The next run reads them back,
+ *       since a reference whose graph edge was deleted can't be found again.
  * </ul>
  */
 public final class RetiredRecordKeys {
@@ -37,6 +43,12 @@ public final class RetiredRecordKeys {
    */
   public static final int MAX_RECORD_SAMPLES = 500;
 
+  /**
+   * Most referrers a store keeps as pending. A run that would leave more stops before the type's
+   * data is deleted, so the rest can still be found.
+   */
+  public static final int MAX_PENDING = 1000;
+
   /** Longest sample value kept, so one long urn or criterion can't bloat the record. */
   public static final int MAX_VALUE_LENGTH = 500;
 
@@ -45,6 +57,7 @@ public final class RetiredRecordKeys {
   static final String FIELD = "field";
   static final String SKIP_REASON = "skipReason";
   static final String ERROR = "error";
+
   static final String LEVEL = "level";
   static final String FIX = "fix";
 
@@ -66,7 +79,11 @@ public final class RetiredRecordKeys {
   /** Not a store: every {@code count.} key is read as a count. */
   private static final String COUNT_WORD = "count";
 
+  static final String PENDING = "pending";
+
   private static final Pattern STORE = Pattern.compile("[a-z][A-Za-z0-9]*");
+  private static final Pattern PENDING_KEY =
+      Pattern.compile("([a-z][A-Za-z0-9]*)\\." + PENDING + "\\.(0|[1-9][0-9]*)");
 
   /** What a count counts. */
   public enum Outcome {
@@ -117,6 +134,35 @@ public final class RetiredRecordKeys {
   @Nonnull
   public static String sampleField(@Nonnull final String store, final int index) {
     return sample(store, index) + "." + FIELD;
+  }
+
+  /** {@code <store>.pending.<i>}, a referrer not yet removed. */
+  @Nonnull
+  public static String pending(@Nonnull final String store, final int index) {
+    if (index < 0 || index >= MAX_PENDING) {
+      throw new IllegalArgumentException(
+          "A pending index is 0 to " + (MAX_PENDING - 1) + ", got " + index);
+    }
+    return detail(store, PENDING + "." + index);
+  }
+
+  /**
+   * The store and index of a {@code <store>.pending.<i>} key, or null for any other key.
+   *
+   * @return the store, and the index as an integer
+   */
+  @Nullable
+  static Map.Entry<String, Integer> parsePending(@Nonnull final String key) {
+    final Matcher matcher = PENDING_KEY.matcher(key);
+    if (!matcher.matches()) {
+      return null;
+    }
+    try {
+      final int index = Integer.parseInt(matcher.group(2));
+      return index < MAX_PENDING ? Map.entry(matcher.group(1), index) : null;
+    } catch (NumberFormatException e) {
+      return null;
+    }
   }
 
   /**

@@ -8,7 +8,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.DataList;
 import com.linkedin.data.template.RecordTemplate;
-import com.linkedin.datahub.upgrade.system.retired.GraphEdgeReferenceLookup.GraphIndexSearch;
+import com.linkedin.datahub.upgrade.system.retired.IncomingEdgeIndex.GraphIndexSearch;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.EntityAspect;
 import com.linkedin.metadata.aspect.models.graph.Edge;
@@ -84,9 +84,6 @@ import org.opensearch.search.sort.SortOrder;
 @Slf4j
 public abstract class RetiredRecordLookup implements RetiredReferenceLookup {
 
-  /** Records read per page; the lock is renewed between pages. */
-  static final int PAGE_SIZE = 500;
-
   private final SearchService searchService;
   @Nullable private final GraphIndexSearch graphIndexSearch;
   private final RetiredRecordDeleter deleter;
@@ -152,6 +149,12 @@ public abstract class RetiredRecordLookup implements RetiredReferenceLookup {
     this.aspectDao = aspectDao;
     this.aspectName = aspectName;
     this.aspectClass = aspectClass;
+  }
+
+  /** No: the records exist for entities of the type; an aspect tombstone deletes none. */
+  @Override
+  public final boolean looksUpAspects() {
+    return false;
   }
 
   @Nonnull
@@ -250,6 +253,22 @@ public abstract class RetiredRecordLookup implements RetiredReferenceLookup {
       @Nonnull final RetiredTombstoneRun run,
       @Nonnull final String entityType,
       @Nonnull final Consumer<List<Urn>> pages) {
+    scroll(run, searchService, List.of(recordEntityName), filter(entityType), pages);
+  }
+
+  /**
+   * Scrolls the search documents of {@code entityNames} that match {@code filter}, soft-deleted
+   * ones included, and passes the urns of each page to {@code consumer}. Renews the lock between
+   * pages. An empty {@code entityNames} searches nothing.
+   *
+   * @throws RuntimeException if the search fails
+   */
+  static void scroll(
+      @Nonnull final RetiredTombstoneRun run,
+      @Nonnull final SearchService searchService,
+      @Nonnull final List<String> entityNames,
+      @Nonnull final Filter filter,
+      @Nonnull final Consumer<List<Urn>> consumer) {
     final OperationContext searchContext =
         run.getOpContext()
             .withSearchFlags(
@@ -260,32 +279,51 @@ public abstract class RetiredRecordLookup implements RetiredReferenceLookup {
                         .setSkipHighlighting(true)
                         .setSkipAggregates(true)
                         .setIncludeSoftDeleted(true));
-    final Filter filter = filter(entityType);
-    String scrollId = null;
     boolean first = true;
-    do {
-      if (!first) {
-        run.renewLock();
-      }
-      first = false;
-      final ScrollResult page =
-          searchService.scrollAcrossEntities(
-              searchContext,
-              List.of(recordEntityName),
-              "*",
-              filter,
-              null,
-              scrollId,
-              null,
-              PAGE_SIZE);
-      final List<Urn> urns =
-          page.getEntities().stream().map(SearchEntity::getEntity).collect(Collectors.toList());
-      if (urns.isEmpty()) {
-        break;
-      }
-      pages.accept(urns);
-      scrollId = page.getScrollId();
-    } while (scrollId != null);
+    for (List<String> searched : searches(entityNames)) {
+      String scrollId = null;
+      do {
+        if (!first) {
+          run.renewLock();
+        }
+        first = false;
+        final ScrollResult page =
+            searchService.scrollAcrossEntities(
+                searchContext,
+                searched,
+                "*",
+                filter,
+                null,
+                scrollId,
+                null,
+                RetiredPaging.PAGE_SIZE);
+        final List<Urn> urns =
+            page.getEntities().stream().map(SearchEntity::getEntity).collect(Collectors.toList());
+        if (urns.isEmpty()) {
+          break;
+        }
+        consumer.accept(urns);
+        scrollId = page.getScrollId();
+      } while (scrollId != null);
+    }
+  }
+
+  /**
+   * The entity types of each search {@link #scroll} runs for {@code entityNames}: one search for
+   * all of them, except that ingestion sources get a search of their own. With view authorization
+   * off, search refuses ingestion sources together with another type, for the system actor too.
+   */
+  @Nonnull
+  static List<List<String>> searches(@Nonnull final List<String> entityNames) {
+    final String ingestionSource = Constants.INGESTION_SOURCE_ENTITY_NAME;
+    if (!entityNames.contains(ingestionSource)) {
+      return entityNames.isEmpty() ? List.of() : List.of(entityNames);
+    }
+    final List<String> others =
+        entityNames.stream().filter(name -> !ingestionSource.equals(name)).toList();
+    return others.isEmpty()
+        ? List.of(List.of(ingestionSource))
+        : List.of(others, List.of(ingestionSource));
   }
 
   /**
@@ -300,7 +338,7 @@ public abstract class RetiredRecordLookup implements RetiredReferenceLookup {
     Object[] after = null;
     while (true) {
       run.renewLock();
-      final SearchSourceBuilder source = edgeQuery(entityType).size(PAGE_SIZE);
+      final SearchSourceBuilder source = edgeQuery(entityType).size(RetiredPaging.PAGE_SIZE);
       if (after != null) {
         source.searchAfter(after);
       }
@@ -318,7 +356,7 @@ public abstract class RetiredRecordLookup implements RetiredReferenceLookup {
         return;
       }
       pages.accept(sourceUrns(hits));
-      if (hits.length < PAGE_SIZE) {
+      if (hits.length < RetiredPaging.PAGE_SIZE) {
         return;
       }
       after = hits[hits.length - 1].getSortValues();
@@ -336,25 +374,24 @@ public abstract class RetiredRecordLookup implements RetiredReferenceLookup {
         .query(
             QueryBuilders.boolQuery()
                 .filter(
-                    QueryBuilders.termQuery(
-                        GraphEdgeReferenceLookup.SOURCE_ENTITY_TYPE, recordEntityName))
+                    QueryBuilders.termQuery(IncomingEdgeIndex.SOURCE_ENTITY_TYPE, recordEntityName))
                 .filter(
                     QueryBuilders.termsQuery(
-                        GraphEdgeReferenceLookup.RELATIONSHIP_TYPE, decidedRelationships()))
+                        IncomingEdgeIndex.RELATIONSHIP_TYPE, decidedRelationships()))
                 .filter(
                     QueryBuilders.boolQuery()
                         .minimumShouldMatch(1)
                         .should(
                             QueryBuilders.termQuery(
-                                GraphEdgeReferenceLookup.DESTINATION_ENTITY_TYPE, entityType))
+                                IncomingEdgeIndex.DESTINATION_ENTITY_TYPE, entityType))
                         .should(
                             QueryBuilders.prefixQuery(
                                 Edge.EDGE_DESTINATION_URN_FIELD,
                                 schemaFieldUrnPrefix(entityType)))))
         .trackTotalHits(false)
-        .fetchSource(new String[] {GraphEdgeReferenceLookup.SOURCE_URN}, null)
-        .sort(GraphEdgeReferenceLookup.SOURCE_URN, SortOrder.ASC)
-        .sort(GraphEdgeReferenceLookup.RELATIONSHIP_TYPE, SortOrder.ASC)
+        .fetchSource(new String[] {IncomingEdgeIndex.SOURCE_URN}, null)
+        .sort(IncomingEdgeIndex.SOURCE_URN, SortOrder.ASC)
+        .sort(IncomingEdgeIndex.RELATIONSHIP_TYPE, SortOrder.ASC)
         .sort(Edge.EDGE_DESTINATION_URN_FIELD, SortOrder.ASC);
   }
 

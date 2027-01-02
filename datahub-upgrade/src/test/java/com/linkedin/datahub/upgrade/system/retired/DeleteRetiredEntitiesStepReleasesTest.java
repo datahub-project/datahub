@@ -40,7 +40,8 @@ public class DeleteRetiredEntitiesStepReleasesTest {
 
   private static final OperationContext OP_CONTEXT =
       TestOperationContexts.systemContextNoSearchAuthorization();
-  private static final RetiredTombstone CONSTRAINT = RetiredTombstone.ofEntityType("constraint");
+  private static final RetiredTombstone CONSTRAINT =
+      RetiredTombstone.ofEntityType("constraint", false);
   private static final String KEY = CONSTRAINT.key();
 
   private EntityService<?> entityService;
@@ -51,6 +52,7 @@ public class DeleteRetiredEntitiesStepReleasesTest {
   private final Map<Urn, DataHubUpgradeResult> records = new HashMap<>();
   private final List<String> calls = new ArrayList<>();
   private final Map<String, String> extraReport = new HashMap<>();
+  private List<String> pending;
   private long rows;
   private boolean deletesEnabled;
   private String paused;
@@ -70,6 +72,7 @@ public class DeleteRetiredEntitiesStepReleasesTest {
     records.clear();
     calls.clear();
     extraReport.clear();
+    pending = List.of();
     rows = 10;
     deletesEnabled = true;
     paused = null;
@@ -290,6 +293,16 @@ public class DeleteRetiredEntitiesStepReleasesTest {
   }
 
   @Test
+  public void testReferencesTheCleanupRemovesNeedNoAdmin() {
+    extraReport.put("count.forms.found", "3");
+    extraReport.put("forms.level", "WARN");
+
+    job("v1.1.0");
+
+    assertEquals(report().get(DeleteRetiredEntitiesStep.CLEANUP_STATUS_KEY), "WAITING");
+  }
+
+  @Test
   public void testReferencesThatBlockTheDeleteNeedAnAdmin() {
     extraReport.put("count.views.found", "2");
     extraReport.put("views.level", "STOP");
@@ -420,6 +433,38 @@ public class DeleteRetiredEntitiesStepReleasesTest {
     assertEquals(recorded.getTombstones(), history.history().getTombstones());
   }
 
+  @Test
+  public void testADeleteThatLeavesReferencesReportsDeleted() {
+    job("v1.1.0");
+    pending = List.of("urn:li:dataset:a ownership");
+
+    job("v1.2.0");
+
+    assertEquals(calls, List.of("count", "delete"));
+    assertEquals(
+        deleted().get(DeleteRetiredEntitiesStep.STATUS_KEY),
+        DeleteRetiredEntitiesStep.STATUS_REFERENCES_LEFT);
+    assertEquals(deleted().get(DeleteRetiredEntitiesStep.CLEANUP_STATUS_KEY), "DELETED");
+    assertEquals(rows, 0);
+  }
+
+  @Test
+  public void testAScanThatLeavesReferencesDoesNotSettle() {
+    job("v1.1.0");
+    job("v1.2.0");
+    assertEquals(state().getDeletedInRelease(), "1.2");
+    pending = List.of("urn:li:dataset:a ownership");
+
+    job("v1.3.0");
+
+    assertEquals(deleted().get(DeleteRetiredEntitiesStep.CLEANUP_STATUS_KEY), "DELETED");
+    assertFalse(state().hasSettledInRelease());
+
+    pending = List.of();
+    job("v1.3.0");
+    assertEquals(deleted().get(DeleteRetiredEntitiesStep.CLEANUP_STATUS_KEY), "SETTLED");
+  }
+
   /** One job of {@code version}: records the release, then runs the cleanup step. */
   private DataHubUpgradeState job(String version) {
     return job(version, List.of(CONSTRAINT));
@@ -427,12 +472,12 @@ public class DeleteRetiredEntitiesStepReleasesTest {
 
   /** A job of a release that ships {@code tombstones}; empty for one from before the tombstone. */
   private DataHubUpgradeState job(String version, List<RetiredTombstone> tombstones) {
-    new RecordRetiredReleaseStep(store, () -> tombstones, version, () -> 0L)
+    new RecordRetiredReleaseStep(store, opContext -> tombstones, version, () -> 0L)
         .executable()
         .apply(context);
     return DeleteRetiredEntitiesStep.builder()
         .entityService(entityService)
-        .tombstoneSource(() -> tombstones)
+        .tombstoneSource(opContext -> tombstones)
         .checks(checks)
         .handlers(List.of(rowsHandler()))
         .lock(lock)
@@ -468,6 +513,7 @@ public class DeleteRetiredEntitiesStepReleasesTest {
           calls.add("delete");
           run.report("count.rows.deleted", String.valueOf(rows));
           rows = 0;
+          run.setPending("relationships", pending);
         }
       }
     };

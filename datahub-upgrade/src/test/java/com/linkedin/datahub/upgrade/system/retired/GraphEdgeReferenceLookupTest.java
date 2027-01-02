@@ -1,255 +1,200 @@
 package com.linkedin.datahub.upgrade.system.retired;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.linkedin.common.urn.Urn;
-import com.linkedin.data.template.RecordTemplate;
-import com.linkedin.datahub.upgrade.system.retired.GraphEdgeReferenceLookup.GraphIndexSearch;
-import com.linkedin.metadata.graph.neo4j.Neo4jGraphService;
-import com.linkedin.metadata.query.filter.Filter;
-import com.linkedin.metadata.search.SearchService;
+import com.linkedin.datahub.upgrade.system.retired.IncomingEdgeIndex.Counts;
+import com.linkedin.datahub.upgrade.system.retired.IncomingEdgeIndex.IncomingEdge;
+import com.linkedin.datahub.upgrade.system.retired.IncomingEdgeIndex.Pair;
+import com.linkedin.datahub.upgrade.system.retired.RetiredReferenceLookup.Level;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
-import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import org.apache.lucene.search.TotalHits;
-import org.opensearch.action.search.SearchResponse;
-import org.opensearch.core.common.bytes.BytesArray;
-import org.opensearch.search.SearchHit;
-import org.opensearch.search.SearchHits;
-import org.opensearch.search.builder.SearchSourceBuilder;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
 public class GraphEdgeReferenceLookupTest {
 
-  private static final OperationContext OP_CONTEXT =
+  static final OperationContext OP_CONTEXT =
       TestOperationContexts.systemContextNoSearchAuthorization();
-  private static final RetiredTombstone OLD_THING = RetiredTombstone.ofEntityType("oldThing");
-  private static final ObjectMapper MAPPER = new ObjectMapper();
 
-  private final List<SearchSourceBuilder> queries = new ArrayList<>();
-  private final Deque<SearchResponse> responses = new ArrayDeque<>();
+  /** A list: removed. */
+  static final Pair OWNED_BY = new Pair("dataset", "OwnedBy");
+
+  /** The key aspect: removed only with cascade. */
+  static final Pair FEATURE_TABLE_PLATFORMS = new Pair("mlFeatureTable", "SourcePlatform");
+
+  /** No field makes it: stops. */
+  static final Pair UNKNOWN = new Pair("chart", "NoSuchRelationship");
+
+  /** An optional field that {@link #FIELDS} says means "all" when empty: stops. */
+  static final Pair TERM_PARENT = new Pair("glossaryTerm", "IsPartOf");
+
+  static final RelationshipFields FIELDS =
+      new RelationshipFields(
+          OP_CONTEXT.getEntityRegistry(),
+          (aspect, path) -> aspect.equals("glossaryTermInfo") && path.equals("/parentNode"));
+
+  private IncomingEdgeIndex index;
 
   @BeforeMethod
   public void setup() {
-    queries.clear();
-    responses.clear();
+    index = mock(IncomingEdgeIndex.class);
+    when(index.countOutgoing(any())).thenReturn(5L);
   }
 
   @Test
-  public void testFindsEdgesIntoTheTypeFromOtherTypes() throws Exception {
-    responses.add(
-        response(
-            3,
-            edge("urn:li:dataset:a", "dataset", "OwnedBy"),
-            // A second edge from the same field of the same entity is one sample.
-            edge("urn:li:dataset:a", "dataset", "OwnedBy"),
-            edge("urn:li:chart:b", "chart", "NoSuchRelationship")));
-    responses.add(response(7));
-    RetiredTombstoneRun run = run();
+  public void testCountsEveryEdgeTheCleanupCannotRemove() {
+    // Two edges have no source type or relationship, so no pair: they stop too.
+    when(index.countOnce(any()))
+        .thenReturn(
+            counts(12, OWNED_BY, 4, FEATURE_TABLE_PLATFORMS, 3, UNKNOWN, 2, TERM_PARENT, 1));
+    when(index.sample(any(), eq(Map.of("dataset", Set.of("OwnedBy"))), eq(false)))
+        .thenReturn(
+            List.of(
+                edge("urn:li:mlFeatureTable:(urn:li:oldThing:f,a)", FEATURE_TABLE_PLATFORMS),
+                // A second edge from the same field of the same entity is one sample.
+                edge("urn:li:mlFeatureTable:(urn:li:oldThing:f,a)", FEATURE_TABLE_PLATFORMS),
+                edge("urn:li:chart:b", UNKNOWN)));
+    RetiredTombstoneRun run = run(false);
 
-    RetiredReferenceFindings findings = lookup(true).find(run);
+    GraphEdgeReferenceLookup lookup = lookup(true);
+    RetiredReferenceFindings findings = lookup.find(run);
 
-    assertEquals(findings.found(), 3);
+    assertEquals(lookup.level(), Level.SUPPORT);
+    assertEquals(findings.found(), 8);
     assertEquals(
         findings.samples(),
         List.of(
-            new RetiredReferenceFindings.Sample("urn:li:dataset:a", "ownership.owners.owner"),
+            new RetiredReferenceFindings.Sample(
+                "urn:li:mlFeatureTable:(urn:li:oldThing:f,a)", "mlFeatureTableKey.platform"),
             new RetiredReferenceFindings.Sample("urn:li:chart:b", null)));
-    JsonNode incoming = query(0);
-    assertEquals(
-        incoming.at("/bool/filter/0/term/destination.entityType/value").asText(), "oldThing");
-    assertEquals(incoming.at("/bool/must_not/0/term/source.entityType/value").asText(), "oldThing");
+    Map<String, String> report = run.getReport();
     assertTrue(
-        incoming.at("/bool/filter/0/term/destination.entityType/case_insensitive").asBoolean());
-    assertTrue(incoming.at("/bool/must_not/0/term/source.entityType/case_insensitive").asBoolean());
-    assertEquals(queries.get(0).size(), RetiredRecordKeys.MAX_SAMPLES);
+        report.get("incomingEdges.stopReason.0").startsWith("mlFeatureTable SourcePlatform (3): "));
+    assertTrue(report.get("incomingEdges.stopReason.0").contains("key aspect"));
+    assertTrue(
+        report.get("incomingEdges.stopReason.1").startsWith("chart NoSuchRelationship (2): "));
+    assertTrue(report.get("incomingEdges.stopReason.2").startsWith("glossaryTerm IsPartOf (1): "));
+    assertEquals(report.get("count.outgoingEdges.found"), "5");
   }
 
   @Test
-  public void testEdgesOutOfTheTypeAreCountedButAreNotReferences() throws Exception {
-    responses.add(response(0));
-    responses.add(response(5));
-    RetiredTombstoneRun run = run();
+  public void testCascadeLetsKeyReferencesThrough() {
+    when(index.countOnce(any()))
+        .thenReturn(counts(9, OWNED_BY, 4, FEATURE_TABLE_PLATFORMS, 3, UNKNOWN, 2));
+
+    RetiredReferenceFindings findings = lookup(true).find(run(true));
+
+    assertEquals(findings.found(), 2);
+    verify(index)
+        .sample(
+            any(),
+            eq(Map.of("dataset", Set.of("OwnedBy"), "mlFeatureTable", Set.of("SourcePlatform"))),
+            eq(false));
+  }
+
+  @Test
+  public void testEdgesOutOfTheTypeAreCountedButAreNotReferences() {
+    when(index.countOnce(any())).thenReturn(counts(4, OWNED_BY, 4));
+    RetiredTombstoneRun run = run(false);
 
     RetiredReferenceFindings findings = lookup(true).find(run);
 
     assertEquals(findings.found(), 0);
+    assertTrue(findings.samples().isEmpty());
+    verify(index, never()).sample(any(), any(), anyBoolean());
     assertEquals(run.getReport().get("count.outgoingEdges.found"), "5");
-    JsonNode outgoing = query(1);
-    assertEquals(outgoing.at("/bool/filter/0/term/source.entityType/value").asText(), "oldThing");
-    assertEquals(queries.get(1).size(), 0);
     assertEquals(
-        new RetiredReferenceLookupsCheck("referenceLookups", List.of(lookup(true)))
-            .skipReason(runWith(response(0), response(5))),
+        new RetiredReferenceLookupsCheck("referenceLookups", List.of(lookup(true)), Set.of())
+            .skipReason(run(false)),
         Optional.empty());
   }
 
+  /**
+   * An edge into a schema field of an entity of the type holds a nested urn: no place removes it.
+   */
   @Test
-  public void testDoesNotCountTheEdgesARecordLookupDecides() throws Exception {
-    responses.add(response(0));
-    responses.add(response(0));
-    GraphEdgeReferenceLookup lookup =
-        lookup(
-            true,
-            List.of(
-                recordLookup("incident", Set.of("IncidentOn")),
-                recordLookup("assertion", Set.of("Asserts")),
-                // Decides on the urn alone, so its other edges, such as BusinessAttributeOf, count.
-                recordLookup("schemaField", Set.of())));
+  public void testEdgesIntoUrnsThatNestTheTypeStop() {
+    when(index.countOnce(any())).thenReturn(counts(4, OWNED_BY, 4));
+    when(index.countNested(any())).thenReturn(2L);
+    when(index.sampleNested(any()))
+        .thenReturn(List.of(edge("urn:li:dataset:d", new Pair("dataset", "DownstreamOf"))));
+    RetiredTombstoneRun run = run(false);
 
-    lookup.find(run());
+    RetiredReferenceFindings findings = lookup(true).find(run);
 
-    JsonNode mustNot = query(0).at("/bool/must_not");
-    assertEquals(mustNot.size(), 3);
-    assertEquals(mustNot.at("/0/term/source.entityType/value").asText(), "oldThing");
-    assertEquals(mustNot.at("/1/bool/filter/0/term/source.entityType/value").asText(), "assertion");
-    assertEquals(mustNot.at("/1/bool/filter/1/terms/relationshipType/0").asText(), "Asserts");
-    assertEquals(mustNot.at("/2/bool/filter/0/term/source.entityType/value").asText(), "incident");
-    assertEquals(mustNot.at("/2/bool/filter/1/terms/relationshipType/0").asText(), "IncidentOn");
+    assertEquals(findings.found(), 2);
+    assertEquals(findings.samples().get(0).urn(), "urn:li:dataset:d");
+    assertTrue(
+        run.getReport()
+            .get("incomingEdges.stopReason.0")
+            .startsWith(GraphEdgeReferenceLookup.NESTED_PAIR + " (2): "));
+    RetiredReferenceLookupsCheckTest.assertFollowsTheConvention(run.getReport());
   }
 
   @Test
-  public void testDoesNotLookWhenTheGraphIsNeitherOnElasticsearchNorNeo4j() {
-    RetiredReferenceFindings findings = lookup(false).find(run());
+  public void testDoesNotLookWhenTheGraphIsNotOnElasticsearch() {
+    RetiredReferenceFindings findings = lookup(false).find(run(false));
 
-    assertEquals(findings.skipReason(), GraphEdgeReferenceLookup.UNSUPPORTED_GRAPH_REASON);
-    assertTrue(queries.isEmpty());
+    assertEquals(findings.skipReason(), IncomingEdgeIndex.UNSUPPORTED_GRAPH_REASON);
+    verify(index, never()).countOnce(any());
   }
 
   @Test
-  public void testReadsTheGraphFromNeo4jWhenItIsStoredThere() {
-    Neo4jGraphService graph = mock(Neo4jGraphService.class);
-    when(graph.findLabelsIgnoringCase("oldThing")).thenReturn(List.of("OldThing", "oldThing"));
-    when(graph.findRelationshipsOfLabels(
-            List.of("OldThing", "oldThing"),
-            Map.of("incident", Set.of("IncidentOn")),
-            RetiredRecordKeys.MAX_SAMPLES))
-        .thenReturn(
-            new Neo4jGraphService.LabelRelationships(
-                4,
-                6,
-                List.of(
-                    new Neo4jGraphService.LabelRelationship(
-                        "urn:li:dataset:a", "dataset", "OwnedBy"),
-                    new Neo4jGraphService.LabelRelationship(null, "chart", "Consumes"))));
-    RetiredTombstoneRun run = run();
-
-    RetiredReferenceFindings findings =
-        new GraphEdgeReferenceLookup(
-                null, graph, List.of(recordLookup("incident", Set.of("IncidentOn"))))
-            .find(run);
-
-    assertEquals(findings.found(), 4);
-    assertEquals(
-        findings.samples(),
-        List.of(new RetiredReferenceFindings.Sample("urn:li:dataset:a", "ownership.owners.owner")));
-    assertEquals(run.getReport().get("count.outgoingEdges.found"), "6");
-  }
-
-  @Test
-  public void testFieldIsKnownOnlyWhenOneFieldMakesTheRelationship() {
-    assertEquals(
-        GraphEdgeReferenceLookup.field(OP_CONTEXT.getEntityRegistry(), "dataset", "OwnedBy"),
-        "ownership.owners.owner");
-    assertNull(
-        GraphEdgeReferenceLookup.field(
-            OP_CONTEXT.getEntityRegistry(), "dataset", "NoSuchRelationship"));
-    assertNull(
-        GraphEdgeReferenceLookup.field(OP_CONTEXT.getEntityRegistry(), "noSuchType", "OwnedBy"));
-  }
-
-  private GraphEdgeReferenceLookup lookup(boolean onElasticsearch) {
-    return lookup(onElasticsearch, List.of());
-  }
-
-  private GraphEdgeReferenceLookup lookup(
-      boolean onElasticsearch, List<RetiredRecordLookup> recordLookups) {
-    GraphIndexSearch search =
-        (opContext, source) -> {
-          queries.add(source);
-          return responses.removeFirst();
-        };
-    return new GraphEdgeReferenceLookup(onElasticsearch ? search : null, null, recordLookups);
-  }
-
-  private static RetiredRecordLookup recordLookup(String recordEntity, Set<String> relationships) {
-    return new RetiredRecordLookup(
-        mock(SearchService.class), null, (opContext, urn) -> {}, null, recordEntity, null, null) {
-      @Override
-      public String id() {
-        return recordEntity + "s";
-      }
-
-      @Override
-      public String place() {
-        return recordEntity;
-      }
-
-      @Override
-      public Set<String> decidedRelationships() {
-        return relationships;
-      }
-
-      @Override
-      Filter filter(String entityType) {
-        return urnPrefixFilter("urn", entityType);
-      }
-
-      @Override
-      List<Subject> subjects(
-          OperationContext opContext, Urn record, RecordTemplate aspect, String entityType) {
-        return List.of();
-      }
-    };
-  }
-
-  private RetiredTombstoneRun runWith(SearchResponse incoming, SearchResponse outgoing) {
-    responses.add(incoming);
-    responses.add(outgoing);
-    return run();
-  }
-
-  private static RetiredTombstoneRun run() {
-    return new RetiredTombstoneRun(OP_CONTEXT, "run-1", OLD_THING, false, () -> true);
-  }
-
-  private JsonNode query(int index) throws Exception {
-    return MAPPER.readTree(queries.get(index).query().toString());
-  }
-
-  private static Map<String, Object> edge(
-      String sourceUrn, String sourceType, String relationship) {
-    return Map.of(
-        "source",
-        Map.of("urn", sourceUrn, "entityType", sourceType),
-        "relationshipType",
-        relationship);
-  }
-
-  @SafeVarargs
-  private static SearchResponse response(long total, Map<String, Object>... edges)
-      throws Exception {
-    SearchHit[] hits = new SearchHit[edges.length];
-    for (int i = 0; i < edges.length; i++) {
-      hits[i] = new SearchHit(i);
-      hits[i].sourceRef(new BytesArray(MAPPER.writeValueAsBytes(edges[i])));
+  public void testStopReasonsAreCapped() {
+    Map<Pair, Long> byPair = new LinkedHashMap<>();
+    for (int i = 0; i < RetiredRecordKeys.MAX_SAMPLES + 5; i++) {
+      byPair.put(new Pair("chart", "NoSuchRelationship" + i), 1L);
     }
-    SearchResponse response = mock(SearchResponse.class);
-    when(response.getHits())
-        .thenReturn(new SearchHits(hits, new TotalHits(total, TotalHits.Relation.EQUAL_TO), 1f));
-    return response;
+    when(index.countOnce(any())).thenReturn(new Counts(byPair.size(), byPair));
+    RetiredTombstoneRun run = run(false);
+
+    lookup(true).find(run);
+
+    int last = RetiredRecordKeys.MAX_SAMPLES - 1;
+    assertTrue(run.getReport().containsKey("incomingEdges.stopReason." + last));
+    assertNull(run.getReport().get("incomingEdges.stopReason." + RetiredRecordKeys.MAX_SAMPLES));
+    RetiredReferenceLookupsCheckTest.assertFollowsTheConvention(run.getReport());
+  }
+
+  private GraphEdgeReferenceLookup lookup(boolean canRead) {
+    when(index.canRead()).thenReturn(canRead);
+    return new GraphEdgeReferenceLookup(index, FIELDS);
+  }
+
+  static RetiredTombstoneRun run(boolean cascade) {
+    return new RetiredTombstoneRun(
+        OP_CONTEXT,
+        "run-1",
+        RetiredTombstone.ofEntityType("oldThing", cascade),
+        false,
+        Map.of(),
+        () -> true);
+  }
+
+  static IncomingEdge edge(String sourceUrn, Pair pair) {
+    return new IncomingEdge(sourceUrn, pair.sourceType(), pair.relationshipType());
+  }
+
+  /** The total, then pairs and their counts, in order. */
+  static Counts counts(long total, Object... pairsAndCounts) {
+    Map<Pair, Long> byPair = new LinkedHashMap<>();
+    for (int i = 0; i < pairsAndCounts.length; i += 2) {
+      byPair.put((Pair) pairsAndCounts[i], ((Number) pairsAndCounts[i + 1]).longValue());
+    }
+    return new Counts(total, byPair);
   }
 }

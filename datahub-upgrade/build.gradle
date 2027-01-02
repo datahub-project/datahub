@@ -136,6 +136,9 @@ dependencies {
 
   testImplementation externalDependency.h2
   testImplementation testFixtures(project(':metadata-io'))
+  // The retired-entity cleanup's end-to-end test registers the test models' aspects.
+  testImplementation project(':test-models')
+  testImplementation project(path: ':test-models', configuration: 'testDataTemplate')
 
   // The cluster migration harness signs requests to IAM-authenticated clusters (remote mode) with
   // the default AWS credentials chain, the way SearchClientShimFactory does in production.

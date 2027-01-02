@@ -40,7 +40,8 @@ public class EntityRetiredCleanupHistoryStoreTest {
 
   private static final OperationContext OP_CONTEXT =
       TestOperationContexts.systemContextNoSearchAuthorization();
-  private static final RetiredTombstone CONSTRAINT = RetiredTombstone.ofEntityType("constraint");
+  private static final RetiredTombstone CONSTRAINT =
+      RetiredTombstone.ofEntityType("constraint", false);
 
   private EntityService<?> entityService;
   private EntityRetiredCleanupHistoryStore store;

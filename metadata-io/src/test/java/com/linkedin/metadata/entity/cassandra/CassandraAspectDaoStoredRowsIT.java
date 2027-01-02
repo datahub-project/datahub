@@ -108,20 +108,26 @@ public class CassandraAspectDaoStoredRowsIT {
   }
 
   @Test
-  public void testDeletesOnlyTheNamedAspect() {
+  public void testDeletesEveryVersionOfTheNamedAspectOfTheTypeOnly() {
+    // The same aspect on the other urns: a type whose name starts with the retired one, and urns
+    // of another type that only contain the retired type's urns.
+    for (String urn : OTHER_URNS) {
+      insert(urn, "status", 0);
+    }
+    assertEquals(dao.countStoredRows(opContext, "foo", "status"), OptionalLong.empty());
+
     assertEquals(deleteAll("status"), FOO_URNS.size() * 2);
 
     assertTrue(dao.listStoredUrns(opContext, "foo", "status", null, 10).isEmpty());
     final Set<String> left = storedUrns();
     assertTrue(left.containsAll(FOO_URNS));
-    assertEquals(
-        session
-            .execute(
-                SimpleStatement.newInstance(
-                    "SELECT count(*) FROM metadata_aspect_v2 WHERE urn = ?", FOO_URNS.get(0)))
-            .one()
-            .getLong(0),
-        1L);
+    for (String urn : FOO_URNS) {
+      assertEquals(rowsOf(urn, "fooKey"), 1L, urn);
+      assertEquals(rowsOf(urn, "status"), 0L, urn);
+    }
+    for (String urn : OTHER_URNS) {
+      assertEquals(rowsOf(urn, "status"), 1L, urn);
+    }
   }
 
   @Test
@@ -142,6 +148,17 @@ public class CassandraAspectDaoStoredRowsIT {
       deleted += dao.deleteStoredRows(opContext, page, aspectName);
     }
     return deleted;
+  }
+
+  private long rowsOf(final String urn, final String aspect) {
+    return session
+        .execute(
+            SimpleStatement.newInstance(
+                "SELECT count(*) FROM metadata_aspect_v2 WHERE urn = ? AND aspect = ?",
+                urn,
+                aspect))
+        .one()
+        .getLong(0);
   }
 
   private Set<String> storedUrns() {

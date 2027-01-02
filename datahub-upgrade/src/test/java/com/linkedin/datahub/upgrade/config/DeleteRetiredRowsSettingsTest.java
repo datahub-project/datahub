@@ -13,6 +13,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import javax.annotation.Nonnull;
@@ -34,14 +35,15 @@ public class DeleteRetiredRowsSettingsTest {
 
           @Nonnull
           @Override
-          public Optional<String> missingReason(@Nonnull OperationContext opContext) {
+          public Optional<String> skipReason(
+              @Nonnull OperationContext opContext, @Nonnull RetiredTombstone tombstone) {
             return Optional.empty();
           }
 
           @Nonnull
           @Override
           public OptionalLong count(
-              @Nonnull OperationContext opContext, @Nonnull String entityType) {
+              @Nonnull OperationContext opContext, @Nonnull RetiredTombstone tombstone) {
             return OptionalLong.of(0);
           }
 
@@ -49,7 +51,7 @@ public class DeleteRetiredRowsSettingsTest {
           @Override
           public List<String> listUrns(
               @Nonnull OperationContext opContext,
-              @Nonnull String entityType,
+              @Nonnull RetiredTombstone tombstone,
               @Nullable String afterUrn,
               int limit) {
             limits.add(limit);
@@ -57,7 +59,10 @@ public class DeleteRetiredRowsSettingsTest {
           }
 
           @Override
-          public int delete(@Nonnull OperationContext opContext, @Nonnull List<String> urns) {
+          public int delete(
+              @Nonnull OperationContext opContext,
+              @Nonnull RetiredTombstone tombstone,
+              @Nonnull List<String> urns) {
             return 0;
           }
         };
@@ -69,8 +74,9 @@ public class DeleteRetiredRowsSettingsTest {
             new RetiredTombstoneRun(
                 TestOperationContexts.systemContextNoSearchAuthorization(),
                 "run-1",
-                RetiredTombstone.ofEntityType("foo"),
+                RetiredTombstone.ofEntityType("foo", false),
                 false,
+                Map.of(),
                 () -> true));
 
     assertEquals(limits, List.of(DeleteRetiredRowsConfig.DEFAULT_BATCH_SIZE));

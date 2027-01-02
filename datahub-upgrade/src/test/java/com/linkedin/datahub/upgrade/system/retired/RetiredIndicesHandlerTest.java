@@ -7,7 +7,6 @@ import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -20,7 +19,6 @@ import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -28,7 +26,8 @@ public class RetiredIndicesHandlerTest {
 
   private static final OperationContext OP_CONTEXT =
       TestOperationContexts.systemContextNoSearchAuthorization();
-  private static final RetiredTombstone CONSTRAINT = RetiredTombstone.ofEntityType("constraint");
+  private static final RetiredTombstone CONSTRAINT =
+      RetiredTombstone.ofEntityType("constraint", false);
   private static final List<OwnIndex> OWN =
       List.of(
           new OwnIndex(TIMESERIES, "acme_constraint_statsaspect_v1"),
@@ -143,13 +142,50 @@ public class RetiredIndicesHandlerTest {
   }
 
   @Test
-  public void testAnAspectTombstoneDropsNothing() {
-    RetiredTombstoneRun run = run(RetiredTombstone.ofAspect("dataset", "oldAspect"), false);
+  public void testAnAspectTombstoneDropsTheAspectsTimeseriesIndex() {
+    List<OwnIndex> own =
+        List.of(
+            new OwnIndex(TIMESERIES, "acme_dataset_oldaspectaspect_v1"),
+            new OwnIndex(TIMESERIES, "acme_dataset_oldaspectaspect_v1_1712345678901"));
+    when(indices.findTimeseries(OP_CONTEXT, "dataset", "oldAspect"))
+        .thenReturn(new RetiredEntityTypeIndices.Found(own, List.of()));
+    when(indices.drop(OP_CONTEXT, own))
+        .thenReturn(
+            new RetiredEntityTypeIndices.Dropped(
+                List.of(
+                    "acme_dataset_oldaspectaspect_v1",
+                    "acme_dataset_oldaspectaspect_v1_1712345678901"),
+                Map.of()));
+    RetiredTombstoneRun run =
+        run(RetiredTombstone.ofAspect("dataset", "oldAspect", List.of(), List.of()), false);
 
     handler().handle(run);
 
-    verifyNoInteractions(indices, rolloutFinishedCheck);
-    assertEquals(run.getReport().keySet(), Set.of("indices.skipReason"));
+    verify(rolloutFinishedCheck).recheck(run);
+    verify(indices, never()).find(any(), any());
+    assertEquals(run.getReport().get("count.indices.found"), "2");
+    assertEquals(run.getReport().get("count.indices.deleted"), "2");
+    assertEquals(
+        run.getReport().get("indices.dropped"),
+        "acme_dataset_oldaspectaspect_v1,acme_dataset_oldaspectaspect_v1_1712345678901");
+  }
+
+  @Test
+  public void testAnAspectWhoseIndexCannotBeDroppedFailsTheTombstone() {
+    List<OwnIndex> own = List.of(new OwnIndex(TIMESERIES, "acme_dataset_oldaspectaspect_v1"));
+    when(indices.findTimeseries(OP_CONTEXT, "dataset", "oldAspect"))
+        .thenReturn(new RetiredEntityTypeIndices.Found(own, List.of()));
+    when(indices.drop(OP_CONTEXT, own))
+        .thenReturn(
+            new RetiredEntityTypeIndices.Dropped(
+                List.of(), Map.of("acme_dataset_oldaspectaspect_v1", "cluster blocked")));
+    RetiredTombstoneRun run =
+        run(RetiredTombstone.ofAspect("dataset", "oldAspect", List.of(), List.of()), false);
+
+    expectThrows(IllegalStateException.class, () -> handler().handle(run));
+
+    assertEquals(run.getReport().get("count.indices.deleted"), "0");
+    assertEquals(run.getReport().get("count.indices.failed"), "1");
   }
 
   private RetiredIndicesHandler handler() {
@@ -157,6 +193,7 @@ public class RetiredIndicesHandlerTest {
   }
 
   private static RetiredTombstoneRun run(RetiredTombstone tombstone, boolean reportOnly) {
-    return new RetiredTombstoneRun(OP_CONTEXT, "run-1", tombstone, reportOnly, () -> true);
+    return new RetiredTombstoneRun(
+        OP_CONTEXT, "run-1", tombstone, reportOnly, Map.of(), () -> true);
   }
 }

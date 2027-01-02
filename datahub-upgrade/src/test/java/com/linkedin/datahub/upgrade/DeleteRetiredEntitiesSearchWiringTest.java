@@ -27,9 +27,12 @@ public class DeleteRetiredEntitiesSearchWiringTest extends AbstractTestNGSpringC
   private static final Set<String> SEARCH_HANDLERS =
       Set.of(
           "deleteSearchDocuments",
+          "clearSearchFields",
           "deleteGraphEdges",
+          "deleteAspectGraphEdges",
           "clearGraphVia",
           "deleteSystemMetadata",
+          "deleteAspectSystemMetadata",
           "dropIndices");
 
   @Autowired private ObjectProvider<RetiredTombstoneHandler> handlers;
@@ -42,9 +45,12 @@ public class DeleteRetiredEntitiesSearchWiringTest extends AbstractTestNGSpringC
         ordered.stream().filter(SEARCH_HANDLERS::contains).toList(),
         List.of(
             "deleteSearchDocuments",
+            "clearSearchFields",
             "deleteGraphEdges",
+            "deleteAspectGraphEdges",
             "clearGraphVia",
             "deleteSystemMetadata",
+            "deleteAspectSystemMetadata",
             "dropIndices"));
     assertEquals(ordered.get(ordered.size() - 1), "dropIndices");
   }

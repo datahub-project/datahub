@@ -8,7 +8,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
-import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
@@ -21,7 +20,6 @@ import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Consumer;
 import org.mockito.ArgumentCaptor;
 import org.opensearch.index.query.QueryBuilders;
@@ -58,7 +56,7 @@ public class RetiredSearchStoreHandlerTest {
         run -> {
           throw new RetiredTombstoneSkippedException("a new rollout started");
         };
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint"), false);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint", false), false);
 
     expectThrows(RetiredTombstoneSkippedException.class, () -> handler().handle(run));
 
@@ -70,7 +68,7 @@ public class RetiredSearchStoreHandlerTest {
     when(deleter.count(OP_CONTEXT, TARGET)).thenReturn(12L);
     when(deleter.run(eq(OP_CONTEXT), eq(TARGET), eq(ByQueryChange.DELETE), any()))
         .thenReturn(new ThrottledDeleteByQuery.Outcome(12, 0, 1));
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint"), false);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint", false), false);
 
     handler().handle(run);
 
@@ -89,7 +87,7 @@ public class RetiredSearchStoreHandlerTest {
     when(deleter.run(eq(OP_CONTEXT), eq(TARGET), eq(ByQueryChange.DELETE), any()))
         .thenReturn(new ThrottledDeleteByQuery.Outcome(0, 0, 1));
 
-    handler().handle(run(RetiredTombstone.ofEntityType("constraint"), false));
+    handler().handle(run(RetiredTombstone.ofEntityType("constraint", false), false));
 
     ArgumentCaptor<Runnable> betweenPolls = ArgumentCaptor.forClass(Runnable.class);
     verify(deleter)
@@ -103,7 +101,7 @@ public class RetiredSearchStoreHandlerTest {
     when(deleter.count(OP_CONTEXT, TARGET)).thenReturn(0L);
     when(deleter.run(eq(OP_CONTEXT), eq(TARGET), eq(ByQueryChange.DELETE), any()))
         .thenReturn(new ThrottledDeleteByQuery.Outcome(3, 0, 1));
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint"), false);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint", false), false);
 
     handler().handle(run);
 
@@ -116,7 +114,7 @@ public class RetiredSearchStoreHandlerTest {
     when(deleter.count(OP_CONTEXT, TARGET)).thenReturn(20L);
     when(deleter.run(eq(OP_CONTEXT), eq(TARGET), eq(ByQueryChange.DELETE), any()))
         .thenReturn(new ThrottledDeleteByQuery.Outcome(15, 5, 4));
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint"), false);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint", false), false);
 
     expectThrows(IllegalStateException.class, () -> handler().handle(run));
 
@@ -127,7 +125,7 @@ public class RetiredSearchStoreHandlerTest {
   @Test
   public void testReportOnlyCountsAndDeletesNothing() {
     when(deleter.count(OP_CONTEXT, TARGET)).thenReturn(7L);
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint"), true);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint", false), true);
 
     handler().handle(run);
 
@@ -139,14 +137,16 @@ public class RetiredSearchStoreHandlerTest {
 
   @Test
   public void testAnAspectTombstoneLeavesTheStoreAlone() {
-    RetiredTombstoneRun run = run(RetiredTombstone.ofAspect("dataset", "oldAspect"), false);
+    RetiredTombstoneRun run =
+        run(
+            RetiredTombstone.ofAspect("dataset", "oldAspect", List.of("oldField"), List.of()),
+            false);
 
     handler().handle(run);
 
     verifyNoInteractions(deleter);
     assertTrue(targetsAskedFor.isEmpty());
-    assertEquals(run.getReport().keySet(), Set.of("graphEdges.skipReason"));
-    assertFalse(run.getReport().keySet().stream().anyMatch(key -> key.startsWith("count.")));
+    assertTrue(run.getReport().isEmpty());
   }
 
   @Test
@@ -155,7 +155,7 @@ public class RetiredSearchStoreHandlerTest {
         new DeleteByQueryTarget(SearchComponent.GRAPH, List.of(), QueryBuilders.matchAllQuery());
     when(deleter.run(eq(OP_CONTEXT), eq(none), eq(ByQueryChange.DELETE), any()))
         .thenReturn(new ThrottledDeleteByQuery.Outcome(0, 0, 0));
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint"), false);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint", false), false);
 
     new RetiredSearchStoreHandler(
             "deleteGraphEdges",
@@ -177,7 +177,7 @@ public class RetiredSearchStoreHandlerTest {
     when(deleter.count(OP_CONTEXT, TARGET)).thenReturn(4L);
     when(deleter.run(eq(OP_CONTEXT), eq(TARGET), eq(clearVia), any()))
         .thenReturn(new ThrottledDeleteByQuery.Outcome(4, 0, 1));
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint"), false);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("constraint", false), false);
 
     new RetiredSearchStoreHandler(
             "clearGraphVia", "graphVia", (op, type) -> TARGET, clearVia, deleter, rolloutRecheck)
@@ -212,6 +212,7 @@ public class RetiredSearchStoreHandlerTest {
         "run-1",
         tombstone,
         reportOnly,
+        Map.of(),
         () -> {
           lockRenewals++;
           return true;

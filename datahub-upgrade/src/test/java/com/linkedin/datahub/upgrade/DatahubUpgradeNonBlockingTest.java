@@ -20,6 +20,7 @@ import com.linkedin.datahub.upgrade.system.bootstrapmcps.BootstrapMCPStep;
 import com.linkedin.datahub.upgrade.system.restoreindices.graph.vianodes.ReindexDataJobViaNodesCLL;
 import com.linkedin.datahub.upgrade.system.retired.RetiredRecordLookup;
 import com.linkedin.datahub.upgrade.system.retired.RetiredReferenceLookup;
+import com.linkedin.datahub.upgrade.system.retired.RetiredReferencePlace;
 import com.linkedin.datahub.upgrade.system.retired.RetiredTombstoneCheck;
 import com.linkedin.datahub.upgrade.system.retired.RetiredTombstoneHandler;
 import com.linkedin.metadata.boot.kafka.MockSystemUpdateDeserializer;
@@ -33,6 +34,7 @@ import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
 import com.linkedin.metadata.entity.ebean.PartitionedStream;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
+import com.linkedin.metadata.utils.retired.ReferenceCatalog;
 import com.linkedin.mxe.Topics;
 import com.linkedin.upgrade.DataHubUpgradeResult;
 import com.linkedin.upgrade.DataHubUpgradeState;
@@ -92,6 +94,8 @@ public class DatahubUpgradeNonBlockingTest extends AbstractTestNGSpringContextTe
 
   @Autowired private ObjectProvider<RetiredRecordLookup> retiredRecordLookups;
 
+  @Autowired private ObjectProvider<RetiredReferencePlace> retiredReferencePlaces;
+
   @Autowired private ObjectProvider<RetiredTombstoneHandler> retiredTombstoneHandlers;
 
   private OperationContext opContext;
@@ -137,21 +141,73 @@ public class DatahubUpgradeNonBlockingTest extends AbstractTestNGSpringContextTe
         Set.of(
             "policies",
             "incomingEdges",
+            "relationships",
             "savedViews",
             "forms",
             "metadataTests",
+            "pageModuleFilters",
+            "incidentEntities",
+            "lineageQueries",
+            "structuredPropertyValues",
+            "deprecationReplacements",
+            "pageModuleAssets",
+            "browsePaths",
+            "ownerTypes",
+            "usageTopUsers",
+            "structuredPropertyTypes",
+            "lifecycleStageTypes",
+            "searchTemplateTypes",
+            "catalogFieldStrips",
+            "catalogFields",
             "incidents",
             "assertions",
             "schemaFields",
             "versionSets"));
   }
 
-  /** Records go first, incidents before the assertions whose delete hooks also touch them. */
+  /**
+   * Each field a lookup or place says it covers is a field of the schema catalog, so a typo can't
+   * hide a field from the catalog lookup, and the catalog lookup runs last.
+   */
+  @Test
+  public void testCoveredFieldsAreCatalogFields() {
+    ReferenceCatalog catalog = ReferenceCatalog.load(opContext.getEntityRegistry());
+    Stream.concat(
+            retiredReferenceLookups.orderedStream().flatMap(l -> l.coveredFields().stream()),
+            retiredReferencePlaces.orderedStream().flatMap(p -> p.coveredFields().stream()))
+        .forEach(
+            covered ->
+                assertTrue(
+                    catalog.fields().stream().anyMatch(covered::covers),
+                    covered + " covers no catalog field"));
+    List<RetiredReferenceLookup> lookups = retiredReferenceLookups.orderedStream().toList();
+    assertEquals(lookups.get(lookups.size() - 1).id(), "catalogFields");
+  }
+
+  /**
+   * The ownership types are derived from the owners, so they go after the relationships, and the
+   * structured property values go before anything that edits a definition's allowed types.
+   */
+  @Test
+  public void testReferencePlacesRunInOrder() {
+    assertEquals(
+        retiredReferencePlaces.orderedStream().limit(7).map(RetiredReferencePlace::id).toList(),
+        List.of(
+            "relationships",
+            "lineageQueries",
+            "structuredPropertyValues",
+            "deprecationReplacements",
+            "pageModuleAssets",
+            "browsePaths",
+            "ownerTypes"));
+  }
+
+  /** Records go first, then references are removed. */
   @Test
   public void testRecordsAreDeletedFirstInOrder() {
     assertEquals(
-        retiredTombstoneHandlers.orderedStream().findFirst().map(RetiredTombstoneHandler::id),
-        Optional.of("deleteRecords"));
+        retiredTombstoneHandlers.orderedStream().limit(2).map(RetiredTombstoneHandler::id).toList(),
+        List.of("deleteRecords", "removeReferences"));
     assertEquals(
         retiredRecordLookups.orderedStream().map(RetiredRecordLookup::id).toList(),
         List.of("incidents", "assertions", "schemaFields", "versionSets"));

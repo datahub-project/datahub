@@ -3,12 +3,11 @@ package com.linkedin.datahub.upgrade.system.retired;
 import static com.linkedin.datahub.upgrade.system.retired.RetiredRecordKeys.Outcome.DELETED;
 import static com.linkedin.datahub.upgrade.system.retired.RetiredRecordKeys.Outcome.FAILED;
 import static com.linkedin.datahub.upgrade.system.retired.RetiredRecordKeys.Outcome.FOUND;
-import static com.linkedin.datahub.upgrade.system.retired.RetiredRecordKeys.SKIP_REASON;
 import static com.linkedin.datahub.upgrade.system.retired.RetiredRecordKeys.count;
 import static com.linkedin.datahub.upgrade.system.retired.RetiredRecordKeys.detail;
-import static com.linkedin.datahub.upgrade.system.retired.RetiredSearchRecordKeys.ASPECT_SKIP_REASON;
 import static com.linkedin.datahub.upgrade.system.retired.RetiredSearchRecordKeys.GRAPH_EDGES;
 import static com.linkedin.datahub.upgrade.system.retired.RetiredSearchRecordKeys.GRAPH_NODES;
+import static com.linkedin.datahub.upgrade.system.retired.RetiredSearchRecordKeys.joinOrNone;
 
 import com.linkedin.metadata.graph.neo4j.Neo4jGraphService;
 import com.linkedin.metadata.graph.neo4j.Neo4jGraphService.LabelCounts;
@@ -23,13 +22,13 @@ import javax.annotation.Nonnull;
  * the type's name can appear as a label in another case, so every label equal to it ignoring case
  * is deleted. Nodes go in batches, with a pause and a lock renewal between batches. The handler
  * counts again at the end and fails if anything of the type is left, so the next run tries again.
- * An aspect tombstone leaves the graph alone.
+ * It passes over an aspect tombstone without recording anything: {@link RetiredAspectStoreHandler}
+ * handles a retired aspect's edges.
  *
  * <p>Record keys: {@code count.graphNodes.found} and {@code count.graphEdges.found} (what was
  * there, or what report-only would delete), then in a deleting run {@code .deleted} and {@code
  * .failed} (what's still there after the delete) for both, {@code graphNodes.labels} (the labels
- * deleted, or {@code none}), and {@code graphEdges.skipReason} and {@code graphNodes.skipReason}
- * for an aspect tombstone.
+ * deleted, or {@code none}).
  */
 public class RetiredNeo4jGraphHandler implements RetiredTombstoneHandler {
 
@@ -74,13 +73,11 @@ public class RetiredNeo4jGraphHandler implements RetiredTombstoneHandler {
   public void handle(@Nonnull final RetiredTombstoneRun run) {
     final RetiredTombstone tombstone = run.getTombstone();
     if (tombstone.isAspect()) {
-      run.report(detail(GRAPH_EDGES, SKIP_REASON), ASPECT_SKIP_REASON);
-      run.report(detail(GRAPH_NODES, SKIP_REASON), ASPECT_SKIP_REASON);
       return;
     }
     final String entityType = tombstone.entityType();
     final List<String> labels = graphService.findLabelsIgnoringCase(entityType);
-    run.report(detail(GRAPH_NODES, "labels"), labels.isEmpty() ? "none" : String.join(",", labels));
+    run.report(detail(GRAPH_NODES, "labels"), joinOrNone(labels));
     final LabelCounts found = graphService.countNodesWithLabels(labels);
     run.report(count(GRAPH_NODES, FOUND), String.valueOf(found.nodes()));
     run.report(count(GRAPH_EDGES, FOUND), String.valueOf(found.relationships()));

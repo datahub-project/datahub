@@ -42,6 +42,7 @@ import io.ebean.Database;
 import java.sql.Timestamp;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
@@ -195,7 +196,8 @@ public class RetiredRecordStoreDeleterTest {
   private void handle(RetiredTombstoneRun run) {
     new DeleteRetiredRecordsHandler(
             List.of(new SchemaFieldRecordLookup(searchService, deleter)),
-            DeleteRetiredRecordsHandlerTest.inCombinedJob())
+            DeleteRetiredRecordsHandlerTest.inCombinedJob(),
+            new RetiredWriterPool(1, millis -> {}, () -> 0L))
         .handle(run);
   }
 
@@ -238,6 +240,11 @@ public class RetiredRecordStoreDeleterTest {
 
   private static RetiredTombstoneRun run() {
     return new RetiredTombstoneRun(
-        OP_CONTEXT, "run-1", RetiredTombstone.ofEntityType(TYPE), false, () -> true);
+        OP_CONTEXT,
+        "run-1",
+        RetiredTombstone.ofEntityType(TYPE, false),
+        false,
+        Map.of(),
+        () -> true);
   }
 }

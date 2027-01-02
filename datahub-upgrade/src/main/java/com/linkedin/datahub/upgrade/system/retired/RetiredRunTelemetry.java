@@ -208,9 +208,9 @@ final class RetiredRunTelemetry {
   }
 
   /**
-   * One tombstone's line: the run, mode, status, why it was skipped or failed, and per store its
-   * level, counts, the first {@value #MAX_LOGGED_SAMPLES} samples, and why it didn't look or
-   * failed.
+   * One tombstone's line: the run, mode, status, the registry files that retire it, why it was
+   * skipped or failed, and per store its level, counts, the first {@value #MAX_LOGGED_SAMPLES}
+   * samples, and why it didn't look or failed.
    */
   @Nonnull
   static String tombstoneLine(
@@ -243,6 +243,14 @@ final class RetiredRunTelemetry {
     payload.put(
         DeleteRetiredEntitiesStep.STATUS_KEY,
         record.getOrDefault(DeleteRetiredEntitiesStep.STATUS_KEY, UNKNOWN_STATUS));
+    final String origins = record.get(DeleteRetiredEntitiesStep.ORIGINS_KEY);
+    if (origins != null) {
+      payload.put(
+          DeleteRetiredEntitiesStep.ORIGINS_KEY,
+          List.of(
+              (full ? origins : RetiredRecordKeys.cut(origins))
+                  .split(DeleteRetiredEntitiesStep.ORIGINS_SEPARATOR)));
+    }
     for (String key :
         List.of(
             DeleteRetiredEntitiesStep.REASON_KEY,

@@ -171,6 +171,18 @@ public final class RegistryKnowledge {
   }
 
   /**
+   * Whether a urn of this entity type can nest a urn of another type in its key: its key aspect has
+   * a urn-typed field, the fields {@link #referencesUnknownEntityType} reads (e.g. a schema field's
+   * parent, a data job's flow).
+   */
+  public static boolean keyCanNestUrn(@Nonnull final EntitySpec entitySpec) {
+    final AspectSpec keyAspectSpec = entitySpec.getKeyAspectSpec();
+    return keyAspectSpec != null
+        && keyAspectSpec.getPegasusSchema().getFields().stream()
+            .anyMatch(RegistryKnowledge::isUrnTyped);
+  }
+
+  /**
    * A urn typeref (e.g. {@code Urn}, {@code DatasetUrn}), as {@code EntityRegistryUrnValidator}
    * reads it.
    */

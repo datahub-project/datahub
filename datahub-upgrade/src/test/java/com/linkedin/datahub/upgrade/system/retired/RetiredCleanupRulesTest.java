@@ -16,7 +16,8 @@ import org.testng.annotations.Test;
 /** The wait rule, run over the release sequences a deployment goes through. */
 public class RetiredCleanupRulesTest {
 
-  private static final RetiredTombstone CONSTRAINT = RetiredTombstone.ofEntityType("constraint");
+  private static final RetiredTombstone CONSTRAINT =
+      RetiredTombstone.ofEntityType("constraint", false);
   private static final List<RetiredTombstone> WITH = List.of(CONSTRAINT);
   private static final List<RetiredTombstone> WITHOUT = List.of();
 
@@ -47,7 +48,7 @@ public class RetiredCleanupRulesTest {
 
   @Test
   public void testATombstoneRespelledInADifferentCaseKeepsItsReleasesAndState() {
-    RetiredTombstone respelled = RetiredTombstone.ofEntityType("Constraint");
+    RetiredTombstone respelled = RetiredTombstone.ofEntityType("Constraint", false);
     RetiredCleanupHistory history = history("v1.0.0", WITHOUT, "v1.1.0", WITH, "v1.2.0", WITH);
 
     assertTrue(RetiredCleanupRules.decide(history, "v1.2.0", respelled).passes());

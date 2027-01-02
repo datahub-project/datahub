@@ -16,6 +16,7 @@ import com.linkedin.metadata.aspect.EntityAspect;
 import com.linkedin.metadata.entity.AspectDao;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.testng.annotations.Test;
 
@@ -93,6 +94,7 @@ public class FormAssignmentReferenceLookupTest {
                 "run-1",
                 OLD_THING,
                 false,
+                Map.of(),
                 () -> {
                   renewals.incrementAndGet();
                   return true;

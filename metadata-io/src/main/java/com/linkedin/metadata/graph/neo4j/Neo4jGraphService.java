@@ -50,6 +50,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
@@ -67,6 +68,7 @@ import org.neo4j.driver.Record;
 import org.neo4j.driver.Result;
 import org.neo4j.driver.Session;
 import org.neo4j.driver.SessionConfig;
+import org.neo4j.driver.Value;
 import org.neo4j.driver.exceptions.Neo4jException;
 import org.neo4j.driver.types.Relationship;
 
@@ -901,85 +903,268 @@ public class Neo4jGraphService implements GraphService {
   }
 
   /**
-   * The relationships into nodes that have one of {@code labels} from nodes that have none of them,
-   * and the relationships out of such nodes. Only the relationships an edge is written as count:
-   * the reverse copy {@link #addEdge} writes for each edge, whose type starts with {@value
-   * #REVERSE_RELATIONSHIP_PREFIX}, is left out. A relationship is also left out of the incoming
-   * ones when its start node has a label that {@code excluded} names and its type is one of that
-   * label's relationship types.
+   * Counts the relationships into nodes that have one of {@code labels} from nodes that have none
+   * of them, by the start node's first label and the relationship type. Only the relationships an
+   * edge is written as count: the reverse copy {@link #addEdge} writes for each edge, whose type
+   * starts with {@value #REVERSE_RELATIONSHIP_PREFIX}, is left out. So is a relationship whose
+   * start node has a label that {@code excluded} names and whose type is one of that label's.
    *
-   * @param sampleLimit how many incoming relationships to return, in order of start node urn and
-   *     relationship type
    * @throws IllegalArgumentException if a label isn't a plain identifier
    */
   @Nonnull
-  public LabelRelationships findRelationshipsOfLabels(
-      @Nonnull final List<String> labels,
-      @Nonnull final Map<String, Set<String>> excluded,
-      final int sampleLimit) {
+  public List<PairCount> countIncomingByLabelAndType(
+      @Nonnull final List<String> labels, @Nonnull final Map<String, Set<String>> excluded) {
     if (labels.isEmpty()) {
-      return new LabelRelationships(0, 0, List.of());
+      return List.of();
     }
-    final String targetHasLabel = anyLabel("n", labels);
-    final StringBuilder incoming =
-        new StringBuilder("MATCH (m)-[r]->(n) WHERE ")
-            .append(targetHasLabel)
-            .append(" AND NOT ")
-            .append(anyLabel("m", labels))
-            .append(NOT_REVERSE);
     final Map<String, Object> params = new HashMap<>();
-    int index = 0;
-    for (final Map.Entry<String, Set<String>> entry : new TreeMap<>(excluded).entrySet()) {
-      final String param = "excluded" + index++;
-      incoming
-          .append(" AND NOT (m:")
-          .append(quoteLabel(entry.getKey()))
-          .append(" AND type(r) IN $")
-          .append(param)
-          .append(")");
-      params.put(param, List.copyOf(entry.getValue()));
-    }
-    params.put("sampleLimit", sampleLimit);
+    final String match = incomingMatch(labels, excluded, params);
     try (final Session session = driver.session(sessionConfig)) {
       return session.executeRead(
-          tx -> {
-            final long total =
-                tx.run(incoming + " RETURN count(r)", params).single().get(0).asLong();
-            final List<LabelRelationship> samples =
-                tx.run(
-                        incoming
-                            + " RETURN m.urn AS urn, head(labels(m)) AS label, type(r) AS type"
-                            + " ORDER BY urn, type LIMIT $sampleLimit",
-                        params)
-                    .list(
-                        record ->
-                            new LabelRelationship(
-                                record.get("urn").isNull() ? null : record.get("urn").asString(),
-                                record.get("label").isNull()
-                                    ? null
-                                    : record.get("label").asString(),
-                                record.get("type").asString()));
-            final long outgoing =
-                tx.run(
-                        "MATCH (n)-[r]->() WHERE "
-                            + targetHasLabel
-                            + NOT_REVERSE
-                            + " RETURN count(r)")
-                    .single()
-                    .get(0)
-                    .asLong();
-            return new LabelRelationships(total, outgoing, samples);
-          });
+          tx ->
+              tx.run(
+                      match
+                          + " RETURN head(labels(m)) AS label, type(r) AS type, count(r) AS edges"
+                          + " ORDER BY label, type",
+                      params)
+                  .list(
+                      record ->
+                          new PairCount(
+                              nullableString(record.get("label")),
+                              record.get("type").asString(),
+                              record.get("edges").asLong())));
     }
   }
 
-  /** Relationships into and out of the nodes with some labels; see the method that returns it. */
-  public record LabelRelationships(
-      long incoming, long outgoing, @Nonnull List<LabelRelationship> incomingSamples) {}
+  /**
+   * The relationships {@link #countIncomingByLabelAndType} counts, in order of start node urn,
+   * relationship type, end node urn and relationship id: those of {@code pairs} when {@code
+   * inPairs}, and every other one when not. The id breaks ties between relationships into nodes
+   * whose labels differ only in case, which can share a urn.
+   *
+   * @param pairs start node label to relationship types
+   * @param after the last relationship of the previous page, or null for the first page
+   * @throws IllegalArgumentException if a label isn't a plain identifier
+   */
+  @Nonnull
+  public List<LabelRelationship> findIncoming(
+      @Nonnull final List<String> labels,
+      @Nonnull final Map<String, Set<String>> excluded,
+      @Nonnull final Map<String, Set<String>> pairs,
+      final boolean inPairs,
+      @Nullable final LabelRelationship after,
+      final int limit) {
+    if (labels.isEmpty() || (inPairs && pairs.isEmpty())) {
+      return List.of();
+    }
+    final Map<String, Object> params = new HashMap<>();
+    final StringBuilder query = new StringBuilder(incomingMatch(labels, excluded, params));
+    if (!pairs.isEmpty()) {
+      query.append(inPairs ? " AND " : " AND NOT ").append(pairsCondition(pairs, "pair", params));
+    }
+    if (after != null) {
+      // Keyset paging on the sort order, so deletes between pages don't move later pages.
+      query.append(
+          " AND (coalesce(m.urn, '') > $afterSource"
+              + " OR (coalesce(m.urn, '') = $afterSource AND type(r) > $afterType)"
+              + " OR (coalesce(m.urn, '') = $afterSource AND type(r) = $afterType"
+              + " AND coalesce(n.urn, '') > $afterDestination)"
+              + " OR (coalesce(m.urn, '') = $afterSource AND type(r) = $afterType"
+              + " AND coalesce(n.urn, '') = $afterDestination AND id(r) > $afterId))");
+      params.put("afterSource", Objects.requireNonNullElse(after.sourceUrn(), ""));
+      params.put("afterType", after.type());
+      params.put("afterDestination", Objects.requireNonNullElse(after.destinationUrn(), ""));
+      params.put("afterId", after.id());
+    }
+    params.put("limit", limit);
+    query.append(
+        RETURN_RELATIONSHIP
+            + " ORDER BY coalesce(source, ''), type, coalesce(destination, ''), id LIMIT $limit");
+    return readRelationships(query.toString(), params);
+  }
 
-  /** One incoming relationship: its start node's urn and first label, and its type. */
+  /**
+   * Counts the relationships into nodes whose urn starts with one of {@code match}'s prefixes,
+   * ignoring case, such as a schema field of an entity of a type, from nodes that are neither such
+   * a node nor have one of its labels. Reverse copies are left out, as {@link
+   * #countIncomingByLabelAndType} leaves them.
+   *
+   * @throws IllegalArgumentException if a label isn't a plain identifier
+   */
+  public long countIncomingByUrnPrefix(@Nonnull final UrnPrefixMatch match) {
+    if (match.prefixes().isEmpty()) {
+      return 0;
+    }
+    final Map<String, Object> params = new HashMap<>();
+    final String query = urnPrefixMatch(match, params) + " RETURN count(r)";
+    try (final Session session = driver.session(sessionConfig)) {
+      return session.executeRead(tx -> tx.run(query, params).single().get(0).asLong());
+    }
+  }
+
+  /**
+   * The first {@code limit} relationships {@link #countIncomingByUrnPrefix} counts, in order of
+   * start node urn, relationship type, end node urn and relationship id.
+   *
+   * @throws IllegalArgumentException if a label isn't a plain identifier
+   */
+  @Nonnull
+  public List<LabelRelationship> findIncomingByUrnPrefix(
+      @Nonnull final UrnPrefixMatch match, final int limit) {
+    if (match.prefixes().isEmpty()) {
+      return List.of();
+    }
+    final Map<String, Object> params = new HashMap<>();
+    params.put("limit", limit);
+    return readRelationships(
+        urnPrefixMatch(match, params)
+            + RETURN_RELATIONSHIP
+            + " ORDER BY coalesce(source, ''), type, coalesce(destination, ''), id LIMIT $limit",
+        params);
+  }
+
+  private static final String RETURN_RELATIONSHIP =
+      " RETURN m.urn AS source, head(labels(m)) AS label, type(r) AS type, n.urn AS destination,"
+          + " id(r) AS id";
+
+  @Nonnull
+  private List<LabelRelationship> readRelationships(
+      @Nonnull final String query, @Nonnull final Map<String, Object> params) {
+    try (final Session session = driver.session(sessionConfig)) {
+      return session.executeRead(
+          tx ->
+              tx.run(query, params)
+                  .list(
+                      record ->
+                          new LabelRelationship(
+                              nullableString(record.get("source")),
+                              nullableString(record.get("label")),
+                              record.get("type").asString(),
+                              nullableString(record.get("destination")),
+                              record.get("id").asLong())));
+    }
+  }
+
+  /** The MATCH and WHERE of {@link #countIncomingByUrnPrefix}; adds its parameters. */
+  @Nonnull
+  private static String urnPrefixMatch(
+      @Nonnull final UrnPrefixMatch match, @Nonnull final Map<String, Object> params) {
+    params.put("prefixes", match.prefixes().stream().map(p -> p.toLowerCase(Locale.ROOT)).toList());
+    final StringBuilder query =
+        new StringBuilder("MATCH (m)-[r]->(n) WHERE ")
+            .append("any(p IN $prefixes WHERE toLower(coalesce(n.urn, '')) STARTS WITH p)")
+            .append(" AND NOT any(p IN $prefixes WHERE toLower(coalesce(m.urn, '')) STARTS WITH p)")
+            .append(NOT_REVERSE);
+    if (!match.excludedLabels().isEmpty()) {
+      query.append(" AND NOT ").append(anyLabel("m", match.excludedLabels()));
+    }
+    if (match.decidedPrefix() != null && !match.decided().isEmpty()) {
+      params.put("decidedPrefix", match.decidedPrefix().toLowerCase(Locale.ROOT));
+      query
+          .append(" AND NOT (toLower(coalesce(n.urn, '')) STARTS WITH $decidedPrefix AND ")
+          .append(pairsCondition(match.decided(), "decided", params))
+          .append(")");
+    }
+    return query.toString();
+  }
+
+  /**
+   * What {@link #countIncomingByUrnPrefix} matches.
+   *
+   * @param prefixes the start of the end nodes' urns; a start node whose urn starts with one is
+   *     left out too
+   * @param excludedLabels start nodes with one of these labels are left out
+   * @param decidedPrefix with {@code decided}, the relationships into nodes whose urn starts with
+   *     it, from a start node label to a type {@code decided} names, are left out; null for none
+   * @param decided start node label to relationship types
+   */
+  public record UrnPrefixMatch(
+      @Nonnull List<String> prefixes,
+      @Nonnull List<String> excludedLabels,
+      @Nullable String decidedPrefix,
+      @Nonnull Map<String, Set<String>> decided) {
+    public UrnPrefixMatch {
+      prefixes = List.copyOf(prefixes);
+      excludedLabels = List.copyOf(excludedLabels);
+      decided = Map.copyOf(decided);
+    }
+  }
+
+  /**
+   * Counts the relationships out of nodes that have one of {@code labels}, without the reverse
+   * copies {@link #addEdge} writes.
+   *
+   * @throws IllegalArgumentException if a label isn't a plain identifier
+   */
+  public long countOutgoing(@Nonnull final List<String> labels) {
+    if (labels.isEmpty()) {
+      return 0;
+    }
+    try (final Session session = driver.session(sessionConfig)) {
+      return session.executeRead(
+          tx ->
+              tx.run(
+                      "MATCH (n)-[r]->() WHERE "
+                          + anyLabel("n", labels)
+                          + NOT_REVERSE
+                          + " RETURN count(r)")
+                  .single()
+                  .get(0)
+                  .asLong());
+    }
+  }
+
+  /** Relationships of one start node label and type, and how many there are. */
+  public record PairCount(@Nullable String sourceLabel, @Nonnull String type, long count) {}
+
+  /**
+   * One relationship: its start node's urn and first label, its type, its end node's urn and its
+   * id.
+   */
   public record LabelRelationship(
-      @Nullable String sourceUrn, @Nullable String sourceLabel, @Nonnull String type) {}
+      @Nullable String sourceUrn,
+      @Nullable String sourceLabel,
+      @Nonnull String type,
+      @Nullable String destinationUrn,
+      long id) {}
+
+  /** The MATCH and WHERE of the relationships into {@code labels}; adds its parameters. */
+  @Nonnull
+  private static String incomingMatch(
+      @Nonnull final List<String> labels,
+      @Nonnull final Map<String, Set<String>> excluded,
+      @Nonnull final Map<String, Object> params) {
+    final StringBuilder match =
+        new StringBuilder("MATCH (m)-[r]->(n) WHERE ")
+            .append(anyLabel("n", labels))
+            .append(" AND NOT ")
+            .append(anyLabel("m", labels))
+            .append(NOT_REVERSE);
+    if (!excluded.isEmpty()) {
+      match.append(" AND NOT ").append(pairsCondition(excluded, "excluded", params));
+    }
+    return match.toString();
+  }
+
+  /** {@code (m:A AND type(r) IN $p0) OR ...}, with each label's types as a parameter. */
+  @Nonnull
+  private static String pairsCondition(
+      @Nonnull final Map<String, Set<String>> pairs,
+      @Nonnull final String paramPrefix,
+      @Nonnull final Map<String, Object> params) {
+    final List<String> conditions = new ArrayList<>();
+    for (final Map.Entry<String, Set<String>> entry : new TreeMap<>(pairs).entrySet()) {
+      final String param = paramPrefix + conditions.size();
+      conditions.add("(m:" + quoteLabel(entry.getKey()) + " AND type(r) IN $" + param + ")");
+      params.put(param, List.copyOf(new TreeSet<>(entry.getValue())));
+    }
+    return conditions.stream().collect(Collectors.joining(" OR ", "(", ")"));
+  }
+
+  @Nullable
+  private static String nullableString(@Nonnull final Value value) {
+    return value.isNull() ? null : value.asString();
+  }
 
   @Nonnull
   private static String anyLabel(@Nonnull final String node, @Nonnull final List<String> labels) {

@@ -2109,6 +2109,10 @@ systemUpdate:
     searchDeleteBatchSize: ${SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_SEARCH_DELETE_BATCH_SIZE:1000}
     # Documents deleted per second by one task, across its slices; 0 or less turns the throttle off.
     searchDeleteRequestsPerSecond: ${SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_SEARCH_DELETE_REQUESTS_PER_SECOND:1000}
+    # How many writers remove those references, and delete the records that exist only for the type,
+    # at once. Each pauses 100 ms between two of its reference writes. A value below 1
+    # is treated as 1. The default is a conservative placeholder until benchmarked.
+    writers: ${SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_WRITERS:4}
   lifecycleStagesDataContracts:
     # One-time: adds dataContract to the built-in Draft, In Review, Deprecated and Archived
     # lifecycle stages on instances bootstrapped before data contracts used them. A stage that

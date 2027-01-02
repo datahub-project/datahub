@@ -174,15 +174,12 @@ record RetiredRecordStore(
 
   /**
    * How many references in {@code stores} block the delete: everything found by a store at level
-   * {@code STOP} or {@code WARN}, as the lookups check counts them. What a {@code DELETE} store
-   * finds is deleted with the type, and a {@code SUPPORT} store's references are only reported.
+   * {@code STOP}. What a {@code DELETE} store finds is deleted with the type, a place removes what
+   * a {@code WARN} store finds, and a {@code SUPPORT} store's references are only reported.
    */
   static long blockers(@Nonnull final List<RetiredRecordStore> stores) {
     return stores.stream()
-        .filter(
-            store ->
-                RetiredReferenceLookup.Level.STOP.name().equals(store.level())
-                    || RetiredReferenceLookup.Level.WARN.name().equals(store.level()))
+        .filter(store -> RetiredReferenceLookup.Level.STOP.name().equals(store.level()))
         .mapToLong(store -> store.counts().getOrDefault(Outcome.FOUND, 0L))
         .sum();
   }

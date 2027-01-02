@@ -32,8 +32,9 @@ import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Finds the saved views whose entity types or filter name a retired entity type. A view's types and
- * filter decide what a search through it returns, and an empty type list there means every type.
+ * Finds the saved views whose entity types or filter name a retired entity type, or whose filter
+ * names a search field of a retired aspect. A view's types and filter decide what a search through
+ * it returns, and an empty type list there means every type.
  *
  * <p>A view also scopes what uses it, so for each sampled view the record names its users under
  * {@code savedViews.sample.<i>.usedBy}, as {@code <urn> <aspect>.<field>} entries separated by
@@ -73,6 +74,12 @@ public class SavedViewReferenceLookup extends StoredFilterReferenceLookup<DataHu
     return "saved views: entity types and filters";
   }
 
+  /** Yes: the filter is a search filter, so it can name a retired aspect's search field. */
+  @Override
+  public boolean looksUpAspects() {
+    return true;
+  }
+
   /** Finds the views, then records what uses each sampled one. */
   @Nonnull
   @Override
@@ -104,16 +111,19 @@ public class SavedViewReferenceLookup extends StoredFilterReferenceLookup<DataHu
 
   @Nonnull
   @Override
-  List<String> placesNamingType(
-      @Nonnull final DataHubViewInfo aspect, @Nonnull final String entityType) {
+  List<String> placesNaming(
+      @Nonnull final DataHubViewInfo aspect, @Nonnull final StoredFilterMatching.Target target) {
     final List<String> places = new ArrayList<>();
     final DataHubViewDefinition definition = aspect.getDefinition();
     StoredFilterMatching.addPlace(
         places,
         DEFINITION + ".entityTypes",
-        StoredFilterMatching.namesOf(definition.getEntityTypes(), entityType));
+        StoredFilterMatching.namesOf(definition.getEntityTypes(), target));
     StoredFilterMatching.addFilterPlaces(
-        places, DEFINITION + ".filter", definition.getFilter(), entityType);
+        places,
+        DEFINITION + ".filter",
+        definition.getFilter(),
+        StoredFilterMatching.scopedTo(target, definition.getEntityTypes()));
     return places;
   }
 
@@ -257,6 +267,12 @@ public class SavedViewReferenceLookup extends StoredFilterReferenceLookup<DataHu
         users.add(user + " " + field);
       }
     }
+  }
+
+  @Nonnull
+  @Override
+  public List<CoveredField> coveredFields() {
+    return List.of(CoveredField.field("dataHubViewInfo", "/definition"));
   }
 
   @Override

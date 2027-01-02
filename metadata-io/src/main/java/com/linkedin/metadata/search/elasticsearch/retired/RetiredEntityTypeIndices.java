@@ -8,6 +8,7 @@ import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -113,7 +114,7 @@ public class RetiredEntityTypeIndices {
     patterns.put(
         Family.TIMESERIES, timeseriesHead + "*" + IndexConvention.TIMESERIES_INDEX_MARKER + "*");
     for (Map.Entry<Family, String> pattern : patterns.entrySet()) {
-      for (String name : expand(opContext, pattern.getKey(), pattern.getValue())) {
+      for (String name : expand(opContext, pattern.getKey().getComponent(), pattern.getValue())) {
         final Optional<Family> family = classify(name, entityAlias, semanticAlias, timeseriesHead);
         if (family.isEmpty()) {
           ignored.add(name);
@@ -125,6 +126,55 @@ public class RetiredEntityTypeIndices {
     }
     indices.sort(Comparator.comparing(OwnIndex::name));
     return new Found(indices, new ArrayList<>(ignored));
+  }
+
+  /**
+   * A retired aspect's timeseries index on the type, with its reindex backing and rollback copies,
+   * and the indices behind it when its name is an alias. The name comes from the index convention,
+   * not from the registry, so it's the same whether or not the loaded registry still knows an
+   * aspect of that name on another type.
+   */
+  @Nonnull
+  public Found findTimeseries(
+      OperationContext opContext,
+      @Nonnull final String entityType,
+      @Nonnull final String aspectName) {
+    final String index =
+        opContext
+            .getSearchContext()
+            .getIndexConvention()
+            .getTimeseriesAspectIndexName(opContext, entityType, aspectName);
+    final TreeSet<String> ignored = new TreeSet<>();
+    final List<OwnIndex> indices =
+        indexAndCopies(opContext, Family.TIMESERIES.getComponent(), index, ignored).stream()
+            .map(name -> new OwnIndex(Family.TIMESERIES, name))
+            .toList();
+    return new Found(indices, new ArrayList<>(ignored));
+  }
+
+  /**
+   * The concrete indices of {@code index} that exist: the index itself, or the indices behind it
+   * when it's an alias, and every index named as a reindex backing or rollback copy of it, such as
+   * an old backing index kept so the alias can be swapped back. Sorted by name.
+   *
+   * @param ignored collects names the wildcard matched that are neither {@code index} nor a copy of
+   *     it, which are left alone
+   */
+  @Nonnull
+  public static List<String> indexAndCopies(
+      OperationContext opContext,
+      @Nonnull final SearchComponent component,
+      @Nonnull final String index,
+      @Nonnull final Collection<String> ignored) {
+    final TreeSet<String> names = new TreeSet<>(expand(opContext, component, index));
+    for (String name : expand(opContext, component, index + "*")) {
+      if (isIndexOrCopy(index, name)) {
+        names.add(name);
+      } else if (!names.contains(name)) {
+        ignored.add(name);
+      }
+    }
+    return new ArrayList<>(names);
   }
 
   /** Drops each index; one that's already gone counts as dropped. */
@@ -222,11 +272,13 @@ public class RetiredEntityTypeIndices {
 
   @Nonnull
   private static List<String> expand(
-      OperationContext opContext, @Nonnull final Family family, @Nonnull final String pattern) {
+      OperationContext opContext,
+      @Nonnull final SearchComponent component,
+      @Nonnull final String pattern) {
     final GetIndexRequest request = new GetIndexRequest(pattern).indicesOptions(EXPAND_LENIENT);
     try {
       return Arrays.asList(
-          SearchClients.forComponent(opContext, family.getComponent())
+          SearchClients.forComponent(opContext, component)
               .getIndex(opContext, request, RequestOptions.DEFAULT)
               .getIndices());
     } catch (Exception e) {

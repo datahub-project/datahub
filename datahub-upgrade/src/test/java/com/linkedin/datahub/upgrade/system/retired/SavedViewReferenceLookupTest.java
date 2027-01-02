@@ -38,6 +38,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -127,7 +128,8 @@ public class SavedViewReferenceLookupTest {
             userDefaultView(UrnUtils.getUrn(OTHER_VIEW))));
     RetiredTombstoneRun run = run();
 
-    new RetiredReferenceLookupsCheck("referenceLookups", List.of(lookup())).skipReason(run);
+    new RetiredReferenceLookupsCheck("referenceLookups", List.of(lookup()), Set.of())
+        .skipReason(run);
 
     Map<String, String> report = run.getReport();
     assertEquals(report.get("count.savedViews.found"), "1");
@@ -154,7 +156,8 @@ public class SavedViewReferenceLookupTest {
     RetiredTombstoneRun run = run();
 
     Optional<String> skipReason =
-        new RetiredReferenceLookupsCheck("referenceLookups", List.of(lookup())).skipReason(run);
+        new RetiredReferenceLookupsCheck("referenceLookups", List.of(lookup()), Set.of())
+            .skipReason(run);
 
     assertTrue(skipReason.isPresent());
     assertEquals(run.getReport().get("count.savedViews.found"), "1");
@@ -183,6 +186,7 @@ public class SavedViewReferenceLookupTest {
             "run-1",
             StoredFilterTestSupport.OLD_THING,
             false,
+            Map.of(),
             () -> renewals.incrementAndGet() == 1);
 
     expectThrows(RetiredEntitiesLockLostException.class, () -> lookup().find(run));

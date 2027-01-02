@@ -20,7 +20,6 @@ import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import org.mockito.ArgumentCaptor;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -54,7 +53,7 @@ public class RetiredNeo4jGraphHandlerTest {
         .thenReturn(new LabelCounts(2, 3));
     when(graphService.deleteNodesWithLabel(eq("oldThing"), eq(2), any()))
         .thenReturn(new LabelCounts(3, 11));
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("oldThing"), false);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("oldThing", false), false);
 
     handler(2, 100).handle(run);
 
@@ -74,7 +73,7 @@ public class RetiredNeo4jGraphHandlerTest {
   public void testReportOnlyCountsAndDeletesNothing() {
     when(graphService.findLabelsIgnoringCase("oldThing")).thenReturn(LABELS);
     when(graphService.countNodesWithLabels(LABELS)).thenReturn(new LabelCounts(5, 14));
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("oldThing"), true);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("oldThing", false), true);
 
     handler(2, 100).handle(run);
 
@@ -91,7 +90,7 @@ public class RetiredNeo4jGraphHandlerTest {
   public void testATypeWithoutNodesRecordsZeros() {
     when(graphService.findLabelsIgnoringCase("oldThing")).thenReturn(List.of());
     when(graphService.countNodesWithLabels(List.of())).thenReturn(NONE);
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("oldThing"), false);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("oldThing", false), false);
 
     handler(2, 100).handle(run);
 
@@ -108,7 +107,7 @@ public class RetiredNeo4jGraphHandlerTest {
         .thenReturn(new LabelCounts(5, 14), new LabelCounts(1, 2));
     when(graphService.deleteNodesWithLabel(any(), anyInt(), any()))
         .thenReturn(new LabelCounts(2, 6));
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("oldThing"), false);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("oldThing", false), false);
 
     expectThrows(IllegalStateException.class, () -> handler(2, 100).handle(run));
 
@@ -123,7 +122,7 @@ public class RetiredNeo4jGraphHandlerTest {
     when(graphService.countNodesWithLabels(any())).thenReturn(NONE);
     when(graphService.deleteNodesWithLabel(eq("oldThing"), eq(2), any())).thenReturn(NONE);
 
-    handler(2, 250).handle(run(RetiredTombstone.ofEntityType("oldThing"), false));
+    handler(2, 250).handle(run(RetiredTombstone.ofEntityType("oldThing", false), false));
 
     ArgumentCaptor<Runnable> betweenBatches = ArgumentCaptor.forClass(Runnable.class);
     verify(graphService).deleteNodesWithLabel(eq("oldThing"), eq(2), betweenBatches.capture());
@@ -144,7 +143,7 @@ public class RetiredNeo4jGraphHandlerTest {
               return new LabelCounts(2, 0);
             });
 
-    handler(2, 0).handle(run(RetiredTombstone.ofEntityType("oldThing"), false));
+    handler(2, 0).handle(run(RetiredTombstone.ofEntityType("oldThing", false), false));
 
     assertTrue(pauses.isEmpty());
     assertEquals(lockRenewals, 1);
@@ -162,7 +161,7 @@ public class RetiredNeo4jGraphHandlerTest {
               invocation.<Runnable>getArgument(2).run();
               return new LabelCounts(4, 4);
             });
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("oldThing"), false);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("oldThing", false), false);
 
     expectThrows(RetiredEntitiesLockLostException.class, () -> handler(2, 100).handle(run));
 
@@ -195,7 +194,7 @@ public class RetiredNeo4jGraphHandlerTest {
     try {
       expectThrows(
           IllegalStateException.class,
-          () -> handler.handle(run(RetiredTombstone.ofEntityType("oldThing"), false)));
+          () -> handler.handle(run(RetiredTombstone.ofEntityType("oldThing", false), false)));
       assertTrue(Thread.currentThread().isInterrupted());
     } finally {
       Thread.interrupted();
@@ -216,7 +215,7 @@ public class RetiredNeo4jGraphHandlerTest {
             run -> {
               throw new RetiredTombstoneSkippedException("old pods are back");
             });
-    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("oldThing"), false);
+    RetiredTombstoneRun run = run(RetiredTombstone.ofEntityType("oldThing", false), false);
 
     expectThrows(RetiredTombstoneSkippedException.class, () -> handler.handle(run));
 
@@ -226,13 +225,16 @@ public class RetiredNeo4jGraphHandlerTest {
 
   @Test
   public void testAnAspectTombstoneLeavesTheGraphAlone() {
-    RetiredTombstoneRun run = run(RetiredTombstone.ofAspect("dataset", "oldAspect"), false);
+    RetiredTombstoneRun run =
+        run(
+            RetiredTombstone.ofAspect(
+                "dataset", "oldAspect", List.of(), List.of("OldRelationship")),
+            false);
 
     handler(2, 100).handle(run);
 
     verifyNoInteractions(graphService);
-    assertEquals(
-        run.getReport().keySet(), Set.of("graphEdges.skipReason", "graphNodes.skipReason"));
+    assertTrue(run.getReport().isEmpty());
   }
 
   @Test
@@ -253,6 +255,7 @@ public class RetiredNeo4jGraphHandlerTest {
         "run-1",
         tombstone,
         reportOnly,
+        Map.of(),
         () -> {
           lockRenewals++;
           return lockHeld;

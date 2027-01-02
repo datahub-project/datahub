@@ -65,12 +65,19 @@ public class MetadataTestReferenceLookup extends StoredFilterReferenceLookup<Tes
     return "metadata tests: target types, selection conditions and rules";
   }
 
+  /** No: only the entity types and urns a definition names are looked for. */
+  @Override
+  public boolean looksUpAspects() {
+    return false;
+  }
+
   /**
    * @throws IllegalArgumentException if the definition isn't valid JSON
    */
   @Nonnull
   @Override
-  List<String> placesNamingType(@Nonnull final TestInfo aspect, @Nonnull final String entityType) {
+  List<String> placesNaming(
+      @Nonnull final TestInfo aspect, @Nonnull final StoredFilterMatching.Target target) {
     final List<String> places = new ArrayList<>();
     final TestDefinition definition = aspect.getDefinition();
     if (!definition.hasJson()) {
@@ -90,15 +97,15 @@ public class MetadataTestReferenceLookup extends StoredFilterReferenceLookup<Tes
         final String path = JSON + "." + ON + "." + field.getKey();
         if (TYPES.equals(field.getKey())) {
           StoredFilterMatching.addPlace(
-              places, path, StoredFilterMatching.namesOf(textValues(field.getValue()), entityType));
+              places, path, StoredFilterMatching.namesOf(textValues(field.getValue()), target));
         } else {
-          addPredicatePlaces(places, path, field.getValue(), entityType);
+          addPredicatePlaces(places, path, field.getValue(), target);
         }
       }
     }
     final JsonNode rules = root.get(RULES);
     if (rules != null) {
-      addPredicatePlaces(places, JSON + "." + RULES, rules, entityType);
+      addPredicatePlaces(places, JSON + "." + RULES, rules, target);
     }
     return places;
   }
@@ -112,23 +119,23 @@ public class MetadataTestReferenceLookup extends StoredFilterReferenceLookup<Tes
       @Nonnull final List<String> places,
       @Nonnull final String path,
       @Nonnull final JsonNode node,
-      @Nonnull final String entityType) {
+      @Nonnull final StoredFilterMatching.Target target) {
     if (node.isObject()) {
       final String property = firstText(node, PROPERTY_FIELDS);
       if (property != null) {
-        addPredicatePlace(places, path, node, property, entityType);
+        addPredicatePlace(places, path, node, property, target);
         return;
       }
       final Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
       while (fields.hasNext()) {
         final Map.Entry<String, JsonNode> field = fields.next();
-        addPredicatePlaces(places, path + "." + field.getKey(), field.getValue(), entityType);
+        addPredicatePlaces(places, path + "." + field.getKey(), field.getValue(), target);
       }
     } else if (node.isArray()) {
       for (int i = 0; i < node.size(); i++) {
-        addPredicatePlaces(places, path + "[" + i + "]", node.get(i), entityType);
+        addPredicatePlaces(places, path + "[" + i + "]", node.get(i), target);
       }
-    } else if (node.isTextual() && StoredFilterMatching.isUrnOf(node.asText(), entityType)) {
+    } else if (node.isTextual() && target.isUrn(node.asText())) {
       places.add(path + ": " + node.asText());
     }
   }
@@ -138,7 +145,7 @@ public class MetadataTestReferenceLookup extends StoredFilterReferenceLookup<Tes
       @Nonnull final String path,
       @Nonnull final JsonNode predicate,
       @Nonnull final String property,
-      @Nonnull final String entityType) {
+      @Nonnull final StoredFilterMatching.Target target) {
     final boolean typeProperty = StoredFilterMatching.isTypeField(property);
     final List<String> naming = new ArrayList<>();
     final Iterator<Map.Entry<String, JsonNode>> fields = predicate.fields();
@@ -148,8 +155,7 @@ public class MetadataTestReferenceLookup extends StoredFilterReferenceLookup<Tes
         continue;
       }
       for (String value : textValues(field.getValue())) {
-        if ((typeProperty && StoredFilterMatching.isTypeName(value, entityType))
-            || StoredFilterMatching.isUrnOf(value, entityType)) {
+        if ((typeProperty && target.isTypeName(value)) || target.isUrn(value)) {
           naming.add(value);
         }
       }
@@ -192,6 +198,12 @@ public class MetadataTestReferenceLookup extends StoredFilterReferenceLookup<Tes
       }
     }
     return null;
+  }
+
+  @Nonnull
+  @Override
+  public List<CoveredField> coveredFields() {
+    return List.of(CoveredField.field("testInfo", "/definition"));
   }
 
   @Override

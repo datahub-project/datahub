@@ -55,9 +55,10 @@ public class DeleteRetiredEntitiesReportOnlyTest {
 
   private static final ObjectMapper JSON = new ObjectMapper();
   private static final String RUN_ID = "run-1";
-  private static final RetiredTombstone CONSTRAINT = RetiredTombstone.ofEntityType("constraint");
+  private static final RetiredTombstone CONSTRAINT =
+      RetiredTombstone.ofEntityType("constraint", false);
   private static final RetiredTombstone OLD_ASPECT =
-      RetiredTombstone.ofAspect("dataset", "oldAspect");
+      RetiredTombstone.ofAspect("dataset", "oldAspect", List.of(), List.of());
 
   private final List<String> calls = new ArrayList<>();
   private final List<String> deletes = new ArrayList<>();
@@ -132,14 +133,15 @@ public class DeleteRetiredEntitiesReportOnlyTest {
                 List.of(
                     lookup("stopPlace", Level.STOP, 2),
                     lookup("deletePlace", Level.DELETE, 1),
-                    lookup("warnPlace", Level.WARN, 3))));
+                    lookup("warnPlace", Level.WARN, 3)),
+                Set.of("warnPlace")));
     List<RetiredTombstoneHandler> handlers =
         List.of(wouldDelete("rows", 40), wouldDelete("searchDocuments", 38));
 
     UpgradeStepResult result =
         DeleteRetiredEntitiesStep.builder()
             .entityService(entityService)
-            .tombstoneSource(() -> List.of(CONSTRAINT, OLD_ASPECT))
+            .tombstoneSource(opContext -> List.of(CONSTRAINT, OLD_ASPECT))
             .checks(checks)
             .handlers(handlers)
             .lock(lock)
@@ -280,6 +282,11 @@ public class DeleteRetiredEntitiesReportOnlyTest {
       }
 
       @Override
+      public List<CoveredField> coveredFields() {
+        return List.of();
+      }
+
+      @Override
       public String place() {
         return id;
       }
@@ -287,6 +294,11 @@ public class DeleteRetiredEntitiesReportOnlyTest {
       @Override
       public Level level() {
         return level;
+      }
+
+      @Override
+      public boolean looksUpAspects() {
+        return false;
       }
 
       @Override

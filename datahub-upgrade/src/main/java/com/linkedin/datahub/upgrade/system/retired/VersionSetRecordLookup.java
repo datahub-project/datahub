@@ -69,4 +69,10 @@ public class VersionSetRecordLookup extends RetiredRecordLookup {
     final String keyType = parts.get(parts.size() - 1);
     return List.of(new Subject(FIELD, keyType, keyType.equals(entityType)));
   }
+
+  @Nonnull
+  @Override
+  public List<CoveredField> coveredFields() {
+    return List.of(CoveredField.field("versionSetKey", "/entityType"));
+  }
 }

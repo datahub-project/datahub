@@ -5,6 +5,7 @@ import com.linkedin.datahub.upgrade.UpgradeStep;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
 import com.linkedin.datahub.upgrade.impl.DefaultUpgradeStepResult;
 import com.linkedin.upgrade.DataHubUpgradeState;
+import io.datahubproject.metadata.context.OperationContext;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Function;
@@ -63,10 +64,11 @@ public class RecordRetiredReleaseStep implements UpgradeStep {
   public Function<UpgradeContext, UpgradeStepResult> executable() {
     return context -> {
       try {
-        final List<RetiredTombstone> tombstones = tombstoneSource.tombstones();
+        final OperationContext opContext = Objects.requireNonNull(context.opContext());
+        final List<RetiredTombstone> tombstones = tombstoneSource.tombstones(opContext);
         final long now = clock.getAsLong();
         historyStore.update(
-            Objects.requireNonNull(context.opContext()),
+            opContext,
             history -> RetiredCleanupRules.withRelease(history, version, tombstones, now));
         log.info(
             "{}: recorded version {} (release {}) with {} tombstone(s)",

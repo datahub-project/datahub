@@ -94,6 +94,10 @@ public class EbeanStoredRowsMysqlIT {
         pageThrough((after, limit) -> dao.listStoredUrns(opContext, "foo", null, after, limit)),
         FOO_URNS.size(),
         collation);
+    assertEquals(
+        pageThrough((after, limit) -> dao.listStoredUrns(opContext, "foo", "status", after, limit)),
+        FOO_URNS.size(),
+        collation);
     // An underscore in the name matches only itself.
     assertTrue(dao.listStoredUrns(opContext, "foo_bar", null, null, 10).isEmpty(), collation);
   }
@@ -115,14 +119,30 @@ public class EbeanStoredRowsMysqlIT {
   }
 
   @Test(dataProvider = "collations")
-  public void testDeletesOnlyTheNamedAspect(String collation, boolean codePoint) {
+  public void testDeletesEveryVersionOfTheNamedAspectOfTheTypeOnly(
+      String collation, boolean codePoint) {
     prepare(collation);
-    assertEquals(dao.listStoredUrns(opContext, "foo", "status", null, 10).size(), 5, collation);
+    // The same aspect on the other urns, which only look like the type's, and on another type.
+    for (String urn : OTHER_URNS) {
+      insert(urn, "status", 0);
+    }
+    insert("urn:li:bar:1", "status", 0);
+    assertEquals(
+        dao.countStoredRows(opContext, "foo", "status"),
+        codePoint ? OptionalLong.of(10) : OptionalLong.empty(),
+        collation);
 
-    assertEquals(dao.deleteStoredRows(opContext, FOO_URNS, "status"), 10, collation);
+    int deleted = 0;
+    for (List<String> page = dao.listStoredUrns(opContext, "foo", "status", null, 2);
+        !page.isEmpty();
+        page = dao.listStoredUrns(opContext, "foo", "status", page.get(page.size() - 1), 2)) {
+      deleted += dao.deleteStoredRows(opContext, page, "status");
+    }
 
+    assertEquals(deleted, 10, collation);
     assertTrue(dao.listStoredUrns(opContext, "foo", "status", null, 10).isEmpty(), collation);
     assertEquals(dao.listStoredUrns(opContext, "foo", null, null, 10).size(), 5, collation);
+    assertEquals(statusRows(), OTHER_URNS.size() + 1, collation);
   }
 
   /** Sets the urn columns' collation and loads the rows again. */
@@ -161,6 +181,14 @@ public class EbeanStoredRowsMysqlIT {
     assertEquals(new HashSet<>(all).size(), all.size(), "an urn came twice: " + all);
     assertEquals(new HashSet<>(all), new HashSet<>(FOO_URNS));
     return all.size();
+  }
+
+  private int statusRows() {
+    return server
+        .find(EbeanAspectV2.class)
+        .where()
+        .eq(EbeanAspectV2.ASPECT_COLUMN, "status")
+        .findCount();
   }
 
   private void insert(final String urn, final String aspect, final long version) {

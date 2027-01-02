@@ -4,6 +4,7 @@ import static com.linkedin.datahub.upgrade.config.DeleteRetiredEntitiesConfig.SE
 import static com.linkedin.datahub.upgrade.config.DeleteRetiredEntitiesConfig.atLeast;
 
 import com.linkedin.datahub.upgrade.conditions.SystemUpdateCondition;
+import com.linkedin.datahub.upgrade.system.retired.RetiredAspectStoreHandler;
 import com.linkedin.datahub.upgrade.system.retired.RetiredIndicesHandler;
 import com.linkedin.datahub.upgrade.system.retired.RetiredNeo4jGraphHandler;
 import com.linkedin.datahub.upgrade.system.retired.RetiredSearchRecordKeys;
@@ -14,9 +15,12 @@ import com.linkedin.datahub.upgrade.system.retired.RolloutFinishedCheck;
 import com.linkedin.metadata.graph.GraphService;
 import com.linkedin.metadata.graph.neo4j.Neo4jGraphService;
 import com.linkedin.metadata.search.elasticsearch.retired.ByQueryChange;
+import com.linkedin.metadata.search.elasticsearch.retired.ByQueryJob;
+import com.linkedin.metadata.search.elasticsearch.retired.RetiredAspectSearchTargets;
 import com.linkedin.metadata.search.elasticsearch.retired.RetiredEntityTypeIndices;
 import com.linkedin.metadata.search.elasticsearch.retired.RetiredEntityTypeSearchTargets;
 import com.linkedin.metadata.search.elasticsearch.retired.ThrottledDeleteByQuery;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import lombok.extern.slf4j.Slf4j;
 import org.opensearch.index.reindex.AbstractBulkByScrollRequest;
@@ -28,11 +32,15 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
 
 /**
- * The retired-entity cleanup's search handlers. They delete a retired entity type's documents from
- * the indices it shares with other types, clear it from the graph edges that stay, then drop the
- * indices it owns. Their {@code @Order} places them among the cleanup's other handlers: 100 Search
- * V3 documents, 300 graph edges (and, in Neo4j, the type's nodes), 305 {@code via} on the graph
- * edges that stay, 310 system metadata, 900 the type's own indices, which go last.
+ * The retired-entity cleanup's search handlers. For a retired entity type they delete its documents
+ * from the indices it shares with other types, clear it from the graph edges that stay, then drop
+ * the indices it owns. For a retired aspect they clear its fields from the type's search documents,
+ * delete its graph edges and system metadata, then drop its timeseries index. Each handler passes
+ * over the other kind of tombstone, except the index drop, which handles both. Their {@code @Order}
+ * places them among the cleanup's other handlers: 100 Search V3 documents, 101 an aspect's search
+ * fields, 300 graph edges (and, in Neo4j, the type's nodes), 301 an aspect's graph edges, 305
+ * {@code via} on the graph edges that stay, 310 system metadata, 311 an aspect's system metadata,
+ * 900 the type's or the aspect's own indices, which go last.
  */
 @Slf4j
 @Configuration
@@ -78,6 +86,7 @@ public class DeleteRetiredEntitiesSearchConfig {
   public ThrottledDeleteByQuery retiredEntitiesDeleteByQuery(
       @Value("${" + SETTINGS + "searchDeleteBatchSize}") final int batchSize,
       @Value("${" + SETTINGS + "searchDeleteRequestsPerSecond}") final float requestsPerSecond) {
+
     // Correct out-of-range values rather than fail the whole job for a step that never fails it.
     return new ThrottledDeleteByQuery(
         new ThrottledDeleteByQuery.Settings(
@@ -101,6 +110,27 @@ public class DeleteRetiredEntitiesSearchConfig {
         RetiredSearchRecordKeys.SEARCH_DOCUMENTS,
         RetiredEntityTypeSearchTargets::v3Documents,
         ByQueryChange.DELETE,
+        retiredEntitiesDeleteByQuery,
+        rolloutFinishedCheck::requireStillFinished);
+  }
+
+  /**
+   * Clears a retired aspect's fields from the type's Search V2 and V3 documents, in place, and from
+   * the copies of those indices kept for a swap-back. A field another aspect of the type still
+   * declares stays.
+   */
+  @Bean
+  @Order(101)
+  public RetiredTombstoneHandler retiredAspectSearchFieldsHandler(
+      final ThrottledDeleteByQuery retiredEntitiesDeleteByQuery,
+      final RolloutFinishedCheck rolloutFinishedCheck) {
+    return new RetiredAspectStoreHandler(
+        "clearSearchFields",
+        RetiredSearchRecordKeys.SEARCH_FIELDS,
+        RetiredAspectStoreHandler.Names.SEARCH_FIELDS,
+        (opContext, tombstone, names) ->
+            RetiredAspectSearchTargets.searchFields(
+                opContext, tombstone.entityType(), tombstone.aspectName(), names),
         retiredEntitiesDeleteByQuery,
         rolloutFinishedCheck::requireStillFinished);
   }
@@ -147,6 +177,39 @@ public class DeleteRetiredEntitiesSearchConfig {
   }
 
   /**
+   * Deletes the graph edges a retired aspect wrote, with one of its relationships that no other
+   * aspect of the type declares: from an entity of the type and owned by no one, or owned by an
+   * entity of the type, such as its column-level lineage (see {@link
+   * RetiredAspectSearchTargets#graphEdges}). With another graph backend it records why, like {@code
+   * deleteGraphEdges}.
+   */
+  @Bean
+  @Order(301)
+  public RetiredTombstoneHandler retiredAspectGraphEdgesHandler(
+      final ThrottledDeleteByQuery retiredEntitiesDeleteByQuery,
+      final RolloutFinishedCheck rolloutFinishedCheck,
+      @Value("${graphService.type:" + ELASTICSEARCH_GRAPH + "}") final String graphServiceType) {
+    if (!ELASTICSEARCH_GRAPH.equalsIgnoreCase(graphServiceType)) {
+      return new RetiredStoreSkippedHandler(
+          "deleteAspectGraphEdges",
+          RetiredSearchRecordKeys.GRAPH_EDGES,
+          String.format(GRAPH_SKIP_REASON, graphServiceType));
+    }
+    return new RetiredAspectStoreHandler(
+        "deleteAspectGraphEdges",
+        RetiredSearchRecordKeys.GRAPH_EDGES,
+        RetiredAspectStoreHandler.Names.RELATIONSHIPS,
+        (opContext, tombstone, names) ->
+            List.of(
+                new ByQueryJob(
+                    RetiredAspectSearchTargets.graphEdges(
+                        opContext, tombstone.entityType(), tombstone.aspectName(), names),
+                    ByQueryChange.DELETE)),
+        retiredEntitiesDeleteByQuery,
+        rolloutFinishedCheck::requireStillFinished);
+  }
+
+  /**
    * Clears {@code via} and its status on the graph edges that stay but pass through an entity of
    * the retired type: lineage between two other entities, which stays. It runs after the edge
    * delete, so it only touches edges that stay. In a deleting run, {@code count.graphVia.deleted}
@@ -183,6 +246,25 @@ public class DeleteRetiredEntitiesSearchConfig {
         RetiredSearchRecordKeys.SYSTEM_METADATA,
         RetiredEntityTypeSearchTargets::systemMetadata,
         ByQueryChange.DELETE,
+        retiredEntitiesDeleteByQuery,
+        rolloutFinishedCheck::requireStillFinished);
+  }
+
+  @Bean
+  @Order(311)
+  public RetiredTombstoneHandler retiredAspectSystemMetadataHandler(
+      final ThrottledDeleteByQuery retiredEntitiesDeleteByQuery,
+      final RolloutFinishedCheck rolloutFinishedCheck) {
+    return new RetiredAspectStoreHandler(
+        "deleteAspectSystemMetadata",
+        RetiredSearchRecordKeys.SYSTEM_METADATA,
+        RetiredAspectStoreHandler.Names.NONE,
+        (opContext, tombstone, names) ->
+            List.of(
+                new ByQueryJob(
+                    RetiredAspectSearchTargets.systemMetadata(
+                        opContext, tombstone.entityType(), tombstone.aspectName()),
+                    ByQueryChange.DELETE)),
         retiredEntitiesDeleteByQuery,
         rolloutFinishedCheck::requireStillFinished);
   }

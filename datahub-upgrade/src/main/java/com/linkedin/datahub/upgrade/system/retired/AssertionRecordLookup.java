@@ -3,7 +3,7 @@ package com.linkedin.datahub.upgrade.system.retired;
 import com.linkedin.assertion.AssertionInfo;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
-import com.linkedin.datahub.upgrade.system.retired.GraphEdgeReferenceLookup.GraphIndexSearch;
+import com.linkedin.datahub.upgrade.system.retired.IncomingEdgeIndex.GraphIndexSearch;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.entity.AspectDao;
 import com.linkedin.metadata.models.AspectSpec;
@@ -106,11 +106,17 @@ public class AssertionRecordLookup extends RetiredRecordLookup {
       final String field =
           Constants.ASSERTION_INFO_ASPECT_NAME
               + "."
-              + GraphEdgeReferenceLookup.dotted(values.getKey().getPath());
+              + RelationshipFields.dotted(values.getKey().getPath());
       for (Object value : values.getValue()) {
         subjects.add(urnSubject(field, String.valueOf(value), entityType));
       }
     }
     return subjects;
+  }
+
+  @Nonnull
+  @Override
+  public List<CoveredField> coveredFields() {
+    return List.of(CoveredField.field("assertionInfo", "/entityUrn"));
   }
 }
