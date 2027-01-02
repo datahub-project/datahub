@@ -263,10 +263,10 @@ public class ValidationApiUtils {
       return null;
     }
     try {
-      final EntitySpec entitySpec = entityRegistry.getEntitySpec(mcp.getEntityType());
-      return entitySpec == null
-          ? null
-          : EntityKeyUtils.getUrnFromProposal(mcp, entitySpec.getKeyAspectSpec());
+      return entityRegistry
+          .findEntitySpec(mcp.getEntityType())
+          .map(entitySpec -> EntityKeyUtils.getUrnFromProposal(mcp, entitySpec.getKeyAspectSpec()))
+          .orElse(null);
     } catch (RuntimeException e) {
       return null;
     }
