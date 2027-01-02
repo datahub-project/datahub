@@ -37,7 +37,6 @@ import com.linkedin.metadata.entity.UpdateAspectResult;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.validation.RetiredNameException;
 import com.linkedin.metadata.entity.validation.ValidationApiUtils;
-import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
@@ -1008,7 +1007,7 @@ public abstract class GenericEntitiesController<
       @Nonnull final String entityName, @Nonnull final Urn urn, @Nullable final String aspectName) {
     final Optional<RetiredNameException> retired = findRetired(entityName, urn, aspectName);
     if (retired.isPresent()) {
-      throw new ValidationException(retired.get().getDeleteMessage());
+      throw retired.get().forDelete();
     }
   }
 

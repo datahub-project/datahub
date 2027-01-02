@@ -12,7 +12,9 @@ import com.google.common.collect.ImmutableSet;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
+import com.linkedin.datahub.graphql.TestUtils;
 import com.linkedin.datahub.graphql.generated.CorpUser;
 import com.linkedin.datahub.graphql.generated.Dataset;
 import com.linkedin.datahub.graphql.generated.Entity;
@@ -44,6 +46,9 @@ import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.search.utils.QueryUtils;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
+import com.linkedin.metadata.utils.UnknownDataHandlingModes;
+import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.Collections;
@@ -51,6 +56,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.mockito.Mockito;
+import org.testng.annotations.AfterMethod;
 import org.testng.annotations.Test;
 
 public class EntityIncidentsResolverTest {
@@ -97,6 +103,81 @@ public class EntityIncidentsResolverTest {
     SchemaFieldEntity parentEntity = new SchemaFieldEntity();
     parentEntity.setUrn(schemaFieldUrn.toString());
     assertIncidentsResolvedForSource(schemaFieldUrn, parentEntity);
+  }
+
+  @AfterMethod
+  public void resetHandling() {
+    UnknownDataHandlingsForTests.reset();
+  }
+
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testIncidentsOfRetiredTypesAreLeftOut(UnknownDataHandlingModes.Mode mode)
+      throws Exception {
+    mode.use();
+    Urn datasetUrn = Urn.createFromString("urn:li:dataset:(test,test,test)");
+    Urn onDataset = Urn.createFromString("urn:li:incident:on-dataset");
+    Urn onRetired = Urn.createFromString("urn:li:incident:on-retired");
+    Dataset source = new Dataset();
+    source.setUrn(datasetUrn.toString());
+
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+    Mockito.when(mockClient.filter(any(), any(), any(), any(), anyInt(), anyInt()))
+        .thenReturn(
+            new SearchResult()
+                .setFrom(0)
+                .setPageSize(2)
+                .setNumEntities(2)
+                .setEntities(
+                    new SearchEntityArray(
+                        ImmutableList.of(
+                            new SearchEntity().setEntity(onRetired),
+                            new SearchEntity().setEntity(onDataset)))));
+    Mockito.when(mockClient.batchGetV2(any(), any(), any(), any()))
+        .thenReturn(
+            ImmutableMap.of(
+                onDataset,
+                incidentOn(onDataset, datasetUrn),
+                onRetired,
+                incidentOn(onRetired, UrnUtils.getUrn(RetiredNamesForTests.RETIRED_ENTITY_URN))));
+
+    QueryContext context =
+        TestUtils.getMockAllowContextWithRetiredNames(RetiredNamesForTests.TOMBSTONE);
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getArgumentOrDefault(Mockito.eq("start"), Mockito.eq(0))).thenReturn(0);
+    Mockito.when(mockEnv.getArgumentOrDefault(Mockito.eq("count"), Mockito.eq(20))).thenReturn(10);
+    Mockito.when(mockEnv.getContext()).thenReturn(context);
+    Mockito.when(mockEnv.getSource()).thenReturn(source);
+
+    EntityIncidentsResult result = new EntityIncidentsResolver(mockClient).get(mockEnv).get();
+
+    assertEquals(
+        result.getIncidents().stream()
+            .map(com.linkedin.datahub.graphql.generated.Incident::getUrn)
+            .toList(),
+        List.of(onDataset.toString()));
+  }
+
+  private static EntityResponse incidentOn(Urn incidentUrn, Urn entityUrn) {
+    Urn userUrn = UrnUtils.getUrn("urn:li:corpuser:test");
+    IncidentInfo info =
+        new IncidentInfo()
+            .setType(IncidentType.OPERATIONAL)
+            .setEntities(new UrnArray(ImmutableList.of(entityUrn)))
+            .setStatus(
+                new IncidentStatus()
+                    .setState(IncidentState.ACTIVE)
+                    .setLastUpdated(new AuditStamp().setTime(1L).setActor(userUrn)))
+            .setCreated(new AuditStamp().setTime(0L).setActor(userUrn));
+    Map<String, com.linkedin.entity.EnvelopedAspect> aspects = new HashMap<>();
+    aspects.put(
+        Constants.INCIDENT_INFO_ASPECT_NAME,
+        new com.linkedin.entity.EnvelopedAspect().setValue(new Aspect(info.data())));
+    return new EntityResponse()
+        .setEntityName(Constants.INCIDENT_ENTITY_NAME)
+        .setUrn(incidentUrn)
+        .setAspects(new EnvelopedAspectMap(aspects));
   }
 
   private void assertIncidentsResolvedForSource(Urn entityUrn, Entity source) throws Exception {

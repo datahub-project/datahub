@@ -1,5 +1,6 @@
 package com.linkedin.metadata.entity.ebean.batch;
 
+import static com.linkedin.metadata.Constants.SCHEMA_FIELD_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
 import static com.linkedin.metadata.utils.RetiredNamesForTests.CHART_URN;
 import static com.linkedin.metadata.utils.RetiredNamesForTests.DATASET_URN;
@@ -28,6 +29,7 @@ import com.linkedin.metadata.aspect.CachingAspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.validation.RetiredNameException;
+import com.linkedin.metadata.key.SchemaFieldKey;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.metadata.utils.GenericRecordUtils;
@@ -101,6 +103,31 @@ public class RetiredNameWriteTest {
             (builder, build) ->
                 assertRejectedAsRetired(
                     builder, build, RETIRED_ASPECT_ENTITY_TYPE, RETIRED_ASPECT));
+  }
+
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testKeyOnlyProposalNestingARetiredTypeIsRejectedAsRetired(
+      UnknownDataHandlingModes.Mode mode) {
+    mode.use();
+
+    Map<String, ThrowingRunnable> builders = new LinkedHashMap<>();
+    builders.put(
+        "ChangeItemImpl from a proposal",
+        () ->
+            ChangeItemImpl.builder()
+                .build(
+                    keyOnlySchemaFieldOfRetiredParent(),
+                    AUDIT_STAMP,
+                    retrieverContext.getAspectRetriever()));
+    builders.put(
+        "ProposedItem",
+        () ->
+            ProposedItem.builder()
+                .build(keyOnlySchemaFieldOfRetiredParent(), AUDIT_STAMP, registry));
+    builders.forEach(
+        (builder, build) -> assertRejectedAsRetired(builder, build, RETIRED_ENTITY_TYPE, null));
   }
 
   @Test(
@@ -271,6 +298,20 @@ public class RetiredNameWriteTest {
         .setEntityType(parsed.getEntityType())
         .setAspectName(aspectName)
         .setChangeType(changeType);
+  }
+
+  /** A schema field proposal that names its urn only through its key, whose parent is retired. */
+  private static MetadataChangeProposal keyOnlySchemaFieldOfRetiredParent() {
+    return new MetadataChangeProposal()
+        .setEntityType(SCHEMA_FIELD_ENTITY_NAME)
+        .setEntityKeyAspect(
+            GenericRecordUtils.serializeAspect(
+                new SchemaFieldKey()
+                    .setParent(UrnUtils.getUrn(RETIRED_ENTITY_URN))
+                    .setFieldPath("col_a")))
+        .setAspectName(STATUS_ASPECT_NAME)
+        .setAspect(GenericRecordUtils.serializeAspect(new Status().setRemoved(false)))
+        .setChangeType(ChangeType.UPSERT);
   }
 
   private static ChartInfo chartInfo() {
