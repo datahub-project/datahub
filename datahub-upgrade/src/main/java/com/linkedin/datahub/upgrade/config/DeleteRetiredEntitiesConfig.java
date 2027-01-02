@@ -526,6 +526,7 @@ public class DeleteRetiredEntitiesConfig {
   }
 
   @Bean
+  @Order(41)
   public LifecycleStageTypeListPlace lifecycleStageTypeListPlace(final AspectDao aspectDao) {
     return new LifecycleStageTypeListPlace(aspectDao);
   }
@@ -538,6 +539,7 @@ public class DeleteRetiredEntitiesConfig {
 
   /** Every template it finds is left: an empty type list there means every type. */
   @Bean
+  @Order(42)
   public SearchTemplateTypeListPlace searchTemplateTypeListPlace(final AspectDao aspectDao) {
     return new SearchTemplateTypeListPlace(aspectDao);
   }

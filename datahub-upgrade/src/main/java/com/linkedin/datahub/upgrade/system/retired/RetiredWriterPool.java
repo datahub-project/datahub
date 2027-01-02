@@ -31,9 +31,10 @@ import lombok.extern.slf4j.Slf4j;
  * handlers, stays as it was. Before each write, a writer:
  *
  * <ol>
+ *   <li>pauses for the pass's write delay, if it wrote before in this pass, and writes nothing more
+ *       if the pass stopped meanwhile;
  *   <li>renews the lock if {@value #LOCK_RENEW_INTERVAL_MS} ms have passed since it was last
- *       renewed, by any writer or by the handler;
- *   <li>pauses for the pass's write delay, if it wrote before in this pass.
+ *       renewed, by any writer or by the handler.
  * </ol>
  *
  * <p>The handler's thread renews the lock too while it waits for a batch, in case every writer is
@@ -193,10 +194,15 @@ public class RetiredWriterPool {
           if (index >= items.size()) {
             return;
           }
-          renewLockIfDue();
           if (wrote[writer] && writeDelayMs > 0) {
             sleeper.sleep(writeDelayMs);
+            // Another writer may have stopped the pass, such as on a lost lock, while this one
+            // paused.
+            if (stopped.get()) {
+              return;
+            }
           }
+          renewLockIfDue();
           results[index] = write.apply(items.get(index));
           done[index] = true;
           wrote[writer] = true;

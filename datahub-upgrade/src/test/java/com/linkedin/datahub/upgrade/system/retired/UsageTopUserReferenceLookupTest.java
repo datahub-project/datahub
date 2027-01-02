@@ -136,6 +136,22 @@ public class UsageTopUserReferenceLookupTest {
     RetiredReferenceLookupsCheckTest.assertFollowsTheConvention(report);
   }
 
+  @Test
+  public void testACountStandsWhenItsSamplesCannotBeRead() {
+    when(timeseries.scrollAspects(
+            any(), eq("dataset"), eq(USAGE), any(), anyList(), any(), any(), any(), any()))
+        .thenThrow(new IllegalStateException("scroll timed out"));
+    RetiredTombstoneRun run = StoredRows.run();
+
+    new RetiredReferenceLookupsCheck(
+            "referenceLookups", List.of(new UsageTopUserReferenceLookup(timeseries)), Set.of())
+        .skipReason(run);
+
+    Map<String, String> report = run.getReport();
+    assertEquals(report.get("count.usageTopUsers.skipped"), "3");
+    assertTrue(report.get("usageTopUsers." + USAGE + ".error").contains("scroll timed out"));
+  }
+
   private static GenericTimeseriesDocument document(String urn) {
     return GenericTimeseriesDocument.builder().urn(urn).event(Map.of()).build();
   }

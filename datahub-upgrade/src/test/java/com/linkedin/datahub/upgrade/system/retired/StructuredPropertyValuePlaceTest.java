@@ -50,10 +50,12 @@ public class StructuredPropertyValuePlaceTest {
   private SearchService searchService;
   private StructuredPropertyValuePlace place;
   private final Map<String, List<String>> searches = new LinkedHashMap<>();
+  private final List<List<String>> prefixes = new ArrayList<>();
 
   @BeforeMethod
   public void setup() {
     searches.clear();
+    prefixes.clear();
     rows = new StoredRows();
     searchService = mock(SearchService.class);
     place = new StructuredPropertyValuePlace(searchService, rows.aspectDao);
@@ -64,6 +66,7 @@ public class StructuredPropertyValuePlaceTest {
               Criterion criterion =
                   ((Filter) invocation.getArgument(3)).getOr().get(0).getAnd().get(0);
               searches.put(criterion.getField(), invocation.getArgument(1));
+              prefixes.add(criterion.getValues());
               return criterion.getField().equals("structuredProperties.io_acryl_steward")
                   ? SearchPages.page(DATASET)
                   : SearchPages.page();
@@ -111,6 +114,9 @@ public class StructuredPropertyValuePlaceTest {
             "structuredProperties.io_acryl_anyUrn", List.of("chart", "dataset"),
             // Its allowedTypes no longer names the type, but a value of it may still hold one.
             "structuredProperties.io_acryl_userOnly", List.of("dataset")));
+    // A value that only nests the type, such as a schema field of it, is a candidate too.
+    assertEquals(
+        prefixes.get(0), List.of("urn:li:oldThing:", "urn:li:schemaField:(urn:li:oldThing:"));
     assertEquals(findings.found(), 1);
     assertEquals(
         findings.samples().get(0).field(),

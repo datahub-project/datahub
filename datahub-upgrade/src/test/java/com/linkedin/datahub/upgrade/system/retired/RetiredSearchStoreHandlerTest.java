@@ -15,24 +15,15 @@ import com.linkedin.metadata.config.search.SearchComponent;
 import com.linkedin.metadata.search.elasticsearch.retired.ByQueryChange;
 import com.linkedin.metadata.search.elasticsearch.retired.DeleteByQueryTarget;
 import com.linkedin.metadata.search.elasticsearch.retired.ThrottledDeleteByQuery;
-import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import org.mockito.ArgumentCaptor;
-import org.opensearch.client.core.CountRequest;
-import org.opensearch.client.core.CountResponse;
-import org.opensearch.client.tasks.GetTaskResponse;
-import org.opensearch.common.unit.TimeValue;
-import org.opensearch.core.tasks.TaskId;
 import org.opensearch.index.query.QueryBuilders;
-import org.opensearch.index.reindex.BulkByScrollTask;
 import org.opensearch.script.Script;
-import org.opensearch.tasks.TaskInfo;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -200,64 +191,6 @@ public class RetiredSearchStoreHandlerTest {
             "count.graphVia.found", "4",
             "count.graphVia.deleted", "4",
             "count.graphVia.failed", "0"));
-  }
-
-  private RetiredSearchStoreHandler handler(ThrottledDeleteByQuery runner) {
-    return new RetiredSearchStoreHandler(
-        "deleteGraphEdges",
-        "graphEdges",
-        (op, type) -> TARGET,
-        ByQueryChange.DELETE,
-        runner,
-        rolloutRecheck);
-  }
-
-  private RetiredTombstoneRun run(SearchClientShim<?> client, RetiredTombstone tombstone) {
-    return new RetiredTombstoneRun(
-        TestOperationContexts.withFixedSearchClient(OP_CONTEXT, client),
-        "run-1",
-        tombstone,
-        false,
-        Map.of(),
-        () -> true);
-  }
-
-  private static void counts(SearchClientShim<?> client, long first, long... rest)
-      throws IOException {
-    CountResponse firstResponse = countResponse(first);
-    CountResponse[] others = new CountResponse[rest.length];
-    for (int i = 0; i < rest.length; i++) {
-      others[i] = countResponse(rest[i]);
-    }
-    when(client.count(any(), any(CountRequest.class), any())).thenReturn(firstResponse, others);
-  }
-
-  private static CountResponse countResponse(long count) {
-    CountResponse response = mock(CountResponse.class);
-    when(response.getCount()).thenReturn(count);
-    return response;
-  }
-
-  /** A delete-by-query task that has deleted {@code deleted} documents. */
-  private static GetTaskResponse task(boolean completed, long deleted) {
-    BulkByScrollTask.Status status =
-        new BulkByScrollTask.Status(
-            null, deleted, 0, 0, deleted, 1, 0, 0, 0, 0, TimeValue.ZERO, -1f, null, TimeValue.ZERO);
-    TaskInfo info =
-        new TaskInfo(
-            new TaskId("node-1", 42),
-            "transport",
-            "indices:data/write/delete/byquery",
-            null,
-            status,
-            1,
-            1,
-            true,
-            false,
-            TaskId.EMPTY_TASK_ID,
-            Map.of(),
-            null);
-    return new GetTaskResponse(completed, info);
   }
 
   private RetiredSearchStoreHandler handler() {

@@ -44,7 +44,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ### System update: the retired-entity cleanup removes references and deletes retired aspects' data, off by default
 
-**Affected:** operators of `SystemUpdateNonBlocking` with `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_ENABLED=true`, and entity registry plugins that retire names. Nothing changes until a release retires an entity type or aspect.
+**Affected:** operators of `SystemUpdateNonBlocking` with `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_ENABLED=true`, and of the combined `SystemUpdate` job when `SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_IN_COMBINED_JOB=true` too (the Docker Compose quickstart sets it), and entity registry plugins that retire names. Nothing changes until a release retires an entity type or aspect.
 
 **Before:** the cleanup's tombstones had to be listed by hand, any reference to a retired entity type skipped its tombstone until an admin removed it, and a retired aspect's data was reported but not deleted.
 

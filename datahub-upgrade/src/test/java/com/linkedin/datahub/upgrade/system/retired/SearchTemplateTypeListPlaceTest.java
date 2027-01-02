@@ -35,8 +35,10 @@ public class SearchTemplateTypeListPlaceTest {
         TEMPLATE,
         PROPERTIES,
         "{\"ranking\":{"
-            + "\"signals\":[{\"name\":\"a\",\"entityTypes\":[\"dataset\",\"oldThing\"]}],"
-            + "\"add\":[{\"name\":\"b\",\"excludedEntityTypes\":[\"oldThing\"]}]},"
+            + "\"signals\":[{\"name\":\"a\",\"entityTypes\":[\"dataset\",\"oldThing\"],"
+            + "\"excludedEntityTypes\":[\"oldThing\"]}],"
+            + "\"add\":[{\"name\":\"b\",\"entityTypes\":[\"oldThing\"],"
+            + "\"excludedEntityTypes\":[\"oldThing\"]}]},"
             + "\"entityTypeBoosts\":[{\"entityType\":\"oldThing\",\"weight\":2.0}],"
             + "\"routes\":[{\"queryRegex\":\".*\",\"template\":\"urn:li:searchTemplate:x\","
             + "\"match\":{\"entityTypes\":[\"dataset\",\"oldThing\"]}}]}");
@@ -51,6 +53,8 @@ public class SearchTemplateTypeListPlaceTest {
         referrer.fields(),
         List.of(
             "searchTemplateProperties.ranking.signals.entityTypes",
+            "searchTemplateProperties.ranking.signals.excludedEntityTypes",
+            "searchTemplateProperties.ranking.add.entityTypes",
             "searchTemplateProperties.ranking.add.excludedEntityTypes",
             "searchTemplateProperties.entityTypeBoosts.entityType",
             "searchTemplateProperties.routes.match.entityTypes"));
