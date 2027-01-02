@@ -1,17 +1,38 @@
 package com.linkedin.metadata.entity;
 
+import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
+import com.linkedin.common.VersionProperties;
+import com.linkedin.common.VersionTag;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.events.metadata.ChangeType;
+import com.linkedin.metadata.aspect.GraphRetriever;
+import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
+import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
+import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
+import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
+import com.linkedin.metadata.entity.validation.ValidationException;
+import com.linkedin.metadata.entity.versioning.validation.VersionPropertiesValidator;
+import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.utils.AuditStampUtils;
+import com.linkedin.test.metadata.aspect.MockAspectRetriever;
 import com.linkedin.util.Pair;
+import com.linkedin.versionset.VersioningScheme;
+import io.datahubproject.metadata.context.RetrieverContext;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -214,5 +235,71 @@ public class EntityServiceImplScopedRetryTest {
     assertEquals(
         EntityServiceImpl.writeGateKey(URN_A.toString(), "status"),
         EntityServiceImpl.writeGateKey(URN_A.toString(), "status"));
+  }
+
+  @Test
+  public void recomputeSubBatchKeepsAFlagASideEffectSetOnTheItem() {
+    // VersionPropertiesSideEffect sets a written version's isLatest on the write itself. A caller
+    // may not send isLatest, so validating the item again as a proposal would reject it; the
+    // recompute reuses the batch's items, which were validated when the batch was built.
+    final EntityRegistry registry = spy(TestOperationContexts.defaultEntityRegistry());
+    doReturn(
+            List.of(
+                new VersionPropertiesValidator()
+                    .setConfig(
+                        AspectPluginConfig.builder()
+                            .className(VersionPropertiesValidator.class.getName())
+                            .enabled(true)
+                            .supportedOperations(List.of("UPSERT"))
+                            .supportedEntityAspectNames(
+                                List.of(
+                                    AspectPluginConfig.EntityAspectName.builder()
+                                        .entityName("*")
+                                        .aspectName(VERSION_PROPERTIES_ASPECT_NAME)
+                                        .build()))
+                            .build())))
+        .when(registry)
+        .getAllAspectPayloadValidators();
+    final MockAspectRetriever retriever = new MockAspectRetriever(new HashMap<>());
+    retriever.setEntityRegistry(registry);
+    final RetrieverContext retrieverContext =
+        RetrieverContext.builder()
+            .aspectRetriever(retriever)
+            .searchRetriever(SearchRetriever.EMPTY)
+            .graphRetriever(GraphRetriever.EMPTY)
+            .build();
+    final ChangeItemImpl write =
+        ChangeItemImpl.builder()
+            .urn(URN_A)
+            .aspectName(VERSION_PROPERTIES_ASPECT_NAME)
+            .changeType(ChangeType.UPSERT)
+            .recordTemplate(
+                new VersionProperties()
+                    .setVersionSet(UrnUtils.getUrn("urn:li:versionSet:(retry,dataset)"))
+                    .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
+                    .setVersion(new VersionTag().setVersionTag("1"))
+                    .setSortId("a"))
+            .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+            .build(retriever);
+    final AspectsBatch batch =
+        AspectsBatchImpl.builder()
+            .items(List.of(write))
+            .retrieverContext(retrieverContext)
+            .build(TestOperationContexts.systemContextNoSearchAuthorization());
+    write.getAspect(VersionProperties.class).setIsLatest(true);
+    assertThrows(
+        ValidationException.class,
+        () ->
+            AspectsBatchImpl.builder()
+                .items(List.of(write))
+                .retrieverContext(retrieverContext)
+                .build(TestOperationContexts.systemContextNoSearchAuthorization()));
+
+    final AspectsBatch subBatch = EntityServiceImpl.recomputeSubBatch(batch, Set.of(URN_A));
+
+    assertEquals(subBatch.getItems().size(), 1);
+    assertEquals(
+        subBatch.getItems().iterator().next().getAspect(VersionProperties.class).isIsLatest(),
+        Boolean.TRUE);
   }
 }

@@ -682,6 +682,16 @@ public class SpringStandardPluginConfiguration {
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(ALL)
                             .aspectName(VERSION_PROPERTIES_ASPECT_NAME)
+                            .build(),
+                        // A batch's stage changes count when its sets are decided.
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(ALL)
+                            .aspectName(STATUS_ASPECT_NAME)
+                            .build(),
+                        // After a rollback restores a set's row, its pointer's version is re-sent.
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(VERSION_SET_ENTITY_NAME)
+                            .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
                             .build()))
                 .build());
   }
@@ -699,6 +709,12 @@ public class SpringStandardPluginConfiguration {
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(ALL)
                             .aspectName(STATUS_ASPECT_NAME)
+                            .build(),
+                        // Sets a batch's versionProperties writes decide are left to
+                        // VersionPropertiesSideEffect.
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(ALL)
+                            .aspectName(VERSION_PROPERTIES_ASPECT_NAME)
                             .build()))
                 .build());
   }

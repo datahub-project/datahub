@@ -24,6 +24,7 @@ import com.linkedin.metadata.authorization.ApiOperation;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.ProposedItem;
+import com.linkedin.metadata.entity.versioning.sideeffects.VersionSetFixture;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
@@ -174,6 +175,50 @@ public class VersionPropertiesAuthorizationValidatorTest {
   public void testUnchangedReingestOfLatestIsAllowed() {
     allowEdit(ENTITY_URN);
     Assert.assertTrue(validate(upsert(OWN_VERSION_SET_URN, "v1", "aaa")).isEmpty());
+  }
+
+  /**
+   * Permission is checked on the version a user writes, plus the set only when the write claims
+   * latest through its sortId. A latest move that follows from visibility is computed by the
+   * versioning side effect and is not checked against the set.
+   */
+  @Test
+  public void testResendByUserWithoutSetPermissionMovesLatestOffHiddenVersion() {
+    final Urn set = VersionSetFixture.versionSet("hidden-latest");
+    final Urn v3 = VersionSetFixture.dataset("hidden-v3");
+    final Urn v2 = VersionSetFixture.dataset("visible-v2");
+    final VersionSetFixture fixture =
+        new VersionSetFixture()
+            .stored(set, VersionSetFixture.classicSet(v3))
+            .stored(v3, VersionSetFixture.version(set, "c", true), VersionSetFixture.hidden())
+            .stored(v2, VersionSetFixture.version(set, "b", false))
+            .indexed(set, v3, v2);
+    allowEdit(v2);
+
+    final BatchItem resend =
+        TestMCP.ofOneUpsertItem(v2, VersionSetFixture.version(set, "b"), TEST_REGISTRY)
+            .iterator()
+            .next();
+    Assert.assertTrue(
+        validator
+            .validateProposedAspectsWithAuth(
+                OperationFingerprint.EMPTY, List.of(resend), fixture.context(), session)
+            .toList()
+            .isEmpty());
+
+    final var results =
+        fixture.versionPropertiesSideEffect(
+            List.of(
+                VersionSetFixture.versionWrite(
+                    v2,
+                    VersionSetFixture.version(set, "b"),
+                    VersionSetFixture.version(set, "b", false))));
+    Assert.assertEquals(
+        VersionSetFixture.setWrites(results, set)
+            .get(0)
+            .getAspect(VersionSetProperties.class)
+            .getLatest(),
+        v2);
   }
 
   // Under alternate MCP validation a PATCH arrives as a ProposedItem; otherwise (the default) as a

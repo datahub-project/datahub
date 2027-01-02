@@ -36,6 +36,7 @@ import com.linkedin.metadata.entity.versioning.sideeffects.VersioningSideEffectS
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotLimits;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotManager;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
+import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriters;
 import com.linkedin.metadata.key.VersionSetKey;
 import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.SortCriterion;
@@ -61,6 +62,9 @@ import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
 public class EntityVersioningServiceImpl implements EntityVersioningService {
+
+  /** The writer name the unlink's own move of latest carries ({@link VersionSnapshotWriters}). */
+  static final String UNLINK_WRITER_NAME = "versionUnlink";
 
   private final EntityService<?> entityService;
   private final VersionSnapshotManager versionSnapshotManager;
@@ -423,14 +427,19 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
       properties.put(APP_SOURCE, UI_SOURCE);
       systemMetadata.setProperties(properties);
       versionSetPropertiesProposal.setSystemMetadata(systemMetadata);
+      // The unlink decides the new latest itself, as a named server writer; the latest guard
+      // (VersionSetPropertiesValidator) holds callers, not this write, to the newest visible
+      // version.
+      final OperationContext unlinkContext =
+          VersionSnapshotWriters.markExempt(opContext, UNLINK_WRITER_NAME);
       entityService.ingestProposal(
-          opContext,
+          unlinkContext,
           AspectsBatchImpl.builder()
               .mcps(
                   ImmutableList.of(versionSetPropertiesProposal),
                   opContext.getAuditStamp(),
                   opContext.getRetrieverContext())
-              .build(opContext),
+              .build(unlinkContext),
           false);
     }
 

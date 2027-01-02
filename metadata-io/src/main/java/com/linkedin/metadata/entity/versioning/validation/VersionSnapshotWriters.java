@@ -17,16 +17,17 @@ import javax.annotation.Nullable;
  *
  * <p>Non-system writes to a version snapshot (or column copy) are rejected by the write validator.
  * A small set of server components must still write snapshot rows: the snapshot create service, the
- * versioning side effects it triggers, the version-set cascade delete. Each such component calls
- * {@link #markExempt(OperationContext, String)}, which returns a context whose {@code
- * ValidationContext} carries the writer name, and passes that context to the entity service calls.
- * It reaches validators (they receive the same context as their {@code OperationFingerprint}) for
- * the whole batch, including side-effect writes generated inside it. Validators ask {@link
- * #isExempt(OperationFingerprint)}.
+ * versioning side effects it triggers, the version-set cascade delete. The version unlink uses it
+ * too, for its own move of a set's latest off the version it removes, which the latest guard
+ * refuses to callers. Each such component calls {@link #markExempt(OperationContext, String)},
+ * which returns a context whose {@code ValidationContext} carries the writer name, and passes that
+ * context to the entity service calls. It reaches validators (they receive the same context as
+ * their {@code OperationFingerprint}) for the whole batch, including side-effect writes generated
+ * inside it. Validators ask {@link #isExempt(OperationFingerprint)}.
  *
- * <p>The exemption lifts the snapshot immutability and server-field rules only. It is not an
- * authorization grant: the caller authorizes the request before it marks the context, and the rule
- * that markers may only be set by system actors still applies.
+ * <p>The exemption lifts the snapshot immutability, server-field and latest rules only. It is not
+ * an authorization grant: the caller authorizes the request before it marks the context, and the
+ * rule that markers may only be set by system actors still applies.
  *
  * <p>Only server code may call these; there is no request path that sets the flag.
  */

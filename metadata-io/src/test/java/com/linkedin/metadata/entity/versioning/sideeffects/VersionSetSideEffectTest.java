@@ -398,6 +398,47 @@ public class VersionSetSideEffectTest {
     }
   }
 
+  @Test
+  public void testNewLatestWithoutAFlagIsPromoted() {
+    // A version with no isLatest at all is shown by default search but is not marked latest;
+    // pointing the set at it must write isLatest=true.
+    final Map<Urn, List<RecordTemplate>> data = new HashMap<>();
+    data.put(PREVIOUS_LATEST_URN, List.of(ordinaryProperties("1", "AAAAAAAA", true)));
+    data.put(
+        NEW_LATEST_URN,
+        List.of(
+            new VersionProperties()
+                .setVersionSet(TEST_VERSION_SET_URN)
+                .setSortId("AAAAAAAB")
+                .setVersion(new VersionTag().setVersionTag("2"))));
+
+    final List<MCPItem> results =
+        applyLatestChange(
+            data, setWithoutHead(PREVIOUS_LATEST_URN), setWithoutHead(NEW_LATEST_URN), null);
+
+    final Map<Urn, Boolean> isLatestByUrn =
+        results.stream()
+            .collect(
+                Collectors.toMap(
+                    MCPItem::getUrn, i -> i.getAspect(VersionProperties.class).isIsLatest()));
+    assertEquals(isLatestByUrn, Map.of(NEW_LATEST_URN, true, PREVIOUS_LATEST_URN, false));
+  }
+
+  @Test
+  public void testPreviousLatestAlreadyNotLatestIsNotDemotedAgain() {
+    final Map<Urn, List<RecordTemplate>> data = new HashMap<>();
+    data.put(PREVIOUS_LATEST_URN, List.of(ordinaryProperties("1", "AAAAAAAA", false)));
+    data.put(NEW_LATEST_URN, List.of(ordinaryProperties("2", "AAAAAAAB", false)));
+
+    final List<MCPItem> results =
+        applyLatestChange(
+            data, setWithoutHead(PREVIOUS_LATEST_URN), setWithoutHead(NEW_LATEST_URN), null);
+
+    assertEquals(results.size(), 1);
+    assertEquals(results.get(0).getUrn(), NEW_LATEST_URN);
+    assertTrue(results.get(0).getAspect(VersionProperties.class).isIsLatest());
+  }
+
   private static VersionProperties ordinaryProperties(String label, String sortId, boolean latest) {
     return new VersionProperties()
         .setVersionSet(TEST_VERSION_SET_URN)

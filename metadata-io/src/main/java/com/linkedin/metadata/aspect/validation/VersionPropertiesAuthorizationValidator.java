@@ -42,6 +42,12 @@ import lombok.experimental.Accessors;
  * written, so this validator requires {@code EDIT_ENTITY} on the version set (as the {@code
  * linkAssetVersion} mutation does) and on the previous latest version when it would be demoted.
  * Re-ingesting an unchanged link that touches nothing else needs no extra privileges.
+ *
+ * <p>The set is checked when a write claims latest through its sortId ({@link
+ * VersionPropertiesSideEffect#supersedes}). A latest move that follows from visibility instead (the
+ * stored latest is hidden or soft-deleted, so a lower visible version becomes latest when it is
+ * re-sent) is made by the side effect's latest rule and is not checked against the set, as with
+ * lifecycle stage changes, which this validator does not cover.
  */
 @Setter
 @Getter
