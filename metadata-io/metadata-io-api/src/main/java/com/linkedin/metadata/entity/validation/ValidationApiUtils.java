@@ -224,7 +224,9 @@ public class ValidationApiUtils {
 
   /**
    * As {@link #findRetired(EntityRegistry, String, String)} for a proposal: the entity type of its
-   * urn, then its {@code entityType}, each with its aspect.
+   * urn, then its {@code entityType}, each with its aspect, then a retired entity type its urn's
+   * key holds. A proposal that names its urn only through its key aspect is looked up by the urn
+   * that key gives, so it gets the same answer as one that names the urn.
    */
   @Nonnull
   public static Optional<RetiredNameException> findRetired(
@@ -241,7 +243,33 @@ public class ValidationApiUtils {
             () ->
                 findRetired(
                     entityRegistry, mcp.hasEntityType() ? mcp.getEntityType() : null, aspectName))
-        .or(() -> findRetiredInKey(entityRegistry, urn));
+        .or(
+            () ->
+                findRetiredInKey(
+                    entityRegistry, urn != null ? urn : urnFromKeyOrNull(entityRegistry, mcp)));
+  }
+
+  /**
+   * The urn a proposal names only through its key aspect, without changing the proposal. Null when
+   * it carries a urn (even one that can't be parsed, which the urn check reports), has no key
+   * aspect, or its entity type isn't registered, or when the key can't be read: the proposal's own
+   * validation reports those, and a lookup must not throw where it is only asked about retired
+   * names.
+   */
+  @Nullable
+  private static Urn urnFromKeyOrNull(
+      @Nonnull final EntityRegistry entityRegistry, @Nonnull final MetadataChangeProposal mcp) {
+    if (mcp.hasEntityUrn() || !mcp.hasEntityKeyAspect() || !mcp.hasEntityType()) {
+      return null;
+    }
+    try {
+      final EntitySpec entitySpec = entityRegistry.getEntitySpec(mcp.getEntityType());
+      return entitySpec == null
+          ? null
+          : EntityKeyUtils.getUrnFromProposal(mcp, entitySpec.getKeyAspectSpec());
+    } catch (RuntimeException e) {
+      return null;
+    }
   }
 
   /**
@@ -490,9 +518,6 @@ public class ValidationApiUtils {
     } else {
       entitySpec = validateEntity(entityRegistry, mcp.getEntityType());
       urn = EntityKeyUtils.getUrnFromProposal(mcp, entitySpec.getKeyAspectSpec());
-      // The builders checked the proposal before its urn existed; a key that nests a retired type
-      // is rejected as retired, not as unknown by the checks below.
-      validateNotRetired(entityRegistry, urn, mcp.getAspectName());
       mcp.setEntityUrn(urn);
     }
 

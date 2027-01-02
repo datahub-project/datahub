@@ -12,12 +12,15 @@ import com.linkedin.data.DataMap;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.dataset.DatasetProperties;
 import com.linkedin.dataset.UpstreamLineage;
+import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.key.DatasetKey;
+import com.linkedin.metadata.key.SchemaFieldKey;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.RetiredNamesForTests;
+import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.schema.SchemaMetadata;
 import io.datahubproject.metadata.context.OperationContext;
@@ -222,6 +225,45 @@ public class ValidationApiUtilsTest {
         RetiredNameException.class,
         () -> ValidationApiUtils.validateNotRetired(retiring, fieldOfRetired, "documentation"));
     ValidationApiUtils.validateNotRetired(retiring, fieldOfDataset, "documentation");
+  }
+
+  /**
+   * A proposal that names its urn only through its key aspect gets the answer its urn would get,
+   * and the lookup neither changes the proposal nor throws on a key it can't read.
+   */
+  @Test
+  public void testFindRetired_ProposalNamingItsUrnOnlyThroughItsKey() {
+    EntityRegistry retiring = spy(entityRegistry);
+    doReturn(RetiredNamesForTests.TOMBSTONE).when(retiring).getRetiredNames();
+
+    MetadataChangeProposal fieldOfRetired =
+        keyOnlySchemaFieldDelete(UrnUtils.getUrn(RetiredNamesForTests.RETIRED_ENTITY_URN));
+    assertEquals(
+        ValidationApiUtils.findRetired(retiring, fieldOfRetired)
+            .map(RetiredNameException::getRetiredName),
+        java.util.Optional.of(RetiredNamesForTests.RETIRED_ENTITY_TYPE));
+    assertFalse(fieldOfRetired.hasEntityUrn());
+
+    assertTrue(
+        ValidationApiUtils.findRetired(retiring, keyOnlySchemaFieldDelete(validUrn)).isEmpty());
+
+    MetadataChangeProposal unreadableKey =
+        keyOnlySchemaFieldDelete(validUrn)
+            .setEntityKeyAspect(
+                new GenericAspect()
+                    .setValue(ByteString.copyString("{not json", StandardCharsets.UTF_8))
+                    .setContentType("application/json"));
+    assertTrue(ValidationApiUtils.findRetired(retiring, unreadableKey).isEmpty());
+  }
+
+  private static MetadataChangeProposal keyOnlySchemaFieldDelete(Urn parent) {
+    return new MetadataChangeProposal()
+        .setEntityType("schemaField")
+        .setEntityKeyAspect(
+            GenericRecordUtils.serializeAspect(
+                new SchemaFieldKey().setParent(parent).setFieldPath("col_a")))
+        .setAspectName("status")
+        .setChangeType(ChangeType.DELETE);
   }
 
   /** The delete message names the tombstone as the immediate-delete setting lists it. */
