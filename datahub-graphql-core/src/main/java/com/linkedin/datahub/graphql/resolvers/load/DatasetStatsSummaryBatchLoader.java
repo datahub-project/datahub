@@ -52,8 +52,10 @@ import org.dataloader.DataLoaderOptions;
  * outer-terms-bucket ES query per sub-batch), keyed on the default {@code urn} field:
  *
  * <ol>
- *   <li><b>queryCount</b> — DATE(day) bucket + LATEST {@code totalSqlQueries}; the per-day latest
- *       values are summed per dataset (mirrors {@code UsageServiceUtil.query} step 4).
+ *   <li><b>queryCount</b> — DATE(day) bucket + LATEST {@code totalSqlQueries} and {@code
+ *       uniqueUserCount}. Only queries are additive. Positive daily user counts tell us when an
+ *       empty user breakdown cannot mean zero users (mirrors {@code UsageServiceUtil.query} step
+ *       4).
  *   <li><b>uniqueUserCount + topUsers</b> — STRING bucket on {@code userCounts.user} + SUM {@code
  *       userCounts.count}; the number of user buckets is the unique-user count and the top {@value
  *       #MAX_TOP_USERS} by summed count are the top users.
@@ -148,7 +150,7 @@ public class DatasetStatsSummaryBatchLoader {
           TimeseriesUtils.convertRangeToStartTime(UsageTimeRange.MONTH, canonicalNow);
       final Filter sharedFilter = timeWindowFilter(startMillis, canonicalNow.upperBound());
 
-      // A: per-day LATEST totalSqlQueries → summed per dataset = queryCountLast30Days.
+      // A: fetch both daily metrics in the same query.
       final CompletableFuture<Map<Urn, GenericTable>> queryCountFuture =
           GraphQLConcurrencyUtils.supplyAsync(
               () ->
@@ -157,7 +159,8 @@ public class DatasetStatsSummaryBatchLoader {
                       UsageServiceUtil.USAGE_STATS_ENTITY_NAME,
                       UsageServiceUtil.USAGE_STATS_ASPECT_NAME,
                       new AggregationSpec[] {
-                        UsageServiceUtil.latestAggSpec(UsageServiceUtil.FIELD_TOTAL_SQL_QUERIES)
+                        UsageServiceUtil.latestAggSpec(UsageServiceUtil.FIELD_TOTAL_SQL_QUERIES),
+                        UsageServiceUtil.latestAggSpec(UsageServiceUtil.FIELD_UNIQUE_USER_COUNT)
                       },
                       misses,
                       sharedFilter,
@@ -243,9 +246,13 @@ public class DatasetStatsSummaryBatchLoader {
     final DatasetStatsSummary summary = new DatasetStatsSummary();
 
     // queryCountLast30Days: sum of per-day latest totalSqlQueries (col 1), skipping NULL/absent.
+    boolean hasReportedUsers = false;
     if (queryCountTable != null && queryCountTable.hasRows()) {
       Integer total = null;
       for (StringArrayRow row : rows(queryCountTable)) {
+        if (orZero(parseIntOrNull(row.get(2))) > 0) {
+          hasReportedUsers = true;
+        }
         final Integer perDay = parseIntOrNull(row.get(1));
         if (perDay != null) {
           total = (total == null ? 0 : total) + perDay;
@@ -259,7 +266,9 @@ public class DatasetStatsSummaryBatchLoader {
     // uniqueUserCountLast30Days + topUsersLast30Days from the per-user rows [userUrn, sumCount].
     if (userCountsTable != null && userCountsTable.hasRows()) {
       final List<StringArrayRow> userRows = rows(userCountsTable);
-      summary.setUniqueUserCountLast30Days(userRows.size());
+      if (!userRows.isEmpty() || !hasReportedUsers) {
+        summary.setUniqueUserCountLast30Days(userRows.size());
+      }
       final List<CorpUser> topUsers =
           userRows.stream()
               .filter(r -> !isNull(r.get(0)))
