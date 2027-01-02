@@ -111,7 +111,8 @@ export default function useSearchFilterDropdown({
         const filtersNotInNewFilters = activeFilters.filter(
             (f) => !newFilters.find((newFilter) => newFilter.field === f.field),
         );
-        onChangeFilters([...filtersNotInNewFilters, ...newFilters]);
+        // a new filter without values removes the field's filters
+        onChangeFilters([...filtersNotInNewFilters, ...newFilters.filter((f) => f.values?.length !== 0)]);
     }
 
     return {
