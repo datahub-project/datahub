@@ -17,6 +17,7 @@ from datahub.metadata.schema_classes import (
     SchemaMetadataClass,
     TagAssociationClass,
 )
+from datahub.utilities.dedup_list import deduplicate_list
 
 
 class AddDatasetSchemaTagsConfig(TransformerSemanticsConfigModel):
@@ -67,12 +68,19 @@ class AddDatasetSchemaTags(DatasetSchemaMetadataTransformer):
                     tags_to_add.append(tag)
 
         # Set tags_to_add to all_tags if server tags were not present
-        if len(tags_to_add) == 0:
+        if len(server_tags) == 0:
             tags_to_add = all_tags
 
         new_global_tag_class: GlobalTagsClass = GlobalTagsClass(tags=[])
-        new_global_tag_class.tags.extend(tags_to_add)
-        new_global_tag_class.tags.extend(server_tags)
+        # A configured tag comes before the source's own entry for it, so it wins.
+        new_global_tag_class.tags.extend(
+            deduplicate_list(tags_to_add, key=lambda tag: tag.tag)
+        )
+        # Earlier versions put a copy before the stored entry on every run. Keep the
+        # last one, which can carry context and attribution.
+        new_global_tag_class.tags.extend(
+            deduplicate_list(server_tags, key=lambda tag: tag.tag, keep="last")
+        )
 
         schema_field.globalTags = new_global_tag_class
 
