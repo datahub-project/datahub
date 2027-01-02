@@ -7,6 +7,7 @@ import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.types.common.mappers.util.KnownEntities;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.models.registry.RetiredNames;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -173,9 +174,11 @@ public class EntityTypeUrnMapper {
 
   @Nonnull
   private static RetiredNames retiredNames(@Nullable final QueryContext context) {
-    return context == null
-        ? RetiredNames.EMPTY
-        : context.getOperationContext().getEntityRegistry().getRetiredNames();
+    final EntityRegistry registry =
+        context == null || context.getOperationContext() == null
+            ? null
+            : context.getOperationContext().getEntityRegistry();
+    return registry == null ? RetiredNames.EMPTY : RetiredNames.ofRegistry(registry);
   }
 
   @Nonnull

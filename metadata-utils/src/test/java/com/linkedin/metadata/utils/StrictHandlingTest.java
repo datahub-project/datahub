@@ -20,6 +20,7 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import java.util.Locale;
 import java.util.Optional;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
@@ -121,7 +122,8 @@ public class StrictHandlingTest {
 
     assertFalse(handling.toleratesUnknown(retiring, RETIRED_ENTITY_TYPE, null));
     assertTrue(wrapped.toleratesUnknown(retiring, RETIRED_ENTITY_TYPE, null));
-    assertTrue(wrapped.toleratesUnknown(retiring, RETIRED_ENTITY_TYPE.toUpperCase(), "status"));
+    assertTrue(
+        wrapped.toleratesUnknown(retiring, RETIRED_ENTITY_TYPE.toUpperCase(Locale.ROOT), "status"));
     assertTrue(wrapped.toleratesUnknown(retiring, RETIRED_ASPECT_ENTITY_TYPE, RETIRED_ASPECT));
     // An aspect is retired only from the entity type it was retired from.
     assertFalse(wrapped.toleratesUnknown(retiring, "chart", RETIRED_ASPECT));

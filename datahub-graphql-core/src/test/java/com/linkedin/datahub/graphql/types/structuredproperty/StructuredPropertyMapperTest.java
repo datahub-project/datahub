@@ -29,6 +29,7 @@ import com.linkedin.metadata.models.registry.config.RetiredEntity;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingModes;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PropertyValue;
@@ -104,8 +105,12 @@ public class StructuredPropertyMapperTest {
         "urn:li:entityType:datahub.dataset");
   }
 
-  @Test
-  public void testRetiredEntityTypesAreLeftOut() throws Exception {
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testRetiredEntityTypesAreLeftOut(UnknownDataHandlingModes.Mode mode)
+      throws Exception {
+    mode.use();
     EntityResponse entityResponse = responseNamingDatasetAndChart();
 
     StructuredPropertyEntity mapped =
