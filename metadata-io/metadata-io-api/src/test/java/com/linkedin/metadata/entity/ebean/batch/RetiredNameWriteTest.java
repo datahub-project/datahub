@@ -190,9 +190,15 @@ public class RetiredNameWriteTest {
       dataProviderClass = UnknownDataHandlingModes.class)
   public void testDeleteOfRetiredNameIsANoOp(UnknownDataHandlingModes.Mode mode) {
     mode.use();
+    // The last names its urn only through its key, whose parent is of a retired type.
+    MetadataChangeProposal keyOnlyDelete =
+        keyOnlySchemaFieldOfRetiredParent().setChangeType(ChangeType.DELETE);
+    keyOnlyDelete.removeAspect();
     List<MetadataChangeProposal> deletes =
         List.of(
-            delete(RETIRED_ENTITY_URN, STATUS_ASPECT_NAME), delete(DATASET_URN, RETIRED_ASPECT));
+            delete(RETIRED_ENTITY_URN, STATUS_ASPECT_NAME),
+            delete(DATASET_URN, RETIRED_ASPECT),
+            keyOnlyDelete);
 
     AspectsBatchImpl apiBatch =
         AspectsBatchImpl.builder()
