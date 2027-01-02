@@ -600,3 +600,22 @@ def test_expand_m_escapes_keeps_empty_m_strings():
     assert native_sql_parser.expand_m_escapes(expression) == (
         'let\n    Source = Table{[version=""]}[Data]\nin\n    Source'
     )
+
+
+@pytest.mark.parametrize("line_break", ["#(lf)", "#(cr)#(lf)", "#(cr,lf)", "#(lf,tab)"])
+def test_m_line_break_ends_sql_comment(ctx: PipelineContext, line_break: str) -> None:
+    query = (
+        "SELECT a.id FROM dbo.SrcA a -- JOIN dbo.Ignored i ON i.id = a.id"
+        f"{line_break}JOIN dbo.SrcB b ON b.id = a.id"
+    )
+    tables = _in_tables(ctx, native_sql_parser.remove_special_characters(query))
+    assert tables == {
+        "urn:li:dataset:(urn:li:dataplatform:mssql,testdb.dbo.srca,prod)",
+        "urn:li:dataset:(urn:li:dataplatform:mssql,testdb.dbo.srcb,prod)",
+    }
+
+
+def test_expand_m_whitespace_lists_preserves_other_escapes() -> None:
+    assert native_sql_parser.expand_m_escapes("a#(tab,cr,lf)b#(cr)c") == "a\t\r\nb\rc"
+    unsupported = "#(lf,other)#(cr,)"
+    assert native_sql_parser.expand_m_escapes(unsupported) == unsupported

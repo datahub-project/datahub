@@ -17,12 +17,10 @@ from datahub.sql_parsing.sqlglot_lineage import (
 )
 from datahub.sql_parsing.sqlglot_utils import get_dialect
 
-# It is the PowerBI M-Query way to mentioned \n , \t
-SPECIAL_CHARACTERS = {
-    "#(lf)": "\n",
-    "(lf)": "\n",
-    "#(tab)": "\t",
-}
+# M allows a list of named whitespace escapes in one sequence. In particular,
+# #(cr,lf) must end a SQL line comment just like #(cr)#(lf).
+_M_WHITESPACE = {"cr": "\r", "lf": "\n", "tab": "\t"}
+_M_WHITESPACE_ESCAPE = re.compile(r"#\(((?:cr|lf|tab)(?:,(?:cr|lf|tab))*)\)")
 
 ANSI_ESCAPE_CHARACTERS = r"\x1b\[[0-9;]*m"
 
@@ -63,8 +61,12 @@ class ExternalQueryExtraction:
 def expand_m_escapes(expression: str) -> str:
     """Expand M escape sequences such as #(lf) and strip ANSI codes, leaving
     quotes as they are so the result is still valid M."""
-    for char in SPECIAL_CHARACTERS:
-        expression = expression.replace(char, SPECIAL_CHARACTERS[char])
+    expression = _M_WHITESPACE_ESCAPE.sub(
+        lambda match: "".join(_M_WHITESPACE[key] for key in match[1].split(",")),
+        expression,
+    )
+    # Keep accepting the legacy bare (lf) form.
+    expression = expression.replace("(lf)", "\n")
 
     ansi_escape_regx = re.compile(ANSI_ESCAPE_CHARACTERS)
 
